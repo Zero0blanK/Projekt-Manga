@@ -49,6 +49,7 @@ export function ChapterRowText({
 
   return (
     <div className="flex min-w-0 flex-1 items-center gap-3">
+      {/* Read is the muted title and the marker; the details stay readable (4.5:1). */}
       <ReadMarker read={read} progress={progress} />
       <div className="min-w-0 flex-1 leading-tight">
         <div className="flex min-w-0 items-center gap-2">
@@ -64,7 +65,7 @@ export function ChapterRowText({
         <div
           className={`truncate text-xs tabular-nums text-muted-foreground ${
             lead.length ? '' : 'lg:hidden'
-          } ${read ? 'opacity-70' : ''}`}
+          }`}
         >
           {progressText && <span className="font-medium text-primary">{progressText}</span>}
           {numberLabel && (progressText ? ` · ${numberLabel}` : numberLabel)}
@@ -77,14 +78,14 @@ export function ChapterRowText({
       <span
         title={group ? `Scanlation group: ${group}` : 'The source doesn’t name a group'}
         className={`hidden w-52 shrink-0 items-center gap-1.5 text-xs lg:flex ${
-          group ? 'text-foreground/75' : 'text-muted-foreground/60'
-        } ${read ? 'opacity-70' : ''}`}
+          group ? 'text-foreground/75' : 'text-muted-foreground'
+        }`}
       >
         <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span className="truncate">{groupName}</span>
       </span>
       <span
-        className={`hidden w-28 shrink-0 text-right text-xs tabular-nums text-muted-foreground lg:block ${read ? 'opacity-70' : ''}`}
+        className={`hidden w-28 shrink-0 text-right text-xs tabular-nums text-muted-foreground lg:block`}
       >
         {date}
       </span>

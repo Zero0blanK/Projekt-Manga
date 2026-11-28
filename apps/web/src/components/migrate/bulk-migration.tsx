@@ -231,7 +231,10 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
             ))}
           </div>
         </fieldset>
-        <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur">
+        <div
+          data-action-bar
+          className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur"
+        >
           <p className="text-sm text-muted-foreground">
             {!targetOrder.length
               ? 'Add at least one source to search.'

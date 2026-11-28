@@ -201,7 +201,8 @@
   --card-foreground: oklch(0.3 0.03 62);
   --popover: oklch(0.975 0.02 84);
   --popover-foreground: oklch(0.3 0.03 62);
-  --primary: oklch(0.55 0.12 48);
+  /* Dark enough for text on the page and for light text on a button: both 4.5:1 or more. */
+  --primary: oklch(0.51 0.12 48);
   --primary-foreground: oklch(0.98 0.01 84);
   --secondary: oklch(0.89 0.028 80);
   --secondary-foreground: oklch(0.32 0.03 62);
@@ -213,7 +214,7 @@
   --destructive-foreground: oklch(0.98 0.01 84);
   --border: oklch(0.42 0.04 62 / 18%);
   --input: oklch(0.42 0.04 62 / 22%);
-  --ring: oklch(0.55 0.12 48 / 55%);
+  --ring: oklch(0.51 0.12 48 / 55%);
   --chart-1: oklch(0.58 0.13 55);
   --chart-2: oklch(0.52 0.1 200);
   --chart-3: oklch(0.55 0.12 320);
@@ -221,12 +222,12 @@
   --chart-5: oklch(0.62 0.1 90);
   --sidebar: oklch(0.915 0.03 82);
   --sidebar-foreground: oklch(0.3 0.03 62);
-  --sidebar-primary: oklch(0.55 0.12 48);
+  --sidebar-primary: oklch(0.51 0.12 48);
   --sidebar-primary-foreground: oklch(0.98 0.01 84);
   --sidebar-accent: oklch(0.885 0.03 78);
   --sidebar-accent-foreground: oklch(0.3 0.03 62);
   --sidebar-border: oklch(0.42 0.04 62 / 14%);
-  --sidebar-ring: oklch(0.55 0.12 48 / 45%);
+  --sidebar-ring: oklch(0.51 0.12 48 / 45%);
   --gradient-surface: linear-gradient(180deg, oklch(0.975 0.02 84), oklch(0.93 0.028 82));
   --gradient-hero:
     radial-gradient(120% 80% at 20% 0%, oklch(0.84 0.07 60 / 0.6), transparent 60%),
@@ -246,7 +247,8 @@
   --card-foreground: oklch(0.22 0.015 60);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.22 0.015 60);
-  --primary: oklch(0.62 0.15 45);
+  /* Dark enough for text on the page and for light text on a button: both 4.5:1 or more. */
+  --primary: oklch(0.53 0.15 45);
   --primary-foreground: oklch(0.99 0.005 80);
   --secondary: oklch(0.94 0.008 70);
   --secondary-foreground: oklch(0.25 0.02 60);
@@ -258,7 +260,7 @@
   --destructive-foreground: oklch(0.99 0.005 80);
   --border: oklch(0 0 0 / 10%);
   --input: oklch(0 0 0 / 12%);
-  --ring: oklch(0.62 0.15 45 / 55%);
+  --ring: oklch(0.53 0.15 45 / 55%);
   --chart-1: oklch(0.62 0.14 55);
   --chart-2: oklch(0.55 0.12 200);
   --chart-3: oklch(0.58 0.14 320);
@@ -266,12 +268,12 @@
   --chart-5: oklch(0.65 0.1 90);
   --sidebar: oklch(0.97 0.006 80);
   --sidebar-foreground: oklch(0.22 0.015 60);
-  --sidebar-primary: oklch(0.62 0.15 45);
+  --sidebar-primary: oklch(0.53 0.15 45);
   --sidebar-primary-foreground: oklch(0.99 0.005 80);
   --sidebar-accent: oklch(0.93 0.008 60);
   --sidebar-accent-foreground: oklch(0.22 0.015 60);
   --sidebar-border: oklch(0 0 0 / 8%);
-  --sidebar-ring: oklch(0.62 0.15 45 / 45%);
+  --sidebar-ring: oklch(0.53 0.15 45 / 45%);
   --gradient-surface: linear-gradient(180deg, oklch(1 0 0), oklch(0.97 0.006 80));
   --gradient-hero:
     radial-gradient(120% 80% at 20% 0%, oklch(0.85 0.06 45 / 0.5), transparent 60%),
@@ -1191,4 +1193,16 @@ html[data-skip-splash] .splash-root {
 :root[data-ui='ink'] ::-webkit-scrollbar-thumb {
   border-radius: 0;
   border-width: 3px;
+}
+
+/* Toasts sit above a page's sticky action bar (Migrate's Apply, for one) instead of on
+   its button. */
+body:has([data-action-bar]) [data-toast-viewport] {
+  bottom: 5.5rem;
+}
+
+/* A heading focused by script, so screen readers announce a new step (Migrate's stages),
+   isn't something to operate: no focus ring. Last, so it also wins over Ink's outline. */
+:root :is(h1, h2, h3)[tabindex='-1']:focus {
+  outline: none;
 }

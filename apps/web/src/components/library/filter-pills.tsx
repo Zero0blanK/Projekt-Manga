@@ -128,11 +128,7 @@ export function FilterPills({
           >
             {f.label}
             {/* An empty shelf shows no "0": a row of zeros is noise beside the one that counts. */}
-            {!counting && count > 0 && (
-              <span className={`ml-1.5 tabular-nums ${on ? 'opacity-80' : 'opacity-60'}`}>
-                {count}
-              </span>
-            )}
+            {!counting && count > 0 && <span className="ml-1.5 tabular-nums">{count}</span>}
           </button>
         );
       })}
@@ -158,11 +154,7 @@ export function FilterPills({
                 }`}
               >
                 {c}
-                {count > 0 && (
-                  <span className={`ml-1.5 tabular-nums ${on ? 'opacity-80' : 'opacity-60'}`}>
-                    {count}
-                  </span>
-                )}
+                {count > 0 && <span className="ml-1.5 tabular-nums">{count}</span>}
               </button>
             </ContextMenuTrigger>
             <ContextMenuContent>

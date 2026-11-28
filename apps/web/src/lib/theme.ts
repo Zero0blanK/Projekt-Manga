@@ -235,11 +235,14 @@ const FROST_TYPE_SCALE = 13 / 14;
 
 /**
  * The accent picked, or none: Classic then uses its default, and Frost and Ink their
- * palette's own accent from `styles.css`.
+ * palette's own accent from `styles.css`. On Classic's light palettes (`theme`, when
+ * given) the default gives way to the palette's own darker accent: the default is a light
+ * blue made for dark pages, and as text on Light or Paper it reads at about 2:1.
  */
-export function effectiveAccent(accent: unknown, uiStyle: unknown): string | null {
+export function effectiveAccent(accent: unknown, uiStyle: unknown, theme?: string): string | null {
   if (isValidAccent(accent)) return accent;
-  return resolveUiStyle(uiStyle) === 'classic' ? DEFAULT_ACCENT : null;
+  if (resolveUiStyle(uiStyle) !== 'classic') return null;
+  return theme && LIGHT_THEMES.includes(theme) ? null : DEFAULT_ACCENT;
 }
 
 /** The accent the swatches show as current. */
@@ -352,7 +355,7 @@ export function applyAppearance(settings: AppearanceSettings) {
   root.classList.toggle('ink-tone-off', ink !== null && settings.inkTone === false);
   root.classList.toggle('dark', !LIGHT_THEMES.includes(resolved));
 
-  const accent = effectiveAccent(settings.accent, settings.uiStyle);
+  const accent = effectiveAccent(settings.accent, settings.uiStyle, resolved);
   if (isValidAccent(accent)) {
     const fg = accentForeground(accent);
     root.style.setProperty('--primary', accent);
@@ -410,7 +413,7 @@ r.setAttribute("data-theme",t);
 r.setAttribute("data-ui",u);
 r.classList.toggle("dark",L.indexOf(t)===-1);
 var a=s.accent;
-if(!(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a))&&u==="classic"){a=${JSON.stringify(DEFAULT_ACCENT)};}
+if(!(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a))&&u==="classic"&&L.indexOf(t)===-1){a=${JSON.stringify(DEFAULT_ACCENT)};}
 if(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a)){
 var n=parseInt(a.slice(1),16);
 var c=[(n>>16)&255,(n>>8)&255,n&255].map(function(v){v=v/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);});

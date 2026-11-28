@@ -54,6 +54,11 @@ describe('interface style', () => {
 
   it("leaves the accent to Frost's palette until one is picked", () => {
     expect(effectiveAccent(undefined, 'classic')).toBe(DEFAULT_ACCENT);
+    // Classic's light palettes keep their own, darker accent until one is picked.
+    expect(effectiveAccent(undefined, 'classic', 'dim')).toBe(DEFAULT_ACCENT);
+    expect(effectiveAccent(undefined, 'classic', 'light')).toBeNull();
+    expect(effectiveAccent(undefined, 'classic', 'paper')).toBeNull();
+    expect(effectiveAccent('#e9a25a', 'classic', 'paper')).toBe('#e9a25a');
     expect(effectiveAccent('', 'frost')).toBeNull();
     expect(effectiveAccent('#e9a25a', 'frost')).toBe('#e9a25a');
     expect(shownAccent('', 'frost', 'midnight')).toBe(FROST_ACCENTS.midnight);

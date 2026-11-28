@@ -427,7 +427,10 @@ export function MigrationOptionsStage({
           onToggle={() => onHideUnmatched(!hideUnmatched)}
         />
       </div>
-      <div className="sticky bottom-0 z-20 mt-6 flex items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur">
+      <div
+        data-action-bar
+        className="sticky bottom-0 z-20 mt-6 flex items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur"
+      >
         <div>
           <p className="text-sm font-medium">
             {selected.length
@@ -995,7 +998,10 @@ export function MigrationReviewStage({
               </div>
             </div>
           )}
-          <div className="sticky bottom-0 z-20 mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur">
+          <div
+            data-action-bar
+            className="sticky bottom-0 z-20 mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur"
+          >
             <p role="status" className="text-xs text-muted-foreground">
               {transfer.state === 'saving'
                 ? transfer.label
