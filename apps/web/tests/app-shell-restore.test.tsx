@@ -30,6 +30,11 @@ vi.mock('@/lib/theme', () => ({
   DEFAULT_UI_STYLE: 'classic',
   DEFAULT_FROST_THEME: 'original',
   DEFAULT_INK_THEME: 'paper',
+  CORNER_STYLES: ['Style default'],
+  HEADING_FONTS: ['Style default'],
+  BODY_FONTS: ['Style default'],
+  ACCENT_USES: ['Everywhere'],
+  NAV_POSITIONS: ['Top'],
 }));
 vi.mock('@/components/floating-nav', () => ({ FloatingNav: () => null }));
 vi.mock('@/components/command-palette', () => ({ CommandPalette: () => null }));

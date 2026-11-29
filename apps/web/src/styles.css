@@ -3,6 +3,15 @@
 @import 'tw-animate-css';
 
 @custom-variant dark (&:is(.dark *));
+/* Settings › Appearance › Navigation bar (lib/theme.ts sets the attributes). */
+@custom-variant nav-labels (&:where([data-nav-labels='on'] *));
+@custom-variant nav-bottom-phone {
+  @media (width < 40rem) {
+    &:where([data-nav-position='bottom'] *) {
+      @slot;
+    }
+  }
+}
 
 [data-library-selection] {
   -webkit-touch-callout: none;
@@ -1205,4 +1214,54 @@ body:has([data-action-bar]) [data-toast-viewport] {
    isn't something to operate: no focus ring. Last, so it also wins over Ink's outline. */
 :root :is(h1, h2, h3)[tabindex='-1']:focus {
   outline: none;
+}
+
+/* ---------------------------------------------------------- Appearance options ------
+   Settings › Appearance (lib/theme.ts puts these attributes on <html>). Last in the file,
+   so a choice made here wins over an interface style's own corners and fonts. */
+
+/* Corner roundness: every rounded-* size derives from --radius; pills stay pills. */
+:root[data-corners='sharp'] {
+  --radius: 0.25rem;
+}
+:root[data-corners='round'] {
+  --radius: 1.25rem;
+}
+
+/* Fonts. The display font is the page titles' and the big numbers'. */
+:root[data-heading-font='serif'] {
+  --font-display: 'Instrument Serif', ui-serif, Georgia, serif;
+}
+:root[data-heading-font='sans'] {
+  --font-display: var(--font-sans);
+}
+:root[data-heading-font] :is(.text-display, .font-display) {
+  font-family: var(--font-display);
+}
+:root[data-body-font='inter'] {
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-body-font='atkinson-hyperlegible'] {
+  --font-sans: 'Atkinson Hyperlegible', ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-body-font] body {
+  font-family: var(--font-sans);
+}
+
+/* Accent on hover only: text and icons in the accent go neutral until pointed at or
+   focused. Fills (buttons, progress, badges) and the current page keep it. */
+:root[data-accent-use='hover-only'] .text-primary {
+  color: var(--foreground);
+}
+:root[data-accent-use='hover-only']
+  :is(a, button, [role='button'], [role='tab'], [role='menuitem']):is(:hover, :focus-visible)
+  .text-primary,
+:root[data-accent-use='hover-only']
+  :is(a, button, [role='button'], [role='tab'], [role='menuitem']).text-primary:is(
+    :hover,
+    :focus-visible
+  ),
+:root[data-accent-use='hover-only'] [aria-current] .text-primary,
+:root[data-accent-use='hover-only'] [aria-current].text-primary {
+  color: var(--primary);
 }

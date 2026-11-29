@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { NAV_ITEM_SIZE } from '@/components/nav/nav-button';
+import { NAV_ITEM_SIZE, NavLabel } from '@/components/nav/nav-button';
 import Link from 'next/link';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
 import { formatRelative } from '@/lib/manga-data';
@@ -115,8 +115,8 @@ export function NavNotifications({
         type="button"
         aria-label={
           unreadMangaIds.length > 0
-            ? `Notifications, ${unreadMangaIds.length} unread`
-            : 'Notifications'
+            ? `Notifications (alerts), ${unreadMangaIds.length} unread`
+            : 'Notifications (alerts)'
         }
         aria-expanded={open}
         aria-controls="nav-notifications-panel"
@@ -130,13 +130,14 @@ export function NavNotifications({
             );
           }
         }}
-        className={`relative grid h-11 w-full place-items-center rounded-full transition focus-visible:outline-2 focus-visible:outline-primary ${
+        className={`relative grid h-11 w-full place-items-center rounded-full transition nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl focus-visible:outline-2 focus-visible:outline-primary ${
           open
             ? 'bg-accent text-foreground'
             : 'text-muted-foreground hover:bg-accent hover:text-foreground'
         }`}
       >
         {alertsEnabled ? <Bell size={20} /> : <BellOff size={20} />}
+        <NavLabel short="Alerts">Notifications</NavLabel>
         {unreadMangaIds.length > 0 && (
           <span className="absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-primary" />
         )}
@@ -145,7 +146,7 @@ export function NavNotifications({
       {open && (
         <div
           id="nav-notifications-panel"
-          className="absolute right-0 top-[52px] w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
+          className="absolute right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
         >
           <div className="border-b border-border/60 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
             New chapters

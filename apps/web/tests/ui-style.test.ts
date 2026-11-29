@@ -142,3 +142,42 @@ describe('interface style', () => {
     expect(root.style.getPropertyValue('--primary')).toBe('#c07fff');
   });
 });
+
+describe('appearance options on <html>', () => {
+  const options = {
+    corners: 'Round',
+    headingFont: 'Sans',
+    bodyFont: 'Atkinson Hyperlegible',
+    accentUse: 'Hover only',
+    navLabels: true,
+    navPosition: 'Bottom',
+  };
+  const expected = {
+    'data-corners': 'round',
+    'data-heading-font': 'sans',
+    'data-body-font': 'atkinson-hyperlegible',
+    'data-accent-use': 'hover-only',
+    'data-nav-labels': 'on',
+    'data-nav-position': 'bottom',
+  };
+  const read = () =>
+    Object.fromEntries(Object.keys(expected).map((name) => [name, root.getAttribute(name)]));
+
+  afterEach(() => {
+    for (const name of Object.keys(expected)) root.removeAttribute(name);
+  });
+
+  it('marks the choices at runtime, and leaves the defaults unmarked', () => {
+    frost({ uiStyle: 'classic', ...options });
+    expect(read()).toEqual(expected);
+    frost({ uiStyle: 'classic', corners: 'Style default', navLabels: false, bodyFont: 'nonsense' });
+    expect(root.hasAttribute('data-corners')).toBe(false);
+    expect(root.hasAttribute('data-nav-labels')).toBe(false);
+    expect(root.hasAttribute('data-body-font')).toBe(false);
+  });
+
+  it('marks them before the first paint the same way', () => {
+    runInitScript(options);
+    expect(read()).toEqual(expected);
+  });
+});

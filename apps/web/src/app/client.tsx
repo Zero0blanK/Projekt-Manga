@@ -40,6 +40,9 @@ const unreadOf = (m: Manga) => Math.max(0, m.chapters - Math.round((m.progress ?
 
 export function LibraryPageClient() {
   const showRecentlyUpdated = useSetting(SHOW_RECENTLY_UPDATED, false) === true;
+  // Settings › Appearance › Library page.
+  const showStats = useSetting('showLibraryStats', true) !== false;
+  const showContinueReading = useSetting('showContinueReading', true) !== false;
   const [filter, setFilter] = useState<string>('all');
   const { user, loading: sessionLoading } = useCurrentUser();
   const owner = user?.id ?? 'anonymous';
@@ -182,7 +185,7 @@ export function LibraryPageClient() {
               // read as an empty library.
               loading && mangaLibrary.length === 0 ? (
                 <p role="status">Loading your library…</p>
-              ) : filling ? (
+              ) : !showStats ? undefined : filling ? (
                 <p role="status">
                   <span className="text-foreground">{mangaLibrary.length}</span> titles so far ·
                   loading the rest…
@@ -247,7 +250,9 @@ export function LibraryPageClient() {
           />
         </div>
 
-        {featured && <ContinueReadingHero manga={featured} recentRead={recentRead ?? undefined} />}
+        {featured && showContinueReading && (
+          <ContinueReadingHero manga={featured} recentRead={recentRead ?? undefined} />
+        )}
 
         <LibrarySelectionBar
           manga={mangaLibrary}
