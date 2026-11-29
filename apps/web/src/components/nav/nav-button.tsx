@@ -14,9 +14,39 @@ export type NavItem = {
 /**
  * A nav bar item's box: 44px tall everywhere; on a phone the items share the bar's width,
  * so the bar stays one row even where a scrollbar or a small screen leaves less than the
- * seven 44px circles need. From sm up each is a 44px circle.
+ * seven 44px circles need. From sm up each is a 44px circle. With labels on (Settings ›
+ * Appearance) each is taller and, from sm up, wide enough for its label.
  */
-export const NAV_ITEM_SIZE = 'h-11 min-w-0 flex-1 sm:w-11 sm:flex-none sm:shrink-0';
+export const NAV_ITEM_SIZE =
+  'h-11 min-w-0 flex-1 sm:w-11 sm:flex-none sm:shrink-0 nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl nav-labels:sm:w-[4.75rem]';
+
+/**
+ * The item's name under its icon, shown when labels are on. On a phone seven items share
+ * the width, so a long name gives a `short` one there; the item's accessible name must
+ * still contain it (so "Alerts" can be said to a voice control that sees it).
+ */
+export function NavLabel({ children, short }: { children: string; short?: string }) {
+  const text =
+    'hidden max-w-full truncate text-[10px] font-medium leading-none tracking-tight sm:px-0.5 sm:text-[11px] sm:tracking-normal';
+  return short ? (
+    <>
+      <span aria-hidden className={`${text} nav-labels:block sm:nav-labels:hidden`}>
+        {short}
+      </span>
+      <span aria-hidden className={`${text} sm:nav-labels:block`}>
+        {children}
+      </span>
+    </>
+  ) : (
+    <span aria-hidden className={`${text} nav-labels:block`}>
+      {children}
+    </span>
+  );
+}
+
+/** The name on hover, for when labels are off. */
+export const NAV_TOOLTIP =
+  'pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md border border-border/60 bg-popover px-2 py-1 text-[10px] font-medium text-foreground opacity-0 shadow-sm transition group-hover:opacity-100 group-focus-visible:opacity-100 nav-labels:hidden';
 
 export function NavButton({ item, active }: { item: NavItem; active: boolean }) {
   const Icon = item.icon;
@@ -40,9 +70,8 @@ export function NavButton({ item, active }: { item: NavItem; active: boolean }) 
       }`}
     >
       <Icon size={20} />
-      <span className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-md border border-border/60 bg-popover px-2 py-1 text-[10px] font-medium text-foreground opacity-0 shadow-sm transition group-hover:opacity-100 group-focus-visible:opacity-100">
-        {item.label}
-      </span>
+      <NavLabel>{item.label}</NavLabel>
+      <span className={NAV_TOOLTIP}>{item.label}</span>
     </Link>
   );
 }

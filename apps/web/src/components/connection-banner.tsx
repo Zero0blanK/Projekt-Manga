@@ -72,7 +72,7 @@ export function ConnectionBanner() {
   return (
     <div
       role="status"
-      className="fixed inset-x-4 bottom-4 z-40 mx-auto flex w-fit max-w-[calc(100%-2rem)] items-center gap-2 rounded-full border border-border bg-popover/95 px-4 py-2 text-xs shadow-lg backdrop-blur"
+      className="fixed inset-x-4 bottom-4 z-40 mx-auto flex w-fit nav-bottom-phone:bottom-24 max-w-[calc(100%-2rem)] items-center gap-2 rounded-full border border-border bg-popover/95 px-4 py-2 text-xs shadow-lg backdrop-blur"
     >
       <WifiOff size={14} aria-hidden="true" className="shrink-0 text-muted-foreground" />
       {unreachable ? (

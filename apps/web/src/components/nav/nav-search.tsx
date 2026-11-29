@@ -109,7 +109,7 @@ export function NavSearch({
       )}
 
       {open && scope === 'library' && search.trim() && (
-        <div className="absolute left-0 right-0 top-[52px] overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl">
+        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl">
           {results.length === 0 ? (
             <div className="px-4 py-5 text-center text-xs text-muted-foreground">
               No titles match “{search}”.
@@ -144,7 +144,7 @@ export function NavSearch({
         </div>
       )}
       {open && scope === 'settings' && search.trim() && onSelectSetting && (
-        <div className="absolute left-0 right-0 top-[52px] overflow-hidden rounded-2xl border border-border/70 bg-popover shadow-lg">
+        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] overflow-hidden rounded-2xl border border-border/70 bg-popover shadow-lg">
           <SettingsSearch query={search} onSelect={onSelectSetting} />
         </div>
       )}

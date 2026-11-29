@@ -54,6 +54,11 @@ describe('interface style', () => {
 
   it("leaves the accent to Frost's palette until one is picked", () => {
     expect(effectiveAccent(undefined, 'classic')).toBe(DEFAULT_ACCENT);
+    // Classic's light palettes keep their own, darker accent until one is picked.
+    expect(effectiveAccent(undefined, 'classic', 'dim')).toBe(DEFAULT_ACCENT);
+    expect(effectiveAccent(undefined, 'classic', 'light')).toBeNull();
+    expect(effectiveAccent(undefined, 'classic', 'paper')).toBeNull();
+    expect(effectiveAccent('#e9a25a', 'classic', 'paper')).toBe('#e9a25a');
     expect(effectiveAccent('', 'frost')).toBeNull();
     expect(effectiveAccent('#e9a25a', 'frost')).toBe('#e9a25a');
     expect(shownAccent('', 'frost', 'midnight')).toBe(FROST_ACCENTS.midnight);
@@ -135,5 +140,44 @@ describe('interface style', () => {
     runInitScript({ theme: 'dark', accent: '#c07fff' });
     expect(root.dataset.ui).toBe('classic');
     expect(root.style.getPropertyValue('--primary')).toBe('#c07fff');
+  });
+});
+
+describe('appearance options on <html>', () => {
+  const options = {
+    corners: 'Round',
+    headingFont: 'Sans',
+    bodyFont: 'Atkinson Hyperlegible',
+    accentUse: 'Hover only',
+    navLabels: true,
+    navPosition: 'Bottom',
+  };
+  const expected = {
+    'data-corners': 'round',
+    'data-heading-font': 'sans',
+    'data-body-font': 'atkinson-hyperlegible',
+    'data-accent-use': 'hover-only',
+    'data-nav-labels': 'on',
+    'data-nav-position': 'bottom',
+  };
+  const read = () =>
+    Object.fromEntries(Object.keys(expected).map((name) => [name, root.getAttribute(name)]));
+
+  afterEach(() => {
+    for (const name of Object.keys(expected)) root.removeAttribute(name);
+  });
+
+  it('marks the choices at runtime, and leaves the defaults unmarked', () => {
+    frost({ uiStyle: 'classic', ...options });
+    expect(read()).toEqual(expected);
+    frost({ uiStyle: 'classic', corners: 'Style default', navLabels: false, bodyFont: 'nonsense' });
+    expect(root.hasAttribute('data-corners')).toBe(false);
+    expect(root.hasAttribute('data-nav-labels')).toBe(false);
+    expect(root.hasAttribute('data-body-font')).toBe(false);
+  });
+
+  it('marks them before the first paint the same way', () => {
+    runInitScript(options);
+    expect(read()).toEqual(expected);
   });
 });

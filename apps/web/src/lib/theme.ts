@@ -235,11 +235,14 @@ const FROST_TYPE_SCALE = 13 / 14;
 
 /**
  * The accent picked, or none: Classic then uses its default, and Frost and Ink their
- * palette's own accent from `styles.css`.
+ * palette's own accent from `styles.css`. On Classic's light palettes (`theme`, when
+ * given) the default gives way to the palette's own darker accent: the default is a light
+ * blue made for dark pages, and as text on Light or Paper it reads at about 2:1.
  */
-export function effectiveAccent(accent: unknown, uiStyle: unknown): string | null {
+export function effectiveAccent(accent: unknown, uiStyle: unknown, theme?: string): string | null {
   if (isValidAccent(accent)) return accent;
-  return resolveUiStyle(uiStyle) === 'classic' ? DEFAULT_ACCENT : null;
+  if (resolveUiStyle(uiStyle) !== 'classic') return null;
+  return theme && LIGHT_THEMES.includes(theme) ? null : DEFAULT_ACCENT;
 }
 
 /** The accent the swatches show as current. */
@@ -260,6 +263,23 @@ export function shownAccent(
 }
 
 export const UI_SCALES = ['90%', '100%', '110%', '125%'] as const;
+
+/**
+ * Settings › Appearance options that are applied as attributes on <html> (here and in
+ * THEME_INIT_SCRIPT, so they are there before the first paint) and styled in styles.css.
+ * Each list's first value is the default and leaves its attribute off.
+ */
+export const CORNER_STYLES = ['Style default', 'Sharp', 'Round'] as const;
+export const HEADING_FONTS = ['Style default', 'Serif', 'Sans'] as const;
+export const BODY_FONTS = ['Style default', 'Inter', 'Atkinson Hyperlegible'] as const;
+export const ACCENT_USES = ['Everywhere', 'Hover only'] as const;
+export const NAV_POSITIONS = ['Top', 'Bottom'] as const;
+
+/** A setting's value as its attribute value, or null for the default (first) option. */
+function attributeValue(options: readonly string[], value: unknown): string | null {
+  const index = options.indexOf(String(value));
+  return index > 0 ? options[index].toLowerCase().replace(/\s+/g, '-') : null;
+}
 export const DEFAULT_UI_SCALE = '100%';
 
 /**
@@ -322,6 +342,16 @@ export type AppearanceSettings = {
   inkTheme?: string;
   /** Ink's dotted screentone page; false gives a plain page. */
   inkTone?: boolean;
+  /** Corner roundness: one of CORNER_STYLES. */
+  corners?: string;
+  headingFont?: string;
+  bodyFont?: string;
+  /** Where the accent colours text and icons: one of ACCENT_USES. */
+  accentUse?: string;
+  /** Text labels under the navigation icons. */
+  navLabels?: boolean;
+  /** On phones, the navigation bar at the top or the bottom. */
+  navPosition?: string;
 };
 
 /** Applies appearance to `<html>`. Mirrored by THEME_INIT_SCRIPT — keep the two in step. */
@@ -352,7 +382,7 @@ export function applyAppearance(settings: AppearanceSettings) {
   root.classList.toggle('ink-tone-off', ink !== null && settings.inkTone === false);
   root.classList.toggle('dark', !LIGHT_THEMES.includes(resolved));
 
-  const accent = effectiveAccent(settings.accent, settings.uiStyle);
+  const accent = effectiveAccent(settings.accent, settings.uiStyle, resolved);
   if (isValidAccent(accent)) {
     const fg = accentForeground(accent);
     root.style.setProperty('--primary', accent);
@@ -376,6 +406,18 @@ export function applyAppearance(settings: AppearanceSettings) {
   const size = frost ? scale * FROST_TYPE_SCALE : scale;
   root.style.fontSize = size === 100 ? '' : `${Number(size.toFixed(3))}%`;
   root.classList.toggle('reduce-motion', settings.reduceMotion === true);
+  const attributes: Array<[string, string | null]> = [
+    ['data-corners', attributeValue(CORNER_STYLES, settings.corners)],
+    ['data-heading-font', attributeValue(HEADING_FONTS, settings.headingFont)],
+    ['data-body-font', attributeValue(BODY_FONTS, settings.bodyFont)],
+    ['data-accent-use', attributeValue(ACCENT_USES, settings.accentUse)],
+    ['data-nav-position', attributeValue(NAV_POSITIONS, settings.navPosition)],
+    ['data-nav-labels', settings.navLabels === true ? 'on' : null],
+  ];
+  for (const [name, value] of attributes) {
+    if (value) root.setAttribute(name, value);
+    else root.removeAttribute(name);
+  }
 }
 
 /**
@@ -410,7 +452,7 @@ r.setAttribute("data-theme",t);
 r.setAttribute("data-ui",u);
 r.classList.toggle("dark",L.indexOf(t)===-1);
 var a=s.accent;
-if(!(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a))&&u==="classic"){a=${JSON.stringify(DEFAULT_ACCENT)};}
+if(!(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a))&&u==="classic"&&L.indexOf(t)===-1){a=${JSON.stringify(DEFAULT_ACCENT)};}
 if(typeof a==="string"&&/^#[0-9a-f]{6}$/i.test(a)){
 var n=parseInt(a.slice(1),16);
 var c=[(n>>16)&255,(n>>8)&255,n&255].map(function(v){v=v/255;return v<=0.03928?v/12.92:Math.pow((v+0.055)/1.055,2.4);});
@@ -422,4 +464,7 @@ var z=typeof s.uiScale==="string"&&/^[0-9]{2,3}%$/.test(s.uiScale)?parseInt(s.ui
 if(u==="frost"){z=z*${FROST_TYPE_SCALE};}
 if(z!==100){r.style.fontSize=Number(z.toFixed(3))+"%";}
 if(s.reduceMotion===true){r.classList.add("reduce-motion");}
+var A=[["data-corners",s.corners,${JSON.stringify(CORNER_STYLES)}],["data-heading-font",s.headingFont,${JSON.stringify(HEADING_FONTS)}],["data-body-font",s.bodyFont,${JSON.stringify(BODY_FONTS)}],["data-accent-use",s.accentUse,${JSON.stringify(ACCENT_USES)}],["data-nav-position",s.navPosition,${JSON.stringify(NAV_POSITIONS)}]];
+for(var i=0;i<A.length;i++){var o=A[i][2],x=o.indexOf(String(A[i][1]));if(x>0){r.setAttribute(A[i][0],o[x].toLowerCase().replace(/\\s+/g,"-"));}}
+if(s.navLabels===true){r.setAttribute("data-nav-labels","on");}
 }catch(e){}})();`;

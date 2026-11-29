@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Library, Compass, Clock3, Search, UserCog } from 'lucide-react';
 import { authorLine } from '@/lib/manga-data';
 import { useMangaLibrary } from '@/lib/library-store';
-import { NavButton, type NavItem } from '@/components/nav/nav-button';
+import { NavButton, NavLabel, type NavItem } from '@/components/nav/nav-button';
 import { NavSearch, type SearchScope } from '@/components/nav/nav-search';
 import { NavNotifications } from '@/components/nav/nav-notifications';
 import { NavDownloads } from '@/components/nav/nav-downloads';
@@ -113,8 +113,8 @@ export function FloatingNav() {
   };
 
   return (
-    <nav className="pointer-events-none fixed left-1/2 top-3 z-50 w-full max-w-4xl -translate-x-1/2 px-3 sm:px-4">
-      <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-1 rounded-2xl border border-border/70 bg-popover/85 p-1.5 shadow-lg shadow-black/40 backdrop-blur-xl sm:h-14 sm:flex-nowrap sm:justify-normal sm:rounded-full">
+    <nav className="pointer-events-none fixed left-1/2 top-3 z-50 w-full max-w-4xl -translate-x-1/2 px-3 sm:px-4 nav-bottom-phone:top-auto nav-bottom-phone:bottom-3">
+      <div className="pointer-events-auto flex flex-wrap items-center justify-between gap-1 rounded-2xl border border-border/70 bg-popover/85 p-1.5 shadow-lg shadow-black/40 backdrop-blur-xl sm:h-14 sm:flex-nowrap sm:justify-normal sm:rounded-full nav-labels:sm:h-auto nav-labels:sm:rounded-2xl">
         {leftItems.map((item) => (
           <NavButton key={item.to} item={item} active={isActive(item.to)} />
         ))}
@@ -129,11 +129,12 @@ export function FloatingNav() {
             setMobileSearch((open) => !open);
             if (!mobileSearch) requestAnimationFrame(() => inputRef.current?.focus());
           }}
-          className={`grid h-11 min-w-0 flex-1 place-items-center rounded-full transition sm:hidden ${
+          className={`grid h-11 min-w-0 flex-1 place-items-center rounded-full transition sm:hidden nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl ${
             mobileSearch ? 'bg-accent text-foreground' : 'text-muted-foreground'
           }`}
         >
           <Search className="h-5 w-5" />
+          <NavLabel>Search</NavLabel>
         </button>
 
         <div

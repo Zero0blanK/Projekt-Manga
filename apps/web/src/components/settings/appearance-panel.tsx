@@ -18,6 +18,11 @@ import {
   resolveTheme,
   resolveUiStyle,
   shownAccent,
+  ACCENT_USES,
+  BODY_FONTS,
+  CORNER_STYLES,
+  HEADING_FONTS,
+  NAV_POSITIONS,
 } from '@/lib/theme';
 import {
   Panel,
@@ -257,6 +262,57 @@ export function AppearancePanel() {
               </button>
             </label>
           </div>
+        </Field>
+      </Panel>
+
+      <Panel title="Look" subtitle="Corners, type and how much colour">
+        <Field label="Corners" hint="Cards, buttons and covers. Pills stay round">
+          <Select
+            settingKey="corners"
+            options={[...CORNER_STYLES]}
+            defaultValue={CORNER_STYLES[0]}
+          />
+        </Field>
+        <Field label="Heading font" hint="Page titles and the big numbers">
+          <Select
+            settingKey="headingFont"
+            options={[...HEADING_FONTS]}
+            defaultValue={HEADING_FONTS[0]}
+          />
+        </Field>
+        <Field
+          label="Body font"
+          hint="Everything else. Atkinson Hyperlegible keeps similar letters apart"
+        >
+          <Select settingKey="bodyFont" options={[...BODY_FONTS]} defaultValue={BODY_FONTS[0]} />
+        </Field>
+        <Field
+          label="Accent colour on"
+          hint="Hover only keeps links and icons neutral until pointed at; buttons and progress keep it"
+        >
+          <Select settingKey="accentUse" options={[...ACCENT_USES]} defaultValue={ACCENT_USES[0]} />
+        </Field>
+      </Panel>
+
+      <Panel title="Navigation bar" subtitle="The bar at the top of every page">
+        <Field label="Labels" hint="Names under the icons">
+          <Toggle settingKey="navLabels" />
+        </Field>
+        <Field label="Position on phones" hint="Bottom is easier to reach with a thumb">
+          <Select
+            settingKey="navPosition"
+            options={[...NAV_POSITIONS]}
+            defaultValue={NAV_POSITIONS[0]}
+          />
+        </Field>
+      </Panel>
+
+      <Panel title="Library page" subtitle="What sits above your titles">
+        <Field label="Continue reading" hint="The card for the title you were last reading">
+          <Toggle settingKey="showContinueReading" defaultOn />
+        </Field>
+        <Field label="Library counts" hint="Titles, in progress and bookmarked, under the heading">
+          <Toggle settingKey="showLibraryStats" defaultOn />
         </Field>
       </Panel>
 

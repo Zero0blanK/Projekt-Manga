@@ -15,7 +15,12 @@ import { queryClient, queryKeys } from '@/lib/query-client';
 import { useWarmStartupStaticData } from '@/lib/startup-static-data';
 import { useSetting } from '@/lib/app-store';
 import {
+  ACCENT_USES,
   applyAppearance,
+  BODY_FONTS,
+  CORNER_STYLES,
+  HEADING_FONTS,
+  NAV_POSITIONS,
   DEFAULT_FROST_THEME,
   DEFAULT_INK_THEME,
   DEFAULT_THEME,
@@ -142,6 +147,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   const frostGlass = useSetting('frostGlass', true) as boolean;
   const inkTheme = useSetting('inkTheme', DEFAULT_INK_THEME) as string;
   const inkTone = useSetting('inkTone', true) as boolean;
+  const corners = useSetting('corners', CORNER_STYLES[0]) as string;
+  const headingFont = useSetting('headingFont', HEADING_FONTS[0]) as string;
+  const bodyFont = useSetting('bodyFont', BODY_FONTS[0]) as string;
+  const accentUse = useSetting('accentUse', ACCENT_USES[0]) as string;
+  const navLabels = useSetting('navLabels', false) as boolean;
+  const navPosition = useSetting('navPosition', NAV_POSITIONS[0]) as string;
 
   // Settings > Appearance. The same values are already on <html> from the blocking init
   // script in the layout; this re-applies them when they change at runtime, and keeps
@@ -158,6 +169,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         frostGlass,
         inkTheme,
         inkTone,
+        corners,
+        headingFont,
+        bodyFont,
+        accentUse,
+        navLabels,
+        navPosition,
       });
     apply();
     const palette = uiStyle === 'frost' ? frostTheme : uiStyle === 'ink' ? inkTheme : theme;
@@ -165,7 +182,23 @@ export function AppShell({ children }: { children: ReactNode }) {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     mq.addEventListener('change', apply);
     return () => mq.removeEventListener('change', apply);
-  }, [theme, accent, uiScale, reduceMotion, uiStyle, frostTheme, frostGlass, inkTheme, inkTone]);
+  }, [
+    theme,
+    accent,
+    uiScale,
+    reduceMotion,
+    uiStyle,
+    frostTheme,
+    frostGlass,
+    inkTheme,
+    inkTone,
+    corners,
+    headingFont,
+    bodyFont,
+    accentUse,
+    navLabels,
+    navPosition,
+  ]);
 
   // Global shortcuts: "g" then l/d/h/s jumps between sections.
   useEffect(() => {
@@ -229,13 +262,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       <RestoreStatusCard />
       <div>
         <FloatingNav />
-        <main className="min-w-0 pt-24">{children}</main>
+        <main className="min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28">
+          {children}
+        </main>
       </div>
       {/* Only once the splash has gone: it covers the prompt, and the click that skips it
           would otherwise land outside the prompt. Not during a restore: installing restarts
           the app's server, which would roll the restore back to run again. */}
       {splashDone && !restorePending && hasUpdates && <UpdatePrompt />}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2">
+      {/* Above the navigation bar when a phone has it at the bottom. */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 nav-bottom-phone:bottom-24">
         {/* An app update downloading in the background after "Update now". */}
         <AppUpdateDial />
         <LibraryUpdateDial />
