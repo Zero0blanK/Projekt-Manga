@@ -13,6 +13,12 @@ permissions:
   # Only to open the failure issue below.
   issues: write
 
+env:
+  # onnxruntime-node otherwise fetches its CUDA build from NuGet on every Linux `npm ci`.
+  # Nothing here runs on a GPU (the CPU build ships in the package), and that download
+  # timing out was failing whole runs.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   desktop-smoke:
     name: Desktop and restore smoke

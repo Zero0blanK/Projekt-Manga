@@ -25,6 +25,12 @@ concurrency:
 # under --permission, so a "sandboxed" extension would get real, unrestricted network
 # access.
 
+env:
+  # onnxruntime-node otherwise fetches its CUDA build from NuGet on every Linux `npm ci`.
+  # Nothing here runs on a GPU (the CPU build ships in the package), and that download
+  # timing out was failing whole runs.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   # ── Split into independent jobs so a typecheck error surfaces without waiting behind a
   # full Next.js build. Each pays its own `npm ci`, which the npm cache keeps cheap
