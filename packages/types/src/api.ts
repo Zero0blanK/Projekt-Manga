@@ -641,6 +641,9 @@ export interface SourceSummary {
   provider?: 'extension' | 'suwayomi';
   /** The source's own icon, for sources without an installed extension record. */
   icon_url?: string | null;
+  /** A Suwayomi source: the repository its extension came from (its index address), when
+   * the server says. */
+  repo?: string | null;
 }
 
 export interface SourceOperationHealth {
@@ -710,7 +713,7 @@ export type SuwayomiMode = 'built-in' | 'external' | 'off';
 
 /** Where an engine download has got to. */
 export interface EngineDownloadProgress {
-  step: 'runtime' | 'server' | 'verifying' | 'unpacking' | 'finishing';
+  step: 'runtime' | 'server' | 'flaresolverr' | 'verifying' | 'unpacking' | 'finishing';
   received: number;
   total: number | null;
 }
@@ -731,6 +734,17 @@ export interface ExtensionEngineStatus {
   memoryMb: number | null;
   startWithServer: boolean | null;
   licenses: ReadonlyArray<{ name: string; license: string; url: string }>;
+  /** FlareSolverr beside the engine, which passes Cloudflare checks for its sources. */
+  cloudflareBypass: {
+    /** Whether FlareSolverr publishes a build for this computer. */
+    supported: boolean;
+    /** Its installed version; set means the bypass is on. */
+    installed: string | null;
+    running: boolean;
+    error: string | null;
+    downloadBytes: number | null;
+    license: { name: string; license: string; url: string };
+  };
 }
 
 /** An extension repository the built-in engine lists extensions from. */
@@ -757,6 +771,8 @@ export interface SuwayomiExtension {
   installed: boolean;
   has_update: boolean;
   obsolete: boolean;
+  /** The repository it came from (its index address), when the server says. */
+  repo: string | null;
 }
 
 // ── sync ─────────────────────────────────────────────────────────────────────

@@ -2679,6 +2679,24 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /suwayomi/engine/cloudflare-bypass:
+    post:
+      tags: [Suwayomi]
+      summary: 'Turn the Cloudflare bypass on: downloads FlareSolverr in the background (202), then runs it beside the engine'
+      responses:
+        '202':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Suwayomi]
+      summary: 'Turn the Cloudflare bypass off and remove FlareSolverr'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
   /suwayomi/engine/repositories:
     get:
       tags: [Suwayomi]

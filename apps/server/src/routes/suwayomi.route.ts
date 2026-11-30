@@ -11,6 +11,8 @@ import { validateBody, validateQuery } from '../middleware/validate.middleware.j
 import {
   cancelDownload,
   checkUpdates,
+  disableCloudflareBypass,
+  enableCloudflareBypass,
   getEngine,
   getRepositories,
   installEngine,
@@ -62,6 +64,9 @@ router.post('/engine/start', startEngine);
 router.post('/engine/stop', stopEngine);
 router.delete('/engine', validateQuery(suwayomiEngineRemoveQuerySchema), removeEngine);
 router.put('/engine/settings', validateBody(suwayomiEngineSettingsBodySchema), putEngineSettings);
+// FlareSolverr beside the engine, for sources behind a Cloudflare check.
+router.post('/engine/cloudflare-bypass', enableCloudflareBypass);
+router.delete('/engine/cloudflare-bypass', disableCloudflareBypass);
 router.get('/engine/repositories', getRepositories);
 router.put(
   '/engine/repositories',

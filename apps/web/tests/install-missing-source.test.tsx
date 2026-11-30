@@ -26,7 +26,7 @@ vi.mock('@/lib/extensions-store', () => ({
   extensionActions: { install: mocks.install },
 }));
 vi.mock('@/lib/engine-extensions', () => ({
-  ENGINE_AUTHOR: '@KEI',
+  engineAuthor: (repo: string | null) => (repo ? '@example-owner' : null),
   useSuwayomiExtensions: () => ({ enabled: true, list: { data: mocks.engineList } }),
   useEngineExtensionActions: () => ({ change: mocks.change, busy: new Set() }),
 }));
@@ -66,6 +66,7 @@ beforeEach(() => {
       installed: false,
       has_update: false,
       obsolete: false,
+      repo: 'https://github.com/example-owner/extensions/raw/repo/index.pb',
     },
   ];
 });
@@ -89,13 +90,19 @@ describe('installing a missing source from the import', () => {
     mocks.change.mockResolvedValue(undefined);
     render(<InstallMissingSource name="Delta" onInstalled={onInstalled} />);
 
-    expect(screen.getByRole('button')).toHaveTextContent('Install from @KEI');
+    expect(screen.getByRole('button')).toHaveTextContent('Install from @example-owner');
     await user.click(screen.getByRole('button'));
     await waitFor(() => expect(onInstalled).toHaveBeenCalledTimes(1));
     expect(mocks.change).toHaveBeenCalledWith(
       expect.objectContaining({ pkg_name: 'ext.all.delta' }),
       'install',
     );
+  });
+
+  it('says nothing about who made it when the engine does not say', () => {
+    mocks.engineList = [{ ...(mocks.engineList[0] as object), repo: null }];
+    render(<InstallMissingSource name="Delta" onInstalled={vi.fn(async () => undefined)} />);
+    expect(screen.getByRole('button')).toHaveTextContent(/^Install$/);
   });
 
   it('offers nothing when no source of that name can be installed', () => {

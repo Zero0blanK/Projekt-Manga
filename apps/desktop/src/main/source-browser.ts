@@ -75,10 +75,36 @@ async function callApi<T>(path: string, init?: RequestInit): Promise<T> {
   return envelope.data as T;
 }
 
+/**
+ * An extension engine source: not an installed extension, but in the server's source list.
+ * Its only allowed site is its own; the cookies the check earns there let the engine pass
+ * Cloudflare when FlareSolverr isn't installed.
+ */
+async function lookUpEngineSource(sourceId: string): Promise<InstalledSourceInfo> {
+  const sources =
+    await callApi<Array<{ id: string; name: string; base_url?: string }>>('/source/sources');
+  const source = sources.find((row) => row.id === sourceId);
+  let host = '';
+  try {
+    host = new URL(source?.base_url ?? '').hostname;
+  } catch {
+    // No usable site: refused below.
+  }
+  if (!source?.base_url || !host) throw new Error('This source is not available');
+  return {
+    source_key: source.id,
+    name: source.name,
+    base_url: source.base_url,
+    allowed_hosts: [host],
+    enabled: true,
+  };
+}
+
 /** The source's site and allowlist come from the server, never from the renderer. */
 async function lookUpSource(sourceId: string): Promise<InstalledSourceInfo> {
   const installed = await callApi<InstalledSourceInfo[]>('/extensions/installed');
   const source = installed.find((row) => row.source_key === sourceId && row.enabled);
+  if (!source && sourceId.startsWith('suwayomi-')) return lookUpEngineSource(sourceId);
   if (!source) throw new Error('This source is not installed');
   return {
     ...source,

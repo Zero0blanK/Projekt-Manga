@@ -4,7 +4,8 @@ import { sourceLanguageName } from './source-language';
 export type DiscoverFilters = {
   /** A language group (`en`, `multi`…), or '' for every language. */
   language: string;
-  /** Where sources come from: `repo:<repository id>`, `suwayomi`, or '' for everywhere. */
+  /** Where sources come from: `repo:<repository id>`, `engine:<repository address>`, or ''
+   * for everywhere. */
   origin: string;
   rating: '' | 'safe' | 'mixed' | 'nsfw';
   /** Only sources whose last request failed (Installed sources). */
@@ -26,7 +27,8 @@ export function readDiscoverFilters(params: URLSearchParams, prefix = ''): Disco
   const rating = params.get(`${prefix}rating`) ?? '';
   return {
     language: params.get(`${prefix}lang`) ?? '',
-    origin: params.get(`${prefix}from`) ?? '',
+    // `suwayomi` was the one origin for every engine source, before each repository had its own.
+    origin: params.get(`${prefix}from`) === 'suwayomi' ? '' : (params.get(`${prefix}from`) ?? ''),
     rating: RATINGS.has(rating) ? (rating as DiscoverFilters['rating']) : '',
     health: params.get(`${prefix}health`) === 'failing' ? 'failing' : '',
   };
@@ -49,9 +51,14 @@ export function writeDiscoverFilters(
   }
 }
 
-export const SUWAYOMI_ORIGIN = 'suwayomi';
+/** The extension engine's sources from one repository ('' when the server doesn't say). */
+export const engineOrigin = (repo: string | null | undefined) => `engine:${repo ?? ''}`;
+export const isEngineOrigin = (origin: string) => origin.startsWith('engine:');
+/** The repository address an engine origin names, or null for any other origin. */
+export const engineOriginRepo = (origin: string) =>
+  isEngineOrigin(origin) ? origin.slice('engine:'.length) : null;
 export const repositoryOrigin = (repositoryId: string) => `repo:${repositoryId}`;
-/** The repository an origin names, or null for Suwayomi or everywhere. */
+/** The repository an origin names, or null for an engine repository or everywhere. */
 export const originRepositoryId = (origin: string) =>
   origin.startsWith('repo:') ? origin.slice('repo:'.length) : null;
 

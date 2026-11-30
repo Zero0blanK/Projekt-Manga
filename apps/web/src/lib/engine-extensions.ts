@@ -11,6 +11,7 @@ import {
 } from '@projekt-manga/api-client';
 import { queryClient as client, queryKeys } from '@/lib/query-client';
 import { sourceLanguageGroup } from '@/lib/source-language';
+import { repositoryAuthor } from '@/lib/repository-url';
 import type { DiscoverFilters } from '@/lib/discover-filters';
 import { toast } from '@/hooks/use-toast';
 
@@ -18,10 +19,20 @@ import { toast } from '@/hooks/use-toast';
  * The extension engine's extensions (the built-in engine, or a Suwayomi server of the
  * reader's own), as Discover › Extensions lists them beside the repositories' sources.
  *
- * They are shown by their author rather than by the program that runs them: these are
- * the KEI extensions, so every row from the engine is credited to `@KEI`.
+ * They are shown by who published them, not by the program that runs them: the label comes
+ * from the repository the engine says each one came from, as it does for the app's own
+ * repositories (`@owner` on a known code host, else the host's name).
  */
-export const ENGINE_AUTHOR = '@KEI';
+export function engineAuthor(repo: string | null | undefined): string | null {
+  if (!repo) return null;
+  const author = repositoryAuthor({ url: repo });
+  if (author !== repo) return author;
+  try {
+    return new URL(repo).hostname;
+  } catch {
+    return repo;
+  }
+}
 
 const EXTENSIONS_KEY = ['suwayomi', 'extensions'] as const;
 

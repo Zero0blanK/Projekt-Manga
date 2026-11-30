@@ -1,5 +1,5 @@
 import type { Source } from '@projekt-manga/types';
-import { absoluteSuwayomiUrl, suwayomiGraphql } from './client.js';
+import { absoluteSuwayomiUrl, suwayomiGraphqlWithRepo } from './client.js';
 import { onSuwayomiSettingsChange, readSuwayomiConnection } from './settings.js';
 import { createSuwayomiSource, SUWAYOMI_PREFIX, type SuwayomiSourceInfo } from './source.js';
 
@@ -15,8 +15,19 @@ import { createSuwayomiSource, SUWAYOMI_PREFIX, type SuwayomiSourceInfo } from '
 const LIST_TTL_MS = 60_000;
 const FAILED_LIST_TTL_MS = 15_000;
 
-const SOURCES_QUERY = `query {
+/**
+ * The sources, and with them the repository each one's extension came from. A source can't
+ * be asked for its extension directly (Suwayomi's own Local source has none, which would
+ * fail the whole list), so the installed extensions are asked for their repository and the
+ * sources they provide.
+ */
+const sourcesQuery = (repoField: string) => `query {
   sources { nodes { id name lang iconUrl isNsfw supportsLatest baseUrl } }
+  ${
+    repoField
+      ? `extensions(condition: { isInstalled: true }) { nodes { ${repoField} source { nodes { id } } } }`
+      : ''
+  }
 }`;
 
 export interface SuwayomiSourceSummary {
@@ -27,6 +38,7 @@ export interface SuwayomiSourceSummary {
   isNSFW: boolean;
   provider: 'suwayomi';
   icon_url: string | null;
+  repo: string | null;
 }
 
 interface Listing {
@@ -60,7 +72,25 @@ function isInfo(value: unknown): value is SuwayomiSourceInfo {
 
 /** Fetches Suwayomi's source list. Throws when the server can't be reached. */
 export async function fetchSuwayomiSourceInfos(): Promise<SuwayomiSourceInfo[]> {
-  const data = await suwayomiGraphql<{ sources: { nodes: unknown[] } }>(SOURCES_QUERY);
+  const data = await suwayomiGraphqlWithRepo<{
+    sources: { nodes: unknown[] };
+    extensions?: {
+      nodes: Array<{
+        storeIndexUrl?: unknown;
+        repo?: unknown;
+        source?: { nodes?: Array<{ id?: unknown }> };
+      }>;
+    };
+  }>(sourcesQuery);
+  // Source id → the repository its extension came from.
+  const repoBySource = new Map<string, string>();
+  for (const extension of data.extensions?.nodes ?? []) {
+    const repo = [extension.storeIndexUrl, extension.repo].find(
+      (value): value is string => typeof value === 'string' && /^https?:\/\//i.test(value),
+    );
+    if (repo)
+      for (const source of extension.source?.nodes ?? []) repoBySource.set(String(source.id), repo);
+  }
   return (data.sources?.nodes ?? []).filter(isInfo).map((node) => ({
     id: node.id,
     name: node.name,
@@ -70,6 +100,7 @@ export async function fetchSuwayomiSourceInfos(): Promise<SuwayomiSourceInfo[]> 
     isNsfw: node.isNsfw === true,
     supportsLatest: node.supportsLatest === true,
     baseUrl: typeof node.baseUrl === 'string' ? node.baseUrl : null,
+    repo: repoBySource.get(node.id) ?? null,
   }));
 }
 
@@ -118,6 +149,7 @@ export async function getSuwayomiSourceSummaries(): Promise<SuwayomiSourceSummar
     isNSFW: info.isNsfw,
     provider: 'suwayomi' as const,
     icon_url: absoluteSuwayomiUrl(info.iconUrl, connection) || null,
+    repo: info.repo ?? null,
   }));
 }
 

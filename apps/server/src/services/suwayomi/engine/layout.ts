@@ -33,6 +33,8 @@ export interface EngineRecord {
   memoryMb: number;
   /** Start the engine when the server starts. */
   startWithServer: boolean;
+  /** The installed FlareSolverr (the Cloudflare bypass), or null when it is off. */
+  flareSolverr: string | null;
 }
 
 export const DEFAULT_MEMORY_MB = 512;
@@ -64,6 +66,23 @@ export const enginePaths = {
   logsDir: () => path.join(engineRoot(), 'logs'),
   logFile: () => path.join(engineRoot(), 'logs', 'engine.log'),
   pidFile: () => path.join(engineRoot(), 'engine.pid'),
+  /** Everything of FlareSolverr's: its versions, and `home/` below. */
+  flareSolverrRoot: () => path.join(engineRoot(), 'flaresolverr'),
+  /** Its home folder, where it keeps the chromedriver it patches; its own, so it never
+   * shares one with another FlareSolverr on the machine. */
+  flareSolverrHome: () => path.join(engineRoot(), 'flaresolverr', 'home'),
+  flareSolverrDir: (version: string) => path.join(engineRoot(), 'flaresolverr', safeName(version)),
+  /** Its executable, in the `flaresolverr/` folder its archive unpacks. */
+  flareSolverrExe: (version: string) =>
+    path.join(
+      engineRoot(),
+      'flaresolverr',
+      safeName(version),
+      'flaresolverr',
+      process.platform === 'win32' ? 'flaresolverr.exe' : 'flaresolverr',
+    ),
+  flareSolverrLogFile: () => path.join(engineRoot(), 'logs', 'flaresolverr.log'),
+  flareSolverrPidFile: () => path.join(engineRoot(), 'flaresolverr.pid'),
   recordFile: () => path.join(engineRoot(), 'engine.json'),
 };
 
@@ -73,6 +92,14 @@ export function safeName(version: string): string {
     throw new Error(`Not a version: ${JSON.stringify(version)}`);
   }
   return version;
+}
+
+function isSafeName(value: unknown): value is string {
+  try {
+    return typeof value === 'string' && safeName(value) === value;
+  } catch {
+    return false;
+  }
 }
 
 function isVersions(value: unknown): value is InstalledVersions {
@@ -111,6 +138,7 @@ export function readRecord(): EngineRecord | null {
         ? memory
         : DEFAULT_MEMORY_MB,
     startWithServer: r.startWithServer !== false,
+    flareSolverr: isSafeName(r.flareSolverr) ? r.flareSolverr : null,
   };
 }
 

@@ -2,11 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { isProxyPlaceholder, sourceIconUrl } from '@/lib/source-url';
-import {
-  ENGINE_AUTHOR,
-  engineErrorText,
-  type useSuwayomiExtensions,
-} from '@/lib/engine-extensions';
+import { engineErrorText, type useSuwayomiExtensions } from '@/lib/engine-extensions';
 
 /**
  * The pieces Discover › Extensions draws the extension engine's rows with. Its data and
@@ -91,9 +87,7 @@ export function EngineStatusNotice({
   list: ReturnType<typeof useSuwayomiExtensions>['list'];
 }) {
   if (list.isPending) {
-    return (
-      <p className="text-sm text-muted-foreground">Loading {ENGINE_AUTHOR}&apos;s extensions…</p>
-    );
+    return <p className="text-sm text-muted-foreground">Loading the engine&apos;s extensions…</p>;
   }
   if (list.isError) {
     return (
@@ -118,8 +112,8 @@ export function EngineStatusNotice({
     return (
       <p className="text-sm text-muted-foreground">
         {builtIn
-          ? `No ${ENGINE_AUTHOR} extensions yet. Add an extension repository in Settings › Extensions › Extension engine, then refresh.`
-          : `No ${ENGINE_AUTHOR} extensions yet. Add an extension repository on your Suwayomi server, then refresh.`}
+          ? 'No engine extensions yet. Add an extension repository in Settings › Extensions › Extension engine, then refresh.'
+          : 'No engine extensions yet. Add an extension repository on your Suwayomi server, then refresh.'}
       </p>
     );
   }

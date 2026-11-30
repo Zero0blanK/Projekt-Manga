@@ -5,7 +5,13 @@ import {
   setBuiltInConnectionProvider,
 } from '../settings.js';
 import { latestRuntime, latestServerRelease, type RuntimeRelease } from './download.js';
-import { installEngine, removeEngine, type InstallProgress } from './install.js';
+import {
+  installEngine,
+  installFlareSolverr,
+  removeEngine,
+  removeFlareSolverr,
+  type InstallProgress,
+} from './install.js';
 import {
   MAX_MEMORY_MB,
   MIN_MEMORY_MB,
@@ -16,8 +22,17 @@ import {
   writeRecord,
   type InstalledVersions,
 } from './layout.js';
-import { LICENSES, PINNED_SERVER, runtimePlatform, type ServerRelease } from './manifest.js';
-import { engineProcess } from './process.js';
+import {
+  FLARESOLVERR_LICENSE,
+  LICENSES,
+  PINNED_SERVER,
+  flareSolverrRelease,
+  runtimePlatform,
+  type ServerRelease,
+} from './manifest.js';
+import { engineProcess, stopFlareSolverrLeftovers } from './process.js';
+import { setClearanceLookup } from './cloudflare-bypass.js';
+import { clearanceForSite } from '../../sourceBrowserSession.service.js';
 
 /**
  * The extension engine as the rest of the server sees it: install, update, start, stop
@@ -46,6 +61,17 @@ export interface EngineStatus {
   memoryMb: number | null;
   startWithServer: boolean | null;
   licenses: typeof LICENSES;
+  /** FlareSolverr, which passes Cloudflare checks for the engine's sources. */
+  cloudflareBypass: {
+    /** Whether FlareSolverr publishes a build for this computer. */
+    supported: boolean;
+    /** Its installed version; set means the bypass is on. */
+    installed: string | null;
+    running: boolean;
+    error: string | null;
+    downloadBytes: number | null;
+    license: typeof FLARESOLVERR_LICENSE;
+  };
 }
 
 let download: { controller: AbortController; progress: InstallProgress | null } | null = null;
@@ -73,6 +99,9 @@ function changed(): void {
 }
 
 setBuiltInConnectionProvider(() => engineProcess.currentConnection());
+// Without FlareSolverr, the engine's Cloudflare checks are answered from the app's own
+// browser check (cloudflare-bypass.ts).
+setClearanceLookup(clearanceForSite);
 engineProcess.onChange(() => {
   notifySuwayomiConnectionChange();
   changed();
@@ -99,6 +128,14 @@ export async function engineStatus(): Promise<EngineStatus> {
     memoryMb: record?.memoryMb ?? null,
     startWithServer: record?.startWithServer ?? null,
     licenses: LICENSES,
+    cloudflareBypass: {
+      supported: flareSolverrRelease() !== null,
+      installed: record?.flareSolverr ?? null,
+      running: runtime.flareSolverr.running,
+      error: runtime.flareSolverr.error,
+      downloadBytes: flareSolverrRelease()?.size ?? null,
+      license: FLARESOLVERR_LICENSE,
+    },
   };
 }
 
@@ -113,6 +150,7 @@ export class EngineBusyError extends Error {
 function runDownload(
   options: { server?: ServerRelease; runtime?: RuntimeRelease },
   afterwards: () => Promise<void>,
+  work: typeof installEngine | typeof installFlareSolverr = installEngine,
 ): void {
   if (download) throw new EngineBusyError();
   const controller = new AbortController();
@@ -121,7 +159,7 @@ function runDownload(
   changed();
   void (async () => {
     try {
-      await installEngine({
+      await work({
         ...options,
         signal: controller.signal,
         onProgress: (progress) => {
@@ -129,7 +167,7 @@ function runDownload(
           changed();
         },
       });
-      offer = null;
+      if (work === installEngine) offer = null;
       download = null;
       changed();
       await afterwards();
@@ -158,6 +196,32 @@ export function updateBuiltInEngine(): void {
       await engineProcess.start();
     }
   });
+}
+
+/** Restarts a running engine, so a change to what runs beside it takes effect. */
+async function restartIfRunning(): Promise<void> {
+  if (engineProcess.status().state === 'stopped') return;
+  await engineProcess.stop();
+  await engineProcess.start();
+}
+
+/** Turns the Cloudflare bypass on: downloads FlareSolverr, then restarts with it. */
+export function enableCloudflareBypass(): void {
+  if (!readRecord()) throw new Error('The extension engine is not installed');
+  if (!flareSolverrRelease()) throw new Error('FlareSolverr has no build for this computer');
+  runDownload({}, restartIfRunning, installFlareSolverr);
+}
+
+/** Turns the Cloudflare bypass off, removes FlareSolverr and restarts without it. */
+export async function disableCloudflareBypass(): Promise<void> {
+  if (!readRecord()) throw new Error('The extension engine is not installed');
+  // Stopped first: Windows can't delete the files of a program that is running.
+  const wasRunning = engineProcess.status().state !== 'stopped';
+  if (wasRunning) await engineProcess.stop();
+  await stopFlareSolverrLeftovers();
+  await removeFlareSolverr();
+  changed();
+  if (wasRunning) await engineProcess.start();
 }
 
 export function cancelEngineDownload(): boolean {
@@ -192,6 +256,7 @@ export async function stopBuiltInEngine(): Promise<void> {
 export async function removeBuiltInEngine(options: { keepData: boolean }): Promise<void> {
   cancelEngineDownload();
   await engineProcess.stop();
+  await stopFlareSolverrLeftovers();
   await removeEngine(options);
   offer = null;
   downloadError = null;

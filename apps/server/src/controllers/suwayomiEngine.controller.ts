@@ -16,6 +16,8 @@ import {
   EngineBusyError,
   cancelEngineDownload,
   checkEngineUpdates,
+  disableCloudflareBypass as disableBypass,
+  enableCloudflareBypass as enableBypass,
   engineStatus,
   installBuiltInEngine,
   removeBuiltInEngine,
@@ -43,7 +45,9 @@ function engineError(error: unknown): unknown {
   if (error instanceof SuwayomiError) return new ServiceUnavailableError(error.message);
   if (
     error instanceof Error &&
-    /not installed|Check for updates first|memory limit/.test(error.message)
+    /not installed|Check for updates first|memory limit|no build for this computer/.test(
+      error.message,
+    )
   ) {
     return new ValidationError(error.message);
   }
@@ -109,6 +113,16 @@ export const putEngineSettings = handle(async (req, res) => {
     startWithServer: body.start_with_server,
   });
   await sendStatus(res);
+});
+
+export const enableCloudflareBypass = handle(async (_req, res) => {
+  enableBypass();
+  await sendStatus(res, 202, 'Downloading FlareSolverr');
+});
+
+export const disableCloudflareBypass = handle(async (_req, res) => {
+  await disableBypass();
+  await sendStatus(res, 200, 'Cloudflare bypass turned off');
 });
 
 export const getRepositories = handle(async (_req, res) =>

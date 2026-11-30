@@ -15,7 +15,7 @@ import { toast } from '@/hooks/use-toast';
 import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
 import { repositoryAuthor } from '@/lib/repository-url';
 import {
-  ENGINE_AUTHOR,
+  engineAuthor,
   matchesEngineFilters,
   useEngineExtensionActions,
   useSuwayomiExtensions,
@@ -140,6 +140,7 @@ export function SourceCatalog({
   repositoryId = null,
   showRepositories = true,
   showEngine = false,
+  engineRepository = null,
 }: {
   filters?: SourceFiltersValue;
   /** A language group from Discover's filter bar, or '' for every language. */
@@ -150,6 +151,9 @@ export function SourceCatalog({
   showRepositories?: boolean;
   /** The extension engine's extensions, when there is an engine this reader may manage. */
   showEngine?: boolean;
+  /** Only the engine's extensions from this repository ('' for those whose repository isn't
+   * known), or null for every one. */
+  engineRepository?: string | null;
 }) {
   const { repositories, entries, loading, hasNoRepositories } = useSourceCatalog();
   const engine = useSuwayomiExtensions(showEngine);
@@ -173,15 +177,17 @@ export function SourceCatalog({
       )
     : [];
   const engineExtensions = withEngine
-    ? (engine.list.data ?? []).filter((extension) =>
-        matchesEngineFilters(
-          extension,
-          filters.name,
-          // Language is applied to every row below. The engine has no "mixed" rating, so
-          // that filter matches none of its extensions.
-          { language: '', rating: filters.rating as DiscoverFilters['rating'] },
-          privacy.hideAdult,
-        ),
+    ? (engine.list.data ?? []).filter(
+        (extension) =>
+          (engineRepository === null || (extension.repo ?? '') === engineRepository) &&
+          matchesEngineFilters(
+            extension,
+            filters.name,
+            // Language is applied to every row below. The engine has no "mixed" rating, so
+            // that filter matches none of its extensions.
+            { language: '', rating: filters.rating as DiscoverFilters['rating'] },
+            privacy.hideAdult,
+          ),
       )
     : [];
   const rows: CatalogRow[] = [
@@ -417,7 +423,11 @@ export function SourceCatalog({
   const renderRow = (row: CatalogRow) => {
     const repository = row.kind === 'repository' ? repositoryById.get(row.item.repositoryId) : null;
     const author =
-      row.kind === 'engine' ? ENGINE_AUTHOR : repository ? repositoryAuthor(repository) : null;
+      row.kind === 'engine'
+        ? engineAuthor(row.extension.repo)
+        : repository
+          ? repositoryAuthor(repository)
+          : null;
     const updateAvailable =
       row.kind === 'engine'
         ? row.extension.installed && row.extension.has_update

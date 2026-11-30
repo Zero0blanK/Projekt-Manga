@@ -12,6 +12,7 @@ import {
   removeExtensionEngine,
   saveExtensionEngineRepositories,
   saveExtensionEngineSettings,
+  setExtensionEngineCloudflareBypass,
   setSuwayomiMode,
   startExtensionEngine,
   stopExtensionEngine,
@@ -50,8 +51,9 @@ const MEMORY_OPTIONS = [512, 768, 1024, 1536, 2048, 4096];
 const STEP_LABELS: Record<string, string> = {
   runtime: 'Downloading the Java runtime',
   server: 'Downloading the engine',
+  flaresolverr: 'Downloading FlareSolverr',
   verifying: 'Checking the download',
-  unpacking: 'Unpacking the Java runtime',
+  unpacking: 'Unpacking',
   finishing: 'Finishing',
 };
 
@@ -68,6 +70,59 @@ const errorText = (error: unknown, fallback: string) =>
   describeLoadError(error) ?? (error instanceof Error && error.message ? error.message : fallback);
 
 const megabytes = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+/**
+ * FlareSolverr beside the engine, for sources behind a Cloudflare check. Off until turned
+ * on, since it's a large download that runs its own browser.
+ */
+function CloudflareBypass({
+  status,
+  busy,
+  onToggle,
+}: {
+  status: ExtensionEngineStatus;
+  busy: boolean;
+  onToggle: (on: boolean) => void;
+}) {
+  const bypass = status.cloudflareBypass;
+  const on = bypass.installed !== null;
+  // A failed download leaves the engine as it was; its reason is only shown here.
+  const downloadError = status.state !== 'error' && !on ? status.error : null;
+  return (
+    <div className="space-y-1.5 border-t border-border/40 pt-3">
+      <label className="flex items-center gap-2 text-xs">
+        <ToggleSwitch
+          label="Cloudflare bypass"
+          on={on}
+          disabled={busy || !bypass.supported}
+          onToggle={() => onToggle(!on)}
+        />
+        Cloudflare bypass (FlareSolverr)
+      </label>
+      <p className="text-xs text-muted-foreground">
+        {!bypass.supported
+          ? 'FlareSolverr publishes no build for this computer, so sources behind a Cloudflare check can’t open here.'
+          : on
+            ? bypass.running
+              ? `FlareSolverr ${bypass.installed} is running beside the engine and passes Cloudflare checks for its sources.`
+              : `FlareSolverr ${bypass.installed} runs when the engine starts.`
+            : `Without it, a source that asks for a Cloudflare check opens in a browser window once for you to pass it, as your other sources do. With it, FlareSolverr passes the check by itself: it downloads${
+                bypass.downloadBytes ? ` about ${megabytes(bypass.downloadBytes)}` : ''
+              } and runs its own browser beside the engine. `}
+        {bypass.supported && !on && (
+          <a href={bypass.license.url} target="_blank" rel="noreferrer" className="underline">
+            {bypass.license.name} ({bypass.license.license})
+          </a>
+        )}
+      </p>
+      {(bypass.error || downloadError) && (
+        <p role="alert" className="text-xs text-destructive">
+          {bypass.error ?? `The download didn’t finish: ${downloadError}`}
+        </p>
+      )}
+    </div>
+  );
+}
 
 /** Sources come from the engine: anything that lists them reads again. Not the engine's
  * own status and repositories, which the action that called this has just set. */
@@ -416,6 +471,17 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
               />
             </div>
           </div>
+
+          <CloudflareBypass
+            status={status}
+            busy={busy}
+            onToggle={(on) =>
+              void act(
+                () => setExtensionEngineCloudflareBypass(on),
+                on ? "Couldn't start the FlareSolverr download." : "Couldn't turn the bypass off.",
+              )
+            }
+          />
 
           {status.state === 'running' && <EngineRepositories />}
 

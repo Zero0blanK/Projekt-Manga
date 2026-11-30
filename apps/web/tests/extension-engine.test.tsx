@@ -15,6 +15,7 @@ const api = {
   stopExtensionEngine: vi.fn(),
   removeExtensionEngine: vi.fn(),
   saveExtensionEngineSettings: vi.fn(),
+  setExtensionEngineCloudflareBypass: vi.fn(),
   getExtensionEngineRepositories: vi.fn(),
   saveExtensionEngineRepositories: vi.fn(),
 };
@@ -54,6 +55,14 @@ const status = (extra: Partial<ExtensionEngineStatus> = {}): ExtensionEngineStat
       url: 'https://example.test/gpl',
     },
   ],
+  cloudflareBypass: {
+    supported: true,
+    installed: null,
+    running: false,
+    error: null,
+    downloadBytes: 378 * 1024 * 1024,
+    license: { name: 'FlareSolverr', license: 'MIT', url: 'https://example.test/mit' },
+  },
   ...extra,
 });
 
@@ -181,6 +190,36 @@ describe('Settings › Extensions › Extension engine', () => {
     await user.click(screen.getByRole('button', { name: /Memory limit/ }));
     await user.click(await screen.findByRole('menuitem', { name: '1024 MB' }));
     expect(api.saveExtensionEngineSettings).toHaveBeenLastCalledWith({ memory_mb: 1024 });
+  });
+
+  it('turns the Cloudflare bypass on, with its download size and license', async () => {
+    const user = userEvent.setup();
+    api.getExtensionEngine.mockResolvedValue(installed());
+    api.setExtensionEngineCloudflareBypass.mockResolvedValue(
+      installed({
+        cloudflareBypass: {
+          ...status().cloudflareBypass,
+          installed: 'v3.5.2',
+          running: true,
+        },
+      }),
+    );
+    render(<ExtensionEngine />);
+    const toggle = await screen.findByRole('switch', { name: 'Cloudflare bypass' });
+    expect(screen.getByText(/about 378 MB/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'FlareSolverr (MIT)' })).toBeInTheDocument();
+    await user.click(toggle);
+    expect(api.setExtensionEngineCloudflareBypass).toHaveBeenCalledWith(true);
+    expect(await screen.findByText(/FlareSolverr v3\.5\.2 is running/)).toBeInTheDocument();
+  });
+
+  it('says why the bypass is unavailable on a computer FlareSolverr has no build for', async () => {
+    api.getExtensionEngine.mockResolvedValue(
+      installed({ cloudflareBypass: { ...status().cloudflareBypass, supported: false } }),
+    );
+    render(<ExtensionEngine />);
+    expect(await screen.findByRole('switch', { name: 'Cloudflare bypass' })).toBeDisabled();
+    expect(screen.getByText(/publishes no build for this computer/)).toBeInTheDocument();
   });
 
   it('removes the engine after asking, keeping its extensions unless told otherwise', async () => {

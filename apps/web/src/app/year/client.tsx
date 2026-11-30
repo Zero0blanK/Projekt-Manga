@@ -2,69 +2,22 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { SelectMenu } from '@/components/ui/select-menu';
-import { Download, Sparkles } from 'lucide-react';
+import { Download, Play, Sparkles } from 'lucide-react';
 import { type HistoryEntry } from '@projekt-manga/api-client';
 import { EmptyState, PageHeader, PageShell } from '@/components/page-shell';
 import { useMangaLibrary } from '@/lib/library-store';
 import { LoadError } from '@/components/load-error';
 import { historyYears, yearInManga, type YearInManga } from '@/lib/reading-stats';
 import { useHistory } from '@/lib/shared-queries';
+import { hoursLabel, saveYearCard } from '@/lib/year-card';
+import { YearStory } from '@/components/year/year-story';
+import { CoverFan, YearCover } from '@/components/year/year-cover';
+import { useCoverBlurCheck } from '@/components/discover/cover-privacy-provider';
 
 const MONTHS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 
 const formatDay = (key: string) =>
   new Date(`${key}T00:00:00`).toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
-
-/**
- * Draws the year as a shareable picture, entirely in the browser: nothing is uploaded, and
- * "share" is saving the PNG.
- */
-function drawCard(stats: YearInManga): Promise<Blob | null> {
-  const canvas = document.createElement('canvas');
-  canvas.width = 1080;
-  canvas.height = 1350;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return Promise.resolve(null);
-  const gradient = ctx.createLinearGradient(0, 0, 1080, 1350);
-  gradient.addColorStop(0, '#1d1712');
-  gradient.addColorStop(1, '#3a2614');
-  ctx.fillStyle = gradient;
-  ctx.fillRect(0, 0, 1080, 1350);
-  ctx.fillStyle = '#e9a25a';
-  ctx.font = '600 44px system-ui, sans-serif';
-  ctx.fillText(`My ${stats.year} in manga`, 80, 140);
-  const big = (label: string, value: string, x: number, y: number) => {
-    ctx.fillStyle = '#f4f0ea';
-    ctx.font = '700 96px system-ui, sans-serif';
-    ctx.fillText(value, x, y);
-    ctx.fillStyle = '#a39c8f';
-    ctx.font = '400 32px system-ui, sans-serif';
-    ctx.fillText(label, x, y + 48);
-  };
-  big('chapters', String(stats.chapters), 80, 300);
-  big('titles', String(stats.titles), 560, 300);
-  big('hours read', String(stats.hours), 80, 520);
-  big('longest streak (days)', String(stats.longestStreak), 560, 520);
-  ctx.fillStyle = '#f4f0ea';
-  ctx.font = '600 36px system-ui, sans-serif';
-  ctx.fillText('Most read', 80, 700);
-  ctx.font = '400 32px system-ui, sans-serif';
-  stats.topTitles.forEach((entry, index) => {
-    const title = entry.title.length > 38 ? `${entry.title.slice(0, 37)}…` : entry.title;
-    ctx.fillText(`${index + 1}. ${title} · ${entry.chapters}`, 80, 760 + index * 52);
-  });
-  // Chapters per month.
-  const max = Math.max(1, ...stats.months);
-  stats.months.forEach((count, index) => {
-    const height = Math.round((count / max) * 220);
-    ctx.fillStyle = '#e9a25a';
-    ctx.fillRect(80 + index * 78, 1230 - height, 52, height);
-    ctx.fillStyle = '#a39c8f';
-    ctx.font = '400 26px system-ui, sans-serif';
-    ctx.fillText(MONTHS[index], 94 + index * 78, 1275);
-  });
-  return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
-}
 
 /** "Your year in manga": a yearly summary of the reading history, made on this device. */
 export function YearInMangaClient() {
@@ -72,6 +25,7 @@ export function YearInMangaClient() {
   const { data, error: historyError, refetch } = useHistory();
   const history: HistoryEntry[] | null = data ?? null;
   const [year, setYear] = useState<number | null>(null);
+  const [storyOpen, setStoryOpen] = useState(false);
 
   const years = useMemo(() => (history ? historyYears(history) : []), [history]);
   const shown = year ?? years[0] ?? new Date().getFullYear();
@@ -91,16 +45,9 @@ export function YearInMangaClient() {
     );
   }, [history, library, shown]);
 
+  const isBlurred = useCoverBlurCheck();
   const save = async () => {
-    if (!stats) return;
-    const blob = await drawCard(stats);
-    if (!blob) return;
-    const href = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = href;
-    anchor.download = `projekt-manga-${stats.year}.png`;
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(href), 10_000);
+    if (stats) await saveYearCard(stats, { isBlurred });
   };
 
   return (
@@ -152,11 +99,39 @@ export function YearInMangaClient() {
         </div>
       ) : (
         <div className="mt-8 space-y-8">
+          {/* The year as a story: one finding per screen, ending on a card to save. */}
+          <button
+            type="button"
+            onClick={() => setStoryOpen(true)}
+            className="group flex w-full items-center justify-between gap-6 rounded-2xl border border-border/60 bg-surface/40 px-6 py-6 text-left transition hover:border-border hover:bg-surface/70 sm:px-8 sm:py-8"
+          >
+            <span className="min-w-0">
+              <span className="block text-xs font-semibold uppercase tracking-[0.2em] text-primary">
+                Your year in manga
+              </span>
+              <span className="mt-2 block font-display text-4xl leading-none sm:text-6xl">
+                {shown}, as a story
+              </span>
+              <span className="mt-3 block text-sm text-muted-foreground">
+                {stats.chapters.toLocaleString()} chapters · {stats.titles.toLocaleString()} titles
+              </span>
+            </span>
+            <CoverFan
+              titles={stats.covers.all.slice(0, 3)}
+              size="sm"
+              className="ml-auto hidden pr-2 sm:flex"
+            />
+            <span className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground transition group-hover:scale-105">
+              <Play className="h-7 w-7 translate-x-0.5" aria-hidden />
+              <span className="sr-only">Play</span>
+            </span>
+          </button>
+          <YearStory stats={stats} open={storyOpen} onOpenChange={setStoryOpen} />
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[
               ['Chapters', stats.chapters],
               ['Titles', stats.titles],
-              ['Hours read', stats.hours],
+              ['Hours read', hoursLabel(stats)],
               [
                 'Longest streak',
                 `${stats.longestStreak} day${stats.longestStreak === 1 ? '' : 's'}`,
@@ -204,20 +179,28 @@ export function YearInMangaClient() {
               })}
             </div>
           </section>
+          <section aria-labelledby="year-titles">
+            <h2 id="year-titles" className="text-sm font-semibold">
+              Most read
+            </h2>
+            <ol className="mt-3 grid grid-cols-3 gap-3 sm:grid-cols-5">
+              {stats.topTitles.map((entry, index) => (
+                <li key={entry.title} className="min-w-0">
+                  <div className="relative">
+                    <YearCover title={entry} className="aspect-[2/3] w-full" />
+                    <span className="absolute left-1.5 top-1.5 grid h-6 w-6 place-items-center rounded-full bg-background/90 text-xs font-semibold tabular-nums">
+                      {index + 1}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 truncate text-sm font-medium">{entry.title}</p>
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    {entry.chapters} chapter{entry.chapters === 1 ? '' : 's'}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </section>
           <div className="grid gap-6 sm:grid-cols-2">
-            <section aria-labelledby="year-titles">
-              <h2 id="year-titles" className="text-sm font-semibold">
-                Most read
-              </h2>
-              <ol className="mt-2 space-y-1 text-sm">
-                {stats.topTitles.map((entry) => (
-                  <li key={entry.title} className="flex justify-between gap-3">
-                    <span className="truncate">{entry.title}</span>
-                    <span className="tabular-nums text-muted-foreground">{entry.chapters}</span>
-                  </li>
-                ))}
-              </ol>
-            </section>
             <section aria-labelledby="year-genres">
               <h2 id="year-genres" className="text-sm font-semibold">
                 Top genres

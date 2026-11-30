@@ -18,7 +18,9 @@ import {
  * handed to another host. Errors carry neither the URL nor the login.
  */
 
-const GRAPHQL_TIMEOUT_MS = 60_000;
+// Longer than Suwayomi's own FlareSolverr limit (engine/config.ts, 120s): a source behind a
+// Cloudflare check can take a minute or more on the first visit, and is quick after.
+const GRAPHQL_TIMEOUT_MS = 150_000;
 const IMAGE_TIMEOUT_MS = 30_000;
 const MAX_GRAPHQL_BYTES = 20 * 1024 * 1024;
 
@@ -89,7 +91,9 @@ function graphqlError(message: string): SuwayomiError {
   if (/cloudflare bypass currently disabled/i.test(message)) {
     return new SuwayomiError(
       'BLOCKED',
-      "This site wants a Cloudflare check, and Suwayomi's Cloudflare bypass is off. Turn on FlareSolverr in Suwayomi's settings (it needs a FlareSolverr server running) and try again.",
+      getSuwayomiSettings()?.mode === 'built-in'
+        ? 'This site wants a Cloudflare check. Turn on the Cloudflare bypass in Settings › Extensions › Extension engine and try again.'
+        : "This site wants a Cloudflare check, and Suwayomi's Cloudflare bypass is off. Turn on FlareSolverr in Suwayomi's settings (it needs a FlareSolverr server running) and try again.",
     );
   }
   // Any package-qualified exception class name goes, not only java./kotlin. ones: names
@@ -157,6 +161,35 @@ export async function suwayomiGraphql<T>(
   }
   if (!body.data) throw new SuwayomiError('PARSE_ERROR', 'The Suwayomi answer had no data');
   return body.data;
+}
+
+/** GraphQL refusing a query because the server has no such field (an older or newer server). */
+const isUnknownField = (error: unknown) =>
+  error instanceof SuwayomiError &&
+  /FieldUndefined|is undefined|Cannot query field/i.test(error.message);
+
+/**
+ * Runs a query that also asks which repository an extension came from. The field is called
+ * `storeIndexUrl` from Suwayomi-Server 2.4 and `repo` before it (2.4 still has it, marked
+ * deprecated), and a server may drop either one, so the query is tried with each and last
+ * without: such a server still lists its extensions and sources, only without who published
+ * them. `build` makes the query for one choice, the empty one meaning "leave it out".
+ */
+export async function suwayomiGraphqlWithRepo<T>(
+  build: (repoField: string) => string,
+  variables: Record<string, unknown> = {},
+  connection?: SuwayomiConnection,
+): Promise<T> {
+  let refused: unknown;
+  for (const field of ['storeIndexUrl', 'repo', '']) {
+    try {
+      return await suwayomiGraphql<T>(build(field), variables, connection);
+    } catch (error) {
+      if (!isUnknownField(error)) throw error;
+      refused = error;
+    }
+  }
+  throw refused;
 }
 
 /** Makes a server-relative path from Suwayomi (`/api/v1/...`) absolute on its origin. */

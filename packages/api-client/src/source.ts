@@ -32,6 +32,15 @@ export type {
 
 const encode = (value: string) => encodeURIComponent(value);
 
+/**
+ * How long a call to one source waits. The extension engine's sources (ids "suwayomi-…")
+ * can sit behind a Cloudflare check that FlareSolverr takes about a minute to pass on the
+ * first visit, longer than the default; past the server's own limits for it (150s).
+ */
+const ENGINE_SOURCE_TIMEOUT_MS = 180_000;
+const sourceTimeout = (sourceId: string) =>
+  sourceId.startsWith('suwayomi-') ? ENGINE_SOURCE_TIMEOUT_MS : undefined;
+
 function filtersQuery(filters?: Record<string, FilterValue>): string | undefined {
   return filters && Object.keys(filters).length > 0 ? JSON.stringify(filters) : undefined;
 }
@@ -62,6 +71,7 @@ export const getSourceMangaPage = (
       filters: filtersQuery(params.filters),
     },
     signal,
+    timeoutMs: sourceTimeout(sourceId),
   });
 
 export const searchSourceMangaPage = (
@@ -77,6 +87,7 @@ export const searchSourceMangaPage = (
       filters: filtersQuery(params.filters),
     },
     signal,
+    timeoutMs: sourceTimeout(sourceId),
   });
 
 export const getSourceManga = (
@@ -96,6 +107,7 @@ export const getSourceManga = (
       filters: filtersQuery(params.filters),
     },
     signal,
+    timeoutMs: sourceTimeout(sourceId),
   });
 
 export const searchSourceManga = (
@@ -111,17 +123,19 @@ export const searchSourceManga = (
       filters: filtersQuery(params.filters),
     },
     signal,
+    timeoutMs: sourceTimeout(sourceId),
   });
 
 export const getSourceMangaDetails = (sourceId: string, mangaId: string, signal?: AbortSignal) =>
-  request<MangaDetails>(`/source/${encode(sourceId)}/manga/${encode(mangaId)}`, { signal });
+  request<MangaDetails>(`/source/${encode(sourceId)}/manga/${encode(mangaId)}`, {
+    signal,
+    timeoutMs: sourceTimeout(sourceId),
+  });
 
 export const getSourceMangaThumbnail = (sourceId: string, mangaId: string, signal?: AbortSignal) =>
   request<{ thumbnail_url: string }>(
     `/source/${encode(sourceId)}/manga/${encode(mangaId)}/thumbnail`,
-    {
-      signal,
-    },
+    { signal, timeoutMs: sourceTimeout(sourceId) },
   );
 
 export const getSourceChapterPages = (
@@ -139,11 +153,15 @@ export const getSourceChapterPages = (
         offset: params.pagination?.offset,
       },
       signal,
+      timeoutMs: sourceTimeout(sourceId),
     },
   );
 
 export const getSourceFilters = (sourceId: string, signal?: AbortSignal) =>
-  request<MangaFilter[]>(`/source/${encode(sourceId)}/filters`, { signal });
+  request<MangaFilter[]>(`/source/${encode(sourceId)}/filters`, {
+    signal,
+    timeoutMs: sourceTimeout(sourceId),
+  });
 
 export const fetchSourceMangaUpdates = (
   sourceId: string,
@@ -157,6 +175,7 @@ export const fetchSourceMangaUpdates = (
       method: 'POST',
       body: { manga_id: mangaId },
       signal,
+      timeoutMs: sourceTimeout(sourceId),
     },
   );
 

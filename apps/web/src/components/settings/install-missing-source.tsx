@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { extensionActions, useSourceCatalog } from '@/lib/extensions-store';
 import {
-  ENGINE_AUTHOR,
+  engineAuthor,
   useEngineExtensionActions,
   useSuwayomiExtensions,
 } from '@/lib/engine-extensions';
@@ -54,7 +54,11 @@ export function InstallMissingSource({
   const repository = fromRepository
     ? repositories.find((entry) => entry.id === fromRepository.item.repositoryId)
     : null;
-  const author = fromEngine ? ENGINE_AUTHOR : repository ? repositoryAuthor(repository) : null;
+  const author = fromEngine
+    ? engineAuthor(fromEngine.repo)
+    : repository
+      ? repositoryAuthor(repository)
+      : null;
 
   const install = async () => {
     setInstalling(true);

@@ -18,7 +18,14 @@ import {
   type EngineRecord,
   type InstalledVersions,
 } from './layout.js';
-import { PINNED_SERVER, runtimePlatform, type ServerRelease } from './manifest.js';
+import {
+  PINNED_SERVER,
+  flareSolverrRelease,
+  flareSolverrUrl,
+  runtimePlatform,
+  type FlareSolverrRelease,
+  type ServerRelease,
+} from './manifest.js';
 import { findJava, unpack } from './unpack.js';
 
 /**
@@ -30,7 +37,8 @@ import { findJava, unpack } from './unpack.js';
  * new versions beside the old ones; the old ones stay until the new ones have started.
  */
 
-export type InstallStep = 'runtime' | 'server' | 'verifying' | 'unpacking' | 'finishing';
+export type InstallStep =
+  'runtime' | 'server' | 'flaresolverr' | 'verifying' | 'unpacking' | 'finishing';
 
 export interface InstallProgress {
   step: InstallStep;
@@ -163,6 +171,7 @@ export async function installEngine(options: InstallOptions = {}): Promise<Engin
         login: newLogin(),
         memoryMb: DEFAULT_MEMORY_MB,
         startWithServer: true,
+        flareSolverr: null,
       };
   await writeRecord(record);
   return record;
@@ -195,13 +204,63 @@ export async function rollBackUpdate(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Installs FlareSolverr (the Cloudflare bypass) and turns it on. Staged and checked like
+ * the engine's own parts; the engine uses it from its next start.
+ */
+export async function installFlareSolverr(
+  options: Pick<InstallOptions, 'signal' | 'onProgress'> & { release?: FlareSolverrRelease } = {},
+): Promise<EngineRecord> {
+  const record = readRecord();
+  if (!record) throw new Error('The extension engine is not installed');
+  const release = options.release ?? flareSolverrRelease();
+  if (!release) throw new Error('FlareSolverr has no build for this computer');
+  if (!(await exists(enginePaths.flareSolverrExe(release.version)))) {
+    const staging = enginePaths.stagingDir();
+    await fsp.rm(staging, { recursive: true, force: true });
+    await fsp.mkdir(staging, { recursive: true });
+    try {
+      const archive = path.join(staging, release.asset);
+      const unpacked = path.join(staging, 'flaresolverr');
+      await downloadVerified(flareSolverrUrl(release), archive, release.sha256, {
+        size: release.size,
+        signal: options.signal,
+        onProgress: (p) =>
+          options.onProgress?.({ step: 'flaresolverr', received: p.received, total: p.total }),
+      });
+      options.onProgress?.({ step: 'unpacking', received: 0, total: null });
+      await unpack(archive, unpacked, options.signal);
+      await fsp.rm(archive, { force: true });
+      const exe = path.basename(enginePaths.flareSolverrExe(release.version));
+      if (!(await exists(path.join(unpacked, 'flaresolverr', exe))))
+        throw new Error('The FlareSolverr download has no program in it');
+      options.signal?.throwIfAborted();
+      options.onProgress?.({ step: 'finishing', received: 0, total: null });
+      await moveIntoPlace(unpacked, enginePaths.flareSolverrDir(release.version));
+    } finally {
+      await fsp.rm(staging, { recursive: true, force: true });
+    }
+  }
+  const next = { ...(readRecord() ?? record), flareSolverr: release.version };
+  await writeRecord(next);
+  return next;
+}
+
+/** Turns the Cloudflare bypass off and removes FlareSolverr's files. */
+export async function removeFlareSolverr(): Promise<void> {
+  const record = readRecord();
+  if (record) await writeRecord({ ...record, flareSolverr: null });
+  await fsp.rm(path.join(engineRoot(), 'flaresolverr'), { recursive: true, force: true });
+}
+
 /** Removes the engine. Its data (extensions and their settings) only when asked. */
 export async function removeEngine(options: { keepData: boolean }): Promise<void> {
   const root = engineRoot();
-  for (const part of ['runtime', 'server', 'staging', 'logs']) {
+  for (const part of ['runtime', 'server', 'flaresolverr', 'staging', 'logs']) {
     await fsp.rm(path.join(root, part), { recursive: true, force: true });
   }
   await fsp.rm(enginePaths.pidFile(), { force: true });
+  await fsp.rm(enginePaths.flareSolverrPidFile(), { force: true });
   await writeRecord(null);
   if (!options.keepData) await fsp.rm(enginePaths.dataDir(), { recursive: true, force: true });
 }

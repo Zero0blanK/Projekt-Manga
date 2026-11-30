@@ -3,7 +3,7 @@
 import { SelectMenu, type SelectMenuOption } from '@/components/ui/select-menu';
 import {
   EMPTY_DISCOVER_FILTERS,
-  SUWAYOMI_ORIGIN,
+  isEngineOrigin,
   type DiscoverFilters,
 } from '@/lib/discover-filters';
 import { sourceLanguageName } from '@/lib/source-language';
@@ -58,7 +58,7 @@ export function DiscoverFilterBar({
   filtered: boolean;
 }) {
   // Suwayomi only says whether something is adult; it has no "mixed" rating.
-  const suwayomi = value.origin === SUWAYOMI_ORIGIN;
+  const suwayomi = isEngineOrigin(value.origin);
   return (
     <div role="group" aria-label={label} className="mb-6 flex flex-wrap items-center gap-2">
       {origins.length > 1 && (
@@ -69,7 +69,7 @@ export function DiscoverFilterBar({
             onChange({
               ...value,
               origin,
-              rating: origin === SUWAYOMI_ORIGIN && value.rating === 'mixed' ? '' : value.rating,
+              rating: isEngineOrigin(origin) && value.rating === 'mixed' ? '' : value.rating,
             })
           }
           options={[{ value: '', label: 'All' }, ...origins]}

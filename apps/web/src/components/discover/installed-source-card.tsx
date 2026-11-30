@@ -41,7 +41,6 @@ import { useSourceHealthStatus } from '@/lib/source-health-status';
 import { sourceIconUrl, websiteUrl } from '@/lib/source-url';
 import { CachedSourceIcon } from '@/components/discover/cached-source-icon';
 import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
-import { ENGINE_AUTHOR } from '@/lib/engine-extensions';
 /** The extension's own icon when its repository ships one, the lettered tile otherwise. */
 function SourceAvatar({
   sourceKey,
@@ -83,7 +82,7 @@ export function InstalledSourceCard({
   source,
   record,
   listingIconUrl,
-  alternate,
+  author,
   editionEntries = [],
   languageEditions,
   onChooseEdition,
@@ -99,8 +98,8 @@ export function InstalledSourceCard({
   record?: InstalledExtension;
   /** The icon its repository lists now, for a source installed before it had one. */
   listingIconUrl?: string | null;
-  /** The same site through the Suwayomi server, shown on this card rather than as its own. */
-  alternate?: DisplaySource;
+  /** Who published it (its repository's author), when known. */
+  author?: string | null;
   editionEntries?: CatalogEntry[];
   /** Every language of this engine extension, when it has several: the card shows one. */
   languageEditions?: DisplaySource[];
@@ -191,17 +190,14 @@ export function InstalledSourceCard({
                 languageName(source.lang))}
             <span className="tabular-nums">
               {' · '}
-              {record ? `v${record.version}` : suwayomi ? ENGINE_AUTHOR : 'Version unavailable'}
+              {record
+                ? `v${record.version}`
+                : suwayomi
+                  ? (author ?? 'Extension engine')
+                  : 'Version unavailable'}
+              {record && author && ` · ${author}`}
             </span>
           </p>
-          {alternate && (
-            <Link
-              href={`/discover/popular?source=${encodeURIComponent(alternate.id)}`}
-              className="mt-0.5 block truncate text-xs text-primary hover:underline"
-            >
-              Also from {ENGINE_AUTHOR}
-            </Link>
-          )}
           {(rating === 'nsfw' ||
             rating === 'mixed' ||
             health === 'failing' ||
