@@ -16,10 +16,16 @@ import { BASIC_AUTH_MODE, SERVER_CONF_FILE } from './constants.js';
 const BEGIN = '# >>> Projekt Manga managed settings: rewritten before every start';
 const END = '# <<< Projekt Manga managed settings';
 
+/** How long Suwayomi waits for FlareSolverr to pass a Cloudflare check. Kept under the
+ * server's own wait for Suwayomi (client.ts) so a slow check ends here, with its reason. */
+export const FLARESOLVERR_TIMEOUT_SECONDS = 120;
+
 export interface EngineConfig {
   port: number;
   username: string;
   password: string;
+  /** The running FlareSolverr's address, when the Cloudflare bypass is on. */
+  flareSolverrUrl?: string | null;
 }
 
 /** The managed settings, as `server.<key> = <value>` HOCON lines. */
@@ -47,6 +53,17 @@ export function managedSettings(config: EngineConfig): Record<string, string | n
     // engine downloads it from GitHub by itself on first start and runs it as a separate
     // browser process, and nothing here downloads or runs without the user asking.
     kcefEnabled: false,
+    // Cloudflare checks go through FlareSolverr when the user turned the bypass on and it
+    // runs beside the engine; otherwise sources that ask for one fail with a clear error.
+    flareSolverrEnabled: Boolean(config.flareSolverrUrl),
+    ...(config.flareSolverrUrl
+      ? {
+          flareSolverrUrl: config.flareSolverrUrl,
+          // Seconds. Passing a check took about a minute here, past Suwayomi's default 60,
+          // so it gave up just short and the source failed with "HTTP error 500".
+          flareSolverrTimeout: FLARESOLVERR_TIMEOUT_SECONDS,
+        }
+      : {}),
   };
 }
 

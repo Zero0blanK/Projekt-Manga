@@ -6,6 +6,7 @@ import path from 'node:path';
 import { decryptToken } from '../../../utils/tokenCrypto.js';
 import { GRAPHQL_PATH, ROOT_DIR_PROPERTY } from './constants.js';
 import { writeEngineConfig } from './config.js';
+import { ClearanceServer } from './cloudflare-bypass.js';
 import { confirmUpdate, rollBackUpdate } from './install.js';
 import { enginePaths, readRecord, type EngineRecord } from './layout.js';
 import { findJava } from './unpack.js';
@@ -27,6 +28,8 @@ export interface EngineRuntimeStatus {
   error: string | null;
   /** The engine's last lines of output, for the error. */
   lastLines: string[];
+  /** FlareSolverr beside it, when the Cloudflare bypass is on. */
+  flareSolverr: { running: boolean; error: string | null };
 }
 
 export interface EngineConnection {
@@ -144,25 +147,35 @@ interface PidFile {
  * Stops an engine a hard kill left running. Only a process whose command line names both
  * this engine's jar and its data folder is stopped: a pid can be reused by anything.
  */
-export async function stopStaleEngine(
+export function stopStaleEngine(
   read: CommandLineReader = readCommandLine,
 ): Promise<'none' | 'stopped' | 'not-ours'> {
-  let stale: PidFile;
+  return stopStale(enginePaths.pidFile(), (stale) => [stale.jar, stale.dataDir], read);
+}
+
+/**
+ * Stops a process a hard kill left running, from its pid file. Only when its command line
+ * contains every marker `markersOf` reads from that file.
+ */
+async function stopStale(
+  pidFile: string,
+  markersOf: (stale: Record<string, unknown>) => unknown[],
+  read: CommandLineReader = readCommandLine,
+): Promise<'none' | 'stopped' | 'not-ours'> {
+  let stale: Record<string, unknown> & { pid: number };
   try {
-    stale = JSON.parse(await fsp.readFile(enginePaths.pidFile(), 'utf8')) as PidFile;
+    stale = JSON.parse(await fsp.readFile(pidFile, 'utf8')) as typeof stale;
   } catch {
     return 'none';
   }
-  await fsp.rm(enginePaths.pidFile(), { force: true });
+  await fsp.rm(pidFile, { force: true });
   if (!Number.isInteger(stale.pid) || stale.pid <= 0 || stale.pid === process.pid) return 'none';
   if (!isAlive(stale.pid)) return 'none';
   const commandLine = await read(stale.pid);
+  const markers = markersOf(stale);
   const ours =
     commandLine !== null &&
-    typeof stale.jar === 'string' &&
-    typeof stale.dataDir === 'string' &&
-    commandLine.includes(stale.jar) &&
-    commandLine.includes(stale.dataDir);
+    markers.every((marker) => typeof marker === 'string' && commandLine.includes(marker));
   if (!ours) return 'not-ours';
   try {
     process.kill(stale.pid, 'SIGTERM');
@@ -208,15 +221,75 @@ function killTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL', sync = fal
   }
 }
 
-/** The engine's output, appended to logs/engine.log, which rolls over at 2 MB. */
+/** Pids of the processes whose program file is inside `dir` (Windows and Linux). */
+async function processesUnder(dir: string): Promise<number[]> {
+  const root = path.resolve(dir).toLowerCase() + path.sep;
+  const inside = (exe: string) => path.resolve(exe).toLowerCase().startsWith(root);
+  if (process.platform === 'linux') {
+    const pids: number[] = [];
+    for (const name of await fsp.readdir('/proc').catch(() => [] as string[])) {
+      if (!/^\d+$/.test(name)) continue;
+      const exe = await fsp.readlink(`/proc/${name}/exe`).catch(() => '');
+      if (exe && inside(exe)) pids.push(Number(name));
+    }
+    return pids;
+  }
+  if (process.platform !== 'win32') return [];
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | ForEach-Object { "$($_.ProcessId)`t$($_.ExecutablePath)" }',
+      ],
+      { windowsHide: true, timeout: 15_000, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) =>
+        resolve(
+          error
+            ? []
+            : stdout.split(/\r?\n/).flatMap((line) => {
+                const [pid, exe] = line.split('\t');
+                return exe && inside(exe) ? [Number(pid)] : [];
+              }),
+        ),
+    );
+  });
+}
+
+/**
+ * Stops what a FlareSolverr left running: itself, and the Chrome and chromedriver it
+ * started, which outlive it when this server is killed hard (Windows ends no children
+ * with their parent). Its chromedriver keeps its file open, and the next FlareSolverr then
+ * can't start. Only programs from FlareSolverr's own folder are stopped: nothing else runs
+ * from there.
+ */
+export async function stopFlareSolverrLeftovers(): Promise<number> {
+  const pids = (await processesUnder(enginePaths.flareSolverrRoot())).filter(
+    (pid) => pid !== process.pid,
+  );
+  for (const pid of pids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Gone meanwhile.
+    }
+  }
+  return pids.length;
+}
+
+/** A program's output, appended to its log file, which rolls over at 2 MB. */
 class EngineLog {
   private out: fs.WriteStream | null = null;
   private size = 0;
   private partial = '';
   readonly lines: string[] = [];
 
+  constructor(private readonly logFile: () => string = enginePaths.logFile) {}
+
   open(): void {
-    const file = enginePaths.logFile();
+    const file = this.logFile();
     fs.mkdirSync(path.dirname(file), { recursive: true });
     try {
       this.size = fs.statSync(file).size;
@@ -229,7 +302,7 @@ class EngineLog {
   write(chunk: Buffer): void {
     if (!this.out) return;
     if (this.size + chunk.length > MAX_LOG_BYTES) {
-      const file = enginePaths.logFile();
+      const file = this.logFile();
       this.out.end();
       try {
         fs.renameSync(file, `${file}.1`);
@@ -254,8 +327,140 @@ class EngineLog {
   }
 }
 
+/** How FlareSolverr is launched: its own executable, or (in tests) a fake one. */
+export type FlareSolverrLauncher = (exe: string) => { command: string; args: string[] };
+
+const FLARESOLVERR_READY_TIMEOUT_MS = 90_000;
+const FLARESOLVERR_STOP_GRACE_MS = 5_000;
+
+let flareSolverrLauncher: FlareSolverrLauncher = (exe) => ({ command: exe, args: [] });
+let flareSolverrReadyTimeoutMs = FLARESOLVERR_READY_TIMEOUT_MS;
+
+/** Test seam: launch a fake FlareSolverr, with a shorter wait. */
+export function setFlareSolverrLauncherForTests(
+  options: { launcher: FlareSolverrLauncher; readyTimeoutMs?: number } | null,
+): void {
+  flareSolverrLauncher = options?.launcher ?? ((exe) => ({ command: exe, args: [] }));
+  flareSolverrReadyTimeoutMs = options?.readyTimeoutMs ?? FLARESOLVERR_READY_TIMEOUT_MS;
+}
+
+/**
+ * FlareSolverr, run beside the engine while the Cloudflare bypass is on: started before
+ * Suwayomi so its address can go into server.conf, on 127.0.0.1 and a free port, and
+ * stopped with its whole tree (it runs its own Chromium) when the engine stops. If it
+ * can't start, the engine still runs, without the bypass, and the reason is kept.
+ */
+class FlareSolverrProcess {
+  private child: ChildProcess | null = null;
+  private log = new EngineLog(enginePaths.flareSolverrLogFile);
+  error: string | null = null;
+
+  constructor(private readonly changed: () => void) {}
+
+  running(): boolean {
+    return this.child !== null && this.child.exitCode === null;
+  }
+
+  /** Starts the installed `version`; its address, or null when off or it failed. */
+  async start(version: string | null): Promise<string | null> {
+    await this.stop();
+    this.error = null;
+    if (!version) return null;
+    const exe = enginePaths.flareSolverrExe(version);
+    if (!fs.existsSync(exe)) {
+      this.error = 'The FlareSolverr files are missing. Turn the Cloudflare bypass off and on.';
+      return null;
+    }
+    await stopStale(enginePaths.flareSolverrPidFile(), (stale) => [stale.exe]);
+    await stopFlareSolverrLeftovers();
+    const home = enginePaths.flareSolverrHome();
+    await fsp.mkdir(home, { recursive: true });
+    const port = await freePort();
+    const { command, args } = flareSolverrLauncher(exe);
+    this.log.close();
+    this.log.open();
+    const child = spawn(command, args, {
+      cwd: path.dirname(exe),
+      env: {
+        ...process.env,
+        // Only this machine; FlareSolverr listens on every address by default.
+        HOST: '127.0.0.1',
+        PORT: String(port),
+        LOG_LEVEL: 'info',
+        // Its own home: it copies a patched chromedriver into the home folder on every
+        // start, which fails while another FlareSolverr on the machine has that copy open.
+        USERPROFILE: home,
+        HOME: home,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+      detached: process.platform !== 'win32',
+    });
+    this.child = child;
+    child.stdout?.on('data', (chunk: Buffer) => this.log.write(chunk));
+    child.stderr?.on('data', (chunk: Buffer) => this.log.write(chunk));
+    child.on('error', (error) => this.log.write(Buffer.from(`${error.message}\n`)));
+    child.on('exit', (code, signal) => {
+      if (child !== this.child) return;
+      this.child = null;
+      void fsp.rm(enginePaths.flareSolverrPidFile(), { force: true });
+      this.error = `FlareSolverr stopped (${signal ?? `exit code ${code}`}). Restart the engine to try again.`;
+      this.changed();
+    });
+    if (child.pid) {
+      await fsp.writeFile(
+        enginePaths.flareSolverrPidFile(),
+        JSON.stringify({ pid: child.pid, exe }),
+        { mode: 0o600 },
+      );
+    }
+    const url = `http://127.0.0.1:${port}`;
+    const deadline = Date.now() + flareSolverrReadyTimeoutMs;
+    while (Date.now() < deadline) {
+      if (child !== this.child) return null;
+      try {
+        const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3_000) });
+        if (response.ok) return url;
+      } catch {
+        // Not listening yet.
+      }
+      await new Promise((resolve) => setTimeout(resolve, READY_POLL_MS));
+    }
+    await this.stop();
+    this.error = "FlareSolverr didn't start in time";
+    return null;
+  }
+
+  async stop(): Promise<void> {
+    const child = this.child;
+    this.child = null;
+    if (child && child.exitCode === null) {
+      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      killTree(child, 'SIGTERM');
+      const grace = new Promise<'timeout'>((resolve) =>
+        setTimeout(() => resolve('timeout'), FLARESOLVERR_STOP_GRACE_MS).unref(),
+      );
+      if ((await Promise.race([exited, grace])) === 'timeout') killTree(child, 'SIGKILL');
+    }
+    this.log.close();
+    await fsp.rm(enginePaths.flareSolverrPidFile(), { force: true });
+  }
+
+  killNow(): void {
+    if (this.child && this.child.exitCode === null) killTree(this.child, 'SIGKILL', true);
+    this.child = null;
+    try {
+      fs.rmSync(enginePaths.flareSolverrPidFile(), { force: true });
+    } catch {
+      // Exiting anyway.
+    }
+  }
+}
+
 class EngineProcess {
   private child: ChildProcess | null = null;
+  private readonly flareSolverr = new FlareSolverrProcess(() => this.notify());
+  private readonly clearance = new ClearanceServer();
   private state: EngineState = 'stopped';
   private error: string | null = null;
   private connection: EngineConnection | null = null;
@@ -269,7 +474,12 @@ class EngineProcess {
   private readonly listeners = new Set<() => void>();
 
   status(): EngineRuntimeStatus {
-    return { state: this.state, error: this.error, lastLines: [...this.log.lines] };
+    return {
+      state: this.state,
+      error: this.error,
+      lastLines: [...this.log.lines],
+      flareSolverr: { running: this.flareSolverr.running(), error: this.flareSolverr.error },
+    };
   }
 
   /** The address and login to reach the engine, while it runs. */
@@ -285,6 +495,10 @@ class EngineProcess {
   private set(state: EngineState, error: string | null = null): void {
     this.state = state;
     this.error = error;
+    this.notify();
+  }
+
+  private notify(): void {
     for (const listener of this.listeners) {
       try {
         listener();
@@ -364,7 +578,16 @@ class EngineProcess {
     const dataDir = enginePaths.dataDir();
     const port = await freePort();
     const password = decryptToken(record.login.password_encrypted);
-    await writeEngineConfig(dataDir, { port, username: record.login.username, password });
+    // Without FlareSolverr (off, or it didn't start), the app's own browser check answers in
+    // its place (cloudflare-bypass.ts).
+    const flareSolverrUrl =
+      (await this.flareSolverr.start(record.flareSolverr)) ?? (await this.clearance.start());
+    await writeEngineConfig(dataDir, {
+      port,
+      username: record.login.username,
+      password,
+      flareSolverrUrl,
+    });
     const javaArgs = [
       `-Xmx${record.memoryMb}m`,
       `-D${ROOT_DIR_PROPERTY}=${dataDir}`,
@@ -433,6 +656,8 @@ class EngineProcess {
     this.connection = null;
     if (child && child.exitCode === null) killTree(child, 'SIGKILL');
     void fsp.rm(enginePaths.pidFile(), { force: true });
+    void this.flareSolverr.stop();
+    void this.clearance.stop();
   }
 
   /** Stops the engine: gently, then forcefully after a grace period. */
@@ -456,6 +681,9 @@ class EngineProcess {
     }
     this.child = null;
     await fsp.rm(enginePaths.pidFile(), { force: true });
+    await this.flareSolverr.stop();
+    await this.clearance.stop();
+    this.flareSolverr.error = null;
     this.log.close();
     this.crashes = 0;
     this.set('stopped');
@@ -465,6 +693,8 @@ class EngineProcess {
   killNow(): void {
     this.stopping = true;
     if (this.child && this.child.exitCode === null) killTree(this.child, 'SIGKILL', true);
+    this.flareSolverr.killNow();
+    this.clearance.stopNow();
     try {
       fs.rmSync(enginePaths.pidFile(), { force: true });
     } catch {

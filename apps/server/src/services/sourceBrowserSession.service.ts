@@ -10,6 +10,7 @@ import type { SourceBrowserSessionStatus } from '@projekt-manga/types';
 import sourceBrowserSessionRepository from '../repositories/sourceBrowserSession.repository.js';
 import extensionRepositoryRepository from '../repositories/extensionRepository.repository.js';
 import { encryptToken, decryptToken } from '../utils/tokenCrypto.js';
+import { getSuwayomiSources, isSuwayomiSourceId } from './suwayomi/registry.js';
 import {
   AppError,
   NotFoundError,
@@ -84,6 +85,18 @@ function encryptCookies(cookies: StoredCookie[]): string {
 }
 
 async function getAllowedHosts(sourceKey: string): Promise<string[] | null> {
+  // An extension engine source has no extension record here: its site is its base URL.
+  if (isSuwayomiSourceId(sourceKey)) {
+    // Read off the engine's source list: only its site is needed here, not the source.
+    const source = (await getSuwayomiSources().catch(() => [])).find(
+      (item) => item.id === sourceKey,
+    );
+    try {
+      return source?.base_url ? [new URL(source.base_url).hostname.toLowerCase()] : null;
+    } catch {
+      return null;
+    }
+  }
   const rows = await extensionRepositoryRepository.getInstalledExtensions();
   const row = rows.find((candidate) => candidate.source_key === sourceKey && candidate.enabled);
   if (!row) return null;
@@ -318,6 +331,42 @@ export function forgetBrowserSessions(sourceKey?: string): void {
     flushPendingPersist(key);
   if (sourceKey !== undefined) sessions.delete(sourceKey);
   else sessions.clear();
+}
+
+/**
+ * The clearance a browser check saved for the site at `url`, for the extension engine
+ * (suwayomi/engine/cloudflare-bypass.ts): the cookies sent to that site, from an engine
+ * source on the same site, when they include Cloudflare's `cf_clearance` and it hasn't
+ * expired. Null when no such check has been passed.
+ */
+export async function clearanceForSite(
+  url: string,
+): Promise<{ cookies: StoredCookie[]; userAgent: string } | null> {
+  const host = new URL(url).hostname.toLowerCase();
+  const bare = (name: string) => name.replace(/^www\./, '');
+  const now = Date.now() / 1000;
+  for (const source of await getSuwayomiSources()) {
+    let site: string;
+    try {
+      site = new URL(source.base_url).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    if (bare(site) !== bare(host)) continue;
+    const session = await getSession(source.id);
+    if (!session) continue;
+    const cookies = session.jar
+      .toJSON()
+      .filter(
+        (cookie) =>
+          cookieServesAllowedHost(cookie, [host]) &&
+          (cookie.expires === undefined || cookie.expires > now),
+      );
+    if (cookies.some((cookie) => cookie.name === 'cf_clearance')) {
+      return { cookies, userAgent: session.userAgent };
+    }
+  }
+  return null;
 }
 
 const sourceBrowserSessionService = {

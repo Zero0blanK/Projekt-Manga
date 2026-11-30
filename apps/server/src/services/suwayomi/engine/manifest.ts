@@ -46,6 +46,62 @@ export const LICENSES = [
   },
 ] as const;
 
+/**
+ * FlareSolverr: an optional helper that passes Cloudflare checks with its own Chromium, for
+ * sources that ask for one. Suwayomi talks to it over HTTP. Downloaded only when the user
+ * turns on the Cloudflare bypass; it publishes builds for Windows and Linux on x64 only.
+ */
+export interface FlareSolverrRelease {
+  version: string;
+  asset: string;
+  /** SHA-256 GitHub lists for the asset, lowercase hex. */
+  sha256: string;
+  size: number;
+}
+
+export const FLARESOLVERR_REPOSITORY = 'FlareSolverr/FlareSolverr';
+
+export const FLARESOLVERR_LICENSE = {
+  name: 'FlareSolverr',
+  license: 'MIT',
+  url: 'https://github.com/FlareSolverr/FlareSolverr/blob/master/LICENSE',
+} as const;
+
+const FLARESOLVERR_VERSION = 'v3.5.2';
+
+/** FlareSolverr's build for this machine, or null where it publishes none. */
+export function flareSolverrRelease(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+  musl: () => boolean = usesMusl,
+): FlareSolverrRelease | null {
+  if (arch !== 'x64') return null;
+  if (platform === 'win32') {
+    return {
+      version: FLARESOLVERR_VERSION,
+      asset: 'flaresolverr_windows_x64.zip',
+      sha256: '309abd7c821546325ae6c509b40d969c5e39034be2314d21b3f5e0517feda7a7',
+      size: 378_135_875,
+    };
+  }
+  // Its Linux build is linked against glibc.
+  if (platform === 'linux' && !musl()) {
+    return {
+      version: FLARESOLVERR_VERSION,
+      asset: 'flaresolverr_linux_x64.tar.gz',
+      sha256: '84f6df48849b2e1742692841805c4f284118fe4e2798b49d3a78159e89a46a91',
+      size: 262_840_948,
+    };
+  }
+  return null;
+}
+
+export function flareSolverrUrl(release: FlareSolverrRelease): URL {
+  return new URL(
+    `https://github.com/${FLARESOLVERR_REPOSITORY}/releases/download/${release.version}/${release.asset}`,
+  );
+}
+
 /** A platform as Adoptium names it. */
 export interface RuntimePlatform {
   os: 'windows' | 'mac' | 'linux' | 'alpine-linux';

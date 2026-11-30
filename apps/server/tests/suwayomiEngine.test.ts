@@ -22,17 +22,28 @@ import {
   setEngineDownloadsForTests,
   type RuntimeRelease,
 } from '../src/services/suwayomi/engine/download.js';
-import { installEngine, removeEngine } from '../src/services/suwayomi/engine/install.js';
+import {
+  installEngine,
+  installFlareSolverr,
+  removeEngine,
+  removeFlareSolverr,
+} from '../src/services/suwayomi/engine/install.js';
 import {
   enginePaths,
   readRecord,
   setEngineRootForTests,
 } from '../src/services/suwayomi/engine/layout.js';
-import { runtimePlatform, type ServerRelease } from '../src/services/suwayomi/engine/manifest.js';
+import {
+  runtimePlatform,
+  type FlareSolverrRelease,
+  type ServerRelease,
+} from '../src/services/suwayomi/engine/manifest.js';
 import {
   engineAnswers,
   engineProcess,
   setEngineLauncherForTests,
+  setFlareSolverrLauncherForTests,
+  stopFlareSolverrLeftovers,
   stopStaleEngine,
 } from '../src/services/suwayomi/engine/process.js';
 import { isSafeEntryName } from '../src/services/suwayomi/engine/unpack.js';
@@ -55,6 +66,7 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fakeEngine = path.join(here, 'fixtures', 'fake-engine.mjs');
+const fakeFlareSolverr = path.join(here, 'fixtures', 'fake-flaresolverr.mjs');
 const sha = (data: Buffer | string) => crypto.createHash('sha256').update(data).digest('hex');
 
 /**
@@ -184,6 +196,17 @@ describe('engine config', () => {
     expect(block).toContain('server.autoDownloadNewChapters = false');
   });
 
+  it('turns on FlareSolverr only when one runs beside the engine', () => {
+    expect(renderManagedBlock(config)).toContain('server.flareSolverrEnabled = false');
+    expect(renderManagedBlock(config)).not.toContain('server.flareSolverrUrl');
+    const block = renderManagedBlock({ ...config, flareSolverrUrl: 'http://127.0.0.1:8191' });
+    expect(block).toContain('server.flareSolverrEnabled = true');
+    expect(block).toContain('server.flareSolverrUrl = "http://127.0.0.1:8191"');
+    // Passing a check can take over a minute; Suwayomi's default of 60s gave up too early.
+    expect(block).toContain('server.flareSolverrTimeout = 120');
+    expect(renderManagedBlock(config)).not.toContain('server.flareSolverrTimeout');
+  });
+
   it("replaces the last start's block and keeps the engine's own settings", () => {
     const first = withManagedBlock(
       'server.extensionRepos = ["https://repo.test/index.min.json"]\n',
@@ -282,6 +305,159 @@ describe('installing the engine', () => {
       expect(fs.existsSync(enginePaths.dataDir())).toBe(true);
       await removeEngine({ keepData: false });
       expect(fs.existsSync(enginePaths.dataDir())).toBe(false);
+    },
+  );
+});
+
+/** A FlareSolverr archive like the published one: its program in a flaresolverr/ folder. */
+async function flareSolverrRelease(version: string): Promise<FlareSolverrRelease> {
+  const build = path.join(root, `flare-${version}`);
+  await fsp.mkdir(path.join(build, 'flaresolverr'), { recursive: true });
+  await fsp.writeFile(
+    path.join(
+      build,
+      'flaresolverr',
+      process.platform === 'win32' ? 'flaresolverr.exe' : 'flaresolverr',
+    ),
+    'flaresolverr',
+  );
+  const asset = `flaresolverr-${version}.tar.gz`;
+  const archive = path.join(root, asset);
+  tar(['-czf', archive, '-C', build, 'flaresolverr']);
+  const body = await fsp.readFile(archive);
+  files.set(`/FlareSolverr/FlareSolverr/releases/download/${version}/${asset}`, body);
+  return { version, asset, sha256: sha(body), size: body.length };
+}
+
+/** Whether a process is still running. */
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe('the Cloudflare bypass', () => {
+  it.skipIf(process.platform !== 'win32' && process.platform !== 'linux')(
+    'stops what a FlareSolverr left running from its folder, and nothing else',
+    { timeout: 30_000 },
+    async () => {
+      // A long-running system program copied into FlareSolverr's folder stands in for its
+      // leftover Chrome or chromedriver.
+      const [source, args] =
+        process.platform === 'win32'
+          ? [
+              path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'),
+              ['-n', '60', '127.0.0.1'],
+            ]
+          : ['/bin/sleep', ['60']];
+      const dir = path.join(enginePaths.flareSolverrRoot(), 'v1', 'flaresolverr');
+      await fsp.mkdir(dir, { recursive: true });
+      const copy = path.join(dir, path.basename(source));
+      await fsp.copyFile(source, copy);
+      const leftover = spawn(copy, args, { stdio: 'ignore', windowsHide: true });
+      const outside = spawn(source, args, { stdio: 'ignore', windowsHide: true });
+      try {
+        await expect.poll(() => alive(leftover.pid!)).toBe(true);
+        expect(await stopFlareSolverrLeftovers()).toBe(1);
+        await expect.poll(() => alive(leftover.pid!)).toBe(false);
+        expect(alive(outside.pid!)).toBe(true);
+      } finally {
+        // Windows keeps a program's file locked until its process has fully exited.
+        const exited = [leftover, outside].map(
+          (child) =>
+            new Promise<void>((resolve) =>
+              child.exitCode !== null || child.signalCode !== null
+                ? resolve()
+                : child.once('exit', () => resolve()),
+            ),
+        );
+        leftover.kill('SIGKILL');
+        outside.kill('SIGKILL');
+        await Promise.all(exited);
+      }
+    },
+  );
+
+  it.skipIf(!runtimePlatform())(
+    'installs FlareSolverr beside the engine, and removes it when turned off',
+    async () => {
+      useMirrorForGithub();
+      await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
+      const record = await installFlareSolverr({ release: await flareSolverrRelease('v3.5.2') });
+      expect(record.flareSolverr).toBe('v3.5.2');
+      expect(readRecord()?.flareSolverr).toBe('v3.5.2');
+      expect(fs.existsSync(enginePaths.flareSolverrExe('v3.5.2'))).toBe(true);
+      expect(fs.existsSync(enginePaths.stagingDir())).toBe(false);
+      await removeFlareSolverr();
+      expect(readRecord()?.flareSolverr).toBeNull();
+      expect(fs.existsSync(enginePaths.flareSolverrDir('v3.5.2'))).toBe(false);
+    },
+  );
+
+  it.skipIf(!runtimePlatform())(
+    "points the engine at the app's own browser check when FlareSolverr isn't installed",
+    { timeout: 30_000 },
+    async () => {
+      useMirrorForGithub();
+      await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
+      await engineProcess.start();
+      const conf = await fsp.readFile(path.join(enginePaths.dataDir(), 'server.conf'), 'utf8');
+      expect(conf).toContain('server.flareSolverrEnabled = true');
+      const url = JSON.parse(/^server\.flareSolverrUrl = (.+)$/m.exec(conf)![1]) as string;
+      // On this machine only, under a path made for this start.
+      expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[\w-]{20,}$/);
+      const answer = await fetch(`${url}/v1`, {
+        method: 'POST',
+        body: JSON.stringify({ cmd: 'request.get', url: 'https://example.org/' }),
+      });
+      // Nothing passed for that site: it says no, as FlareSolverr does when it fails.
+      expect(answer.status).toBe(500);
+      await engineProcess.stop();
+      await expect(fetch(`${url}/v1`, { method: 'POST', body: '{}' })).rejects.toThrow();
+    },
+  );
+
+  it.skipIf(!runtimePlatform())(
+    'runs FlareSolverr before the engine, points the engine at it, and stops both',
+    { timeout: 30_000 },
+    async () => {
+      useMirrorForGithub();
+      await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
+      await installFlareSolverr({ release: await flareSolverrRelease('v3.5.2') });
+      setFlareSolverrLauncherForTests({
+        launcher: () => ({ command: process.execPath, args: [fakeFlareSolverr] }),
+        readyTimeoutMs: 15_000,
+      });
+      try {
+        await engineProcess.start();
+        expect(engineProcess.status().flareSolverr).toEqual({ running: true, error: null });
+        const conf = await fsp.readFile(path.join(enginePaths.dataDir(), 'server.conf'), 'utf8');
+        expect(conf).toContain('server.flareSolverrEnabled = true');
+        const url = JSON.parse(/^server\.flareSolverrUrl = (.+)$/m.exec(conf)![1]) as string;
+        expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+        expect((await fetch(`${url}/health`)).ok).toBe(true);
+        const pid = JSON.parse(await fsp.readFile(enginePaths.flareSolverrPidFile(), 'utf8'))
+          .pid as number;
+
+        await engineProcess.stop();
+        expect(engineProcess.status().flareSolverr.running).toBe(false);
+        expect(fs.existsSync(enginePaths.flareSolverrPidFile())).toBe(false);
+        await expect
+          .poll(() => {
+            try {
+              process.kill(pid, 0);
+              return true;
+            } catch {
+              return false;
+            }
+          })
+          .toBe(false);
+      } finally {
+        setFlareSolverrLauncherForTests(null);
+      }
     },
   );
 });

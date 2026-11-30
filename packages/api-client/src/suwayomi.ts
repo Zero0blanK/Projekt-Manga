@@ -90,6 +90,12 @@ export const removeExtensionEngine = (keepData: boolean) =>
     query: { keep_data: keepData ? 'true' : 'false' },
   });
 
+/** Turns the Cloudflare bypass on (downloads FlareSolverr in the background) or off. */
+export const setExtensionEngineCloudflareBypass = (on: boolean) =>
+  request<ExtensionEngineStatus>('/suwayomi/engine/cloudflare-bypass', {
+    method: on ? 'POST' : 'DELETE',
+  });
+
 export const saveExtensionEngineSettings = (body: SuwayomiEngineSettingsBody) =>
   request<ExtensionEngineStatus>('/suwayomi/engine/settings', { method: 'PUT', body });
 

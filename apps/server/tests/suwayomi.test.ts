@@ -16,6 +16,12 @@ import app from '../src/app.js';
 import { setSuwayomiSettingsFileForTests } from '../src/services/suwayomi/settings.js';
 import { resetSuwayomiRegistryForTests } from '../src/services/suwayomi/registry.js';
 import { isSuwayomiImageUrl } from '../src/services/suwayomi/client.js';
+import {
+  ClearanceServer,
+  forgetClearanceRequestsForTests,
+  setClearanceLookup,
+} from '../src/services/suwayomi/engine/cloudflare-bypass.js';
+import { clearanceForSite } from '../src/services/sourceBrowserSession.service.js';
 import downloadService from '../src/services/download.service.js';
 import {
   toFilterChanges,
@@ -600,6 +606,68 @@ describe('Suwayomi sources', () => {
     expect(blocked.body.message).toContain('Turn on FlareSolverr');
     const failed = await request(app).get(`/api/source/${SOURCE}/manga/500`);
     expect(failed.body.message).toBe('Suwayomi: HTTP error 500');
+  });
+
+  it("passes an engine source's Cloudflare check with the app's own browser check", async () => {
+    const bypass = new ClearanceServer();
+    setClearanceLookup(clearanceForSite);
+    const url = await bypass.start();
+    const ask = (body: unknown, at = `${url}/v1`) =>
+      fetch(at, { method: 'POST', body: JSON.stringify(body) });
+    try {
+      // The browser check for an engine source is saved like any other source's.
+      const saved = await request(app)
+        .put(`/api/source/${SOURCE}/browser-session`)
+        .send({
+          userAgent: 'Test Browser/1.0',
+          cookies: [
+            {
+              name: 'cf_clearance',
+              value: 'cleared',
+              domain: 'example.org',
+              hostOnly: false,
+              path: '/',
+              secure: true,
+              httpOnly: true,
+              expires: Math.floor(Date.now() / 1000) + 3600,
+            },
+          ],
+        });
+      expect(saved.status).toBe(200);
+
+      // The engine asks for the site's clearance as it would ask FlareSolverr.
+      const answer = await ask({ cmd: 'request.get', url: 'https://example.org/manga/' });
+      expect(answer.status).toBe(200);
+      const body = (await answer.json()) as {
+        status: string;
+        solution: { userAgent: string; cookies: Array<{ name: string; domain: string }> };
+      };
+      expect(body.status).toBe('ok');
+      expect(body.solution.userAgent).toBe('Test Browser/1.0');
+      expect(body.solution.cookies).toEqual([
+        expect.objectContaining({ name: 'cf_clearance', value: 'cleared', domain: '.example.org' }),
+      ]);
+      // Only under its own random path.
+      expect((await ask({ url: 'https://example.org/' }, `${new URL(url).origin}/v1`)).status).toBe(
+        404,
+      );
+
+      // Without a passed check it says no, and the source's failure asks for the check.
+      await request(app).delete(`/api/source/${SOURCE}/browser-session`);
+      expect((await ask({ cmd: 'request.get', url: 'https://example.org/manga/' })).status).toBe(
+        500,
+      );
+      const failed = await request(app).get(`/api/source/${SOURCE}/manga/500`);
+      expect(failed.status).toBe(503);
+      expect(failed.body.code).toBe('CHALLENGE_REQUIRED');
+      // The engine being down is still that, not a check to pass.
+      await connect({ url: 'http://127.0.0.1:1' });
+      const down = await request(app).get(`/api/source/${SOURCE}/manga/10`);
+      expect(down.body.message).toBe('The Suwayomi server is not reachable');
+    } finally {
+      await bypass.stop();
+      forgetClearanceRequestsForTests();
+    }
   });
 
   it('answers 503 for a library title while the server is down', async () => {

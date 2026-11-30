@@ -24,6 +24,7 @@ import {
   toMangaFilters,
   type SuwayomiFilter,
 } from './filters.js';
+import { engineAskedForClearance } from './engine/cloudflare-bypass.js';
 
 /**
  * One source on the host's Suwayomi server, as this app's `Source`.
@@ -235,7 +236,7 @@ export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
     }));
   }
 
-  return {
+  return withBrowserCheck({
     id,
     name: info.name,
     lang: info.lang,
@@ -323,5 +324,36 @@ export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
     async getFilters(): Promise<MangaFilter[]> {
       return toMangaFilters(await sourceFilters());
     },
-  };
+  });
+}
+
+/**
+ * A source's calls, where a failure right after the engine asked the app for this site's
+ * Cloudflare clearance (engine/cloudflare-bypass.ts) reads as needing the browser check:
+ * the app then opens the site for the reader to pass it, as for its own sources.
+ */
+function withBrowserCheck(source: Source): Source {
+  const wrapped = { ...source } as Record<string, unknown>;
+  for (const [name, value] of Object.entries(source)) {
+    if (typeof value !== 'function') continue;
+    wrapped[name] = async (...args: unknown[]) => {
+      try {
+        return await (value as (...a: unknown[]) => Promise<unknown>).apply(source, args);
+      } catch (error) {
+        // Only the site's own refusals: not the engine being down or slow.
+        if (
+          error instanceof SuwayomiError &&
+          (error.code === 'UPSTREAM_ERROR' || error.code === 'BLOCKED') &&
+          engineAskedForClearance(source.base_url)
+        ) {
+          throw new SuwayomiError(
+            'CHALLENGE_REQUIRED',
+            'This site wants a Cloudflare check. Pass it once in the browser window the app opens, and try again.',
+          );
+        }
+        throw error;
+      }
+    };
+  }
+  return wrapped as unknown as Source;
 }
