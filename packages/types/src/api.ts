@@ -641,6 +641,9 @@ export interface SourceSummary {
   provider?: 'extension' | 'suwayomi';
   /** The source's own icon, for sources without an installed extension record. */
   icon_url?: string | null;
+  /** A Suwayomi source: the repository its extension came from (its index address), when
+   * the server says. */
+  repo?: string | null;
 }
 
 export interface SourceOperationHealth {
@@ -757,6 +760,8 @@ export interface SuwayomiExtension {
   installed: boolean;
   has_update: boolean;
   obsolete: boolean;
+  /** The repository it came from (its index address), when the server says. */
+  repo: string | null;
 }
 
 // ── sync ─────────────────────────────────────────────────────────────────────

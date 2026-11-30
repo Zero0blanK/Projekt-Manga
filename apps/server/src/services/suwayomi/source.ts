@@ -43,6 +43,8 @@ export interface SuwayomiSourceInfo {
   isNsfw: boolean;
   supportsLatest: boolean;
   baseUrl: string | null;
+  /** The repository its extension came from (its index address), when the server says. */
+  repo?: string | null;
 }
 
 interface SuwayomiManga {

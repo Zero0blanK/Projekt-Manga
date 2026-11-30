@@ -65,6 +65,23 @@ describe('startup static-data cache', () => {
     expect(reader.getQueryState(queryKeys.sources)?.dataUpdatedAt).toBe(savedAt);
   });
 
+  it('keeps the repository an engine source came from', () => {
+    const engineSource = {
+      ...source,
+      id: 'suwayomi-1',
+      provider: 'suwayomi' as const,
+      repo: 'https://github.com/keiyoushi/extensions/raw/repo/index.pb',
+    };
+    const writer = createClient();
+    writer.setQueryData(queryKeys.sources, [engineSource]);
+    persistStaticDataCache(writer);
+
+    const reader = createClient();
+    restoreStaticDataCache(reader);
+
+    expect(reader.getQueryData(queryKeys.sources)).toEqual([engineSource]);
+  });
+
   it('never restores data after the snapshot is cleared by an extension mutation', () => {
     const writer = createClient();
     writer.setQueryData(queryKeys.sources, [source]);

@@ -159,6 +159,35 @@ export async function suwayomiGraphql<T>(
   return body.data;
 }
 
+/** GraphQL refusing a query because the server has no such field (an older or newer server). */
+const isUnknownField = (error: unknown) =>
+  error instanceof SuwayomiError &&
+  /FieldUndefined|is undefined|Cannot query field/i.test(error.message);
+
+/**
+ * Runs a query that also asks which repository an extension came from. The field is called
+ * `storeIndexUrl` from Suwayomi-Server 2.4 and `repo` before it (2.4 still has it, marked
+ * deprecated), and a server may drop either one, so the query is tried with each and last
+ * without: such a server still lists its extensions and sources, only without who published
+ * them. `build` makes the query for one choice, the empty one meaning "leave it out".
+ */
+export async function suwayomiGraphqlWithRepo<T>(
+  build: (repoField: string) => string,
+  variables: Record<string, unknown> = {},
+  connection?: SuwayomiConnection,
+): Promise<T> {
+  let refused: unknown;
+  for (const field of ['storeIndexUrl', 'repo', '']) {
+    try {
+      return await suwayomiGraphql<T>(build(field), variables, connection);
+    } catch (error) {
+      if (!isUnknownField(error)) throw error;
+      refused = error;
+    }
+  }
+  throw refused;
+}
+
 /** Makes a server-relative path from Suwayomi (`/api/v1/...`) absolute on its origin. */
 export function absoluteSuwayomiUrl(
   value: string | null | undefined,

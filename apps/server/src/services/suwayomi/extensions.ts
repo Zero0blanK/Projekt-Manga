@@ -1,4 +1,4 @@
-import { absoluteSuwayomiUrl, requireConnection, suwayomiGraphql } from './client.js';
+import { absoluteSuwayomiUrl, requireConnection, suwayomiGraphqlWithRepo } from './client.js';
 import { forgetSuwayomiSourceList } from './registry.js';
 
 /**
@@ -18,11 +18,16 @@ export interface SuwayomiExtension {
   installed: boolean;
   has_update: boolean;
   obsolete: boolean;
+  /** The repository it came from (its index address), when the server says. */
+  repo: string | null;
 }
 
 export type SuwayomiExtensionAction = 'install' | 'update' | 'uninstall';
 
-const FIELDS = 'pkgName name lang versionName iconUrl isNsfw isInstalled hasUpdate isObsolete';
+const BASE_FIELDS = 'pkgName name lang versionName iconUrl isNsfw isInstalled hasUpdate isObsolete';
+
+/** The fields to ask for, with the one that names the extension's repository when there is one. */
+const fields = (repoField: string) => (repoField ? `${BASE_FIELDS} ${repoField}` : BASE_FIELDS);
 
 interface ExtensionNode {
   pkgName: string;
@@ -34,9 +39,16 @@ interface ExtensionNode {
   isInstalled?: boolean | null;
   hasUpdate?: boolean | null;
   isObsolete?: boolean | null;
+  /** The repository's index address: `storeIndexUrl` on Suwayomi-Server 2.4+, `repo` before. */
+  storeIndexUrl?: string | null;
+  repo?: string | null;
 }
 
 const PKG = /^[A-Za-z0-9_.]{1,200}$/;
+
+/** A repository address worth showing: a web address, else none. */
+const repositoryOf = (value: unknown): string | null =>
+  typeof value === 'string' && /^https?:\/\//i.test(value) ? value : null;
 
 function toExtension(node: ExtensionNode): SuwayomiExtension | null {
   if (!node || typeof node.pkgName !== 'string' || !PKG.test(node.pkgName)) return null;
@@ -52,6 +64,7 @@ function toExtension(node: ExtensionNode): SuwayomiExtension | null {
     installed: node.isInstalled === true,
     has_update: node.hasUpdate === true,
     obsolete: node.isObsolete === true,
+    repo: repositoryOf(node.storeIndexUrl) ?? repositoryOf(node.repo),
   };
 }
 
@@ -64,13 +77,16 @@ const sorted = (nodes: ExtensionNode[]) =>
 /** The extension list. `refresh` asks Suwayomi to re-read its repositories first. */
 export async function listSuwayomiExtensions(refresh = false): Promise<SuwayomiExtension[]> {
   if (refresh) {
-    const data = await suwayomiGraphql<{ fetchExtensions: { extensions: ExtensionNode[] } }>(
-      `mutation { fetchExtensions(input: {}) { extensions { ${FIELDS} } } }`,
+    const data = await suwayomiGraphqlWithRepo<{
+      fetchExtensions: { extensions: ExtensionNode[] };
+    }>(
+      (repoField) =>
+        `mutation { fetchExtensions(input: {}) { extensions { ${fields(repoField)} } } }`,
     );
     return sorted(data.fetchExtensions?.extensions ?? []);
   }
-  const data = await suwayomiGraphql<{ extensions: { nodes: ExtensionNode[] } }>(
-    `query { extensions { nodes { ${FIELDS} } } }`,
+  const data = await suwayomiGraphqlWithRepo<{ extensions: { nodes: ExtensionNode[] } }>(
+    (repoField) => `query { extensions { nodes { ${fields(repoField)} } } }`,
   );
   return sorted(data.extensions?.nodes ?? []);
 }
@@ -79,8 +95,11 @@ export async function changeSuwayomiExtension(
   pkgName: string,
   action: SuwayomiExtensionAction,
 ): Promise<SuwayomiExtension | null> {
-  const data = await suwayomiGraphql<{ updateExtension: { extension: ExtensionNode | null } }>(
-    `mutation ($input: UpdateExtensionInput!) { updateExtension(input: $input) { extension { ${FIELDS} } } }`,
+  const data = await suwayomiGraphqlWithRepo<{
+    updateExtension: { extension: ExtensionNode | null };
+  }>(
+    (repoField) =>
+      `mutation ($input: UpdateExtensionInput!) { updateExtension(input: $input) { extension { ${fields(repoField)} } } }`,
     { input: { id: pkgName, patch: { [action]: true } } },
   );
   // Its sources changed; the next list asks Suwayomi again.

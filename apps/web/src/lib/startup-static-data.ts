@@ -42,6 +42,8 @@ const sourceSummarySchema = z.object({
   isNSFW: z.boolean(),
   provider: z.enum(['extension', 'suwayomi']).optional(),
   icon_url: z.string().nullable().optional(),
+  // Only fields named here survive a round trip through the stored copy.
+  repo: z.string().nullable().optional(),
 });
 
 const repositoryWithListingSchema = z.object({

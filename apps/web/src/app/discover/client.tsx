@@ -29,7 +29,7 @@ import { SourceCardsSkeleton } from '@/components/skeletons';
 import { NoSourcesEmptyState } from '@/components/discover/no-sources-empty-state';
 import { LoadError } from '@/components/load-error';
 import { SourceCatalog } from '@/components/discover/source-catalog';
-import { ENGINE_AUTHOR, useSuwayomiExtensions } from '@/lib/engine-extensions';
+import { engineAuthor, useSuwayomiExtensions } from '@/lib/engine-extensions';
 import { InstalledSourceCard } from '@/components/discover/installed-source-card';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Pin, Search, X } from 'lucide-react';
@@ -37,7 +37,8 @@ import type { DisplaySource } from '@/lib/manga-data';
 import { DiscoverFilterBar } from '@/components/discover/discover-filter-bar';
 import {
   EMPTY_DISCOVER_FILTERS,
-  SUWAYOMI_ORIGIN,
+  engineOrigin,
+  engineOriginRepo,
   compareLanguageGroups,
   originRepositoryId,
   readDiscoverFilters,
@@ -150,27 +151,20 @@ export function DiscoverPageClient() {
     folded.languagesOf.has(source.id) ? 'multi' : sourceLanguageGroup(source.lang);
   const originOf = (source: DisplaySource) =>
     source.provider === 'suwayomi'
-      ? SUWAYOMI_ORIGIN
+      ? engineOrigin(source.repo)
       : repositoryOrigin(installedByKey.get(source.id)?.repository_id ?? '');
   const ratingOf = (source: DisplaySource) =>
     installedByKey.get(source.id)?.content_rating ?? (source.isNSFW ? 'nsfw' : 'safe');
-  // A site available both ways shows as one card: the extension, with a link to the other.
-  const siteKey = (source: DisplaySource) =>
-    `${source.name.toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '')}:${sourceLanguageGroup(source.lang)}`;
-  const suwayomiBySite = new Map(
-    visible.filter((source) => source.provider === 'suwayomi').map((s) => [siteKey(s), s]),
-  );
-  const extensionSites = new Set(
-    visible.filter((source) => source.provider !== 'suwayomi').map(siteKey),
-  );
-  const isFoldedDuplicate = (source: DisplaySource) =>
-    source.provider === 'suwayomi' &&
-    extensionSites.has(siteKey(source)) &&
-    filters.origin !== SUWAYOMI_ORIGIN;
+  // Who published it: a site installed from two places is two cards, told apart by this.
+  const authorOf = (source: DisplaySource) => {
+    if (source.provider === 'suwayomi') return engineAuthor(source.repo);
+    const repositoryId = installedByKey.get(source.id)?.repository_id;
+    const repository = repositories.find((item) => item.id === repositoryId);
+    return repository ? repositoryAuthor(repository) : null;
+  };
   const sources = folded.sources
     .filter(
       (source) =>
-        !isFoldedDuplicate(source) &&
         source.name.toLocaleLowerCase().includes(name.trim().toLocaleLowerCase()) &&
         (!filters.language ||
           sourceLanguageGroup(source.lang) === filters.language ||
@@ -188,27 +182,30 @@ export function DiscoverPageClient() {
   const filterLanguages = [
     ...new Set(visible.map((source) => sourceLanguageGroup(source.lang))),
   ].sort(byLanguage);
-  // Each extension repository by its author, then the Suwayomi server.
-  const originChoices = (ids: Iterable<string>, withSuwayomi: boolean) => [
-    ...repositories
-      .filter((repository) => [...ids].includes(repository.id))
-      .map((repository) => ({
-        value: repositoryOrigin(repository.id),
-        label: repositoryAuthor(repository),
-      }))
-      .sort((a, b) => a.label.localeCompare(b.label)),
-    ...(withSuwayomi ? [{ value: SUWAYOMI_ORIGIN, label: ENGINE_AUTHOR }] : []),
-  ];
+  // Each extension repository by its author, and each repository the engine installs from.
+  const originChoices = (ids: Iterable<string>, engineRepos: Iterable<string | null | undefined>) =>
+    [
+      ...repositories
+        .filter((repository) => [...ids].includes(repository.id))
+        .map((repository) => ({
+          value: repositoryOrigin(repository.id),
+          label: repositoryAuthor(repository),
+        })),
+      ...[...new Set([...engineRepos].map((repo) => repo ?? ''))].map((repo) => ({
+        value: engineOrigin(repo),
+        label: engineAuthor(repo) ?? 'Extension engine',
+      })),
+    ].sort((a, b) => a.label.localeCompare(b.label));
   const installedOrigins = originChoices(
     new Set(installed.map((row) => row.repository_id)),
-    visible.some((source) => source.provider === 'suwayomi'),
+    visible.filter((source) => source.provider === 'suwayomi').map((source) => source.repo),
   );
   const filtered = Boolean(
     name.trim() || filters.language || filters.origin || filters.rating || filters.health,
   );
   const extensionOrigins = originChoices(
     repositories.map((repository) => repository.id),
-    suwayomi.enabled,
+    suwayomi.enabled ? (suwayomi.list.data ?? []).map((extension) => extension.repo) : [],
   );
   const extensionLanguages = [
     ...new Set([
@@ -217,6 +214,7 @@ export function DiscoverPageClient() {
     ]),
   ].sort(byLanguage);
   const extensionRepository = originRepositoryId(extensionFilters.origin);
+  const engineRepository = engineOriginRepo(extensionFilters.origin);
   const shownPins = pinnedSources.map((source) => source.id);
   // Moves a pin past its neighbour in the pinned section as shown.
   const reorder = (id: string, direction: number) =>
@@ -237,7 +235,7 @@ export function DiscoverPageClient() {
       key={source.id}
       source={source}
       record={installedByKey.get(source.id)}
-      alternate={source.provider === 'suwayomi' ? undefined : suwayomiBySite.get(siteKey(source))}
+      author={authorOf(source)}
       listingIconUrl={
         catalogueEntries.find(
           (item) =>
@@ -414,8 +412,9 @@ export function DiscoverPageClient() {
             filters={{ ...emptySourceFilters, name, rating: extensionFilters.rating }}
             language={extensionFilters.language}
             repositoryId={extensionRepository}
-            showRepositories={extensionFilters.origin !== SUWAYOMI_ORIGIN}
+            showRepositories={engineRepository === null}
             showEngine={!extensionRepository}
+            engineRepository={engineRepository}
           />
         </TabsContent>
       </Tabs>
