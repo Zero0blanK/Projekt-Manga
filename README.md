@@ -130,6 +130,8 @@ when you ask.
   (MPL-2.0) runs the extensions. You can install extensions from any repository that supports it.
 - [Eclipse Temurin](https://adoptium.net/) by the Eclipse Adoptium community (GPL-2.0 with the
   Classpath Exception) is the Java runtime the engine runs on.
+- [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) by the FlareSolverr contributors
+  (MIT) passes Cloudflare checks for the engine's sources, when you turn on its Cloudflare bypass.
 
 **Page translation** (runs on your computer)
 
