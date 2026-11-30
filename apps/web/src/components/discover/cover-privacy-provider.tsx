@@ -30,6 +30,12 @@ export function CoverPrivacyProvider({ children }: { children: ReactNode }) {
 }
 
 export function useCoverBlur(sourceId?: string, mangaId?: string): boolean {
+  return useCoverBlurCheck()(sourceId, mangaId);
+}
+
+/** The same rule as a function, for covers drawn outside React (the saved year card). */
+export function useCoverBlurCheck(): (sourceId?: string, mangaId?: string) => boolean {
   const policy = useContext(CoverPrivacy);
-  return (!!sourceId && policy.sources.has(sourceId)) || (!!mangaId && policy.manga.has(mangaId));
+  return (sourceId, mangaId) =>
+    (!!sourceId && policy.sources.has(sourceId)) || (!!mangaId && policy.manga.has(mangaId));
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { goalProgress, historyYears, periodStart, yearInManga } from '@/lib/reading-stats';
+import {
+  goalProgress,
+  historyYears,
+  periodStart,
+  readerKind,
+  yearInManga,
+} from '@/lib/reading-stats';
 
 const at = (iso: string, title = 'Frieren', minutes = 10) => ({
   last_read: new Date(iso).toISOString(),
@@ -66,6 +72,64 @@ describe('year in manga', () => {
       ],
     });
     expect(stats.months.slice(0, 3)).toEqual([4, 0, 1]);
+  });
+
+  it('picks the covers behind each highlight, most read first', () => {
+    const genres: Record<string, string[]> = {
+      Frieren: ['Fantasy'],
+      Dandadan: ['Action', 'Fantasy'],
+    };
+    const { covers } = yearInManga(history, 2026, (entry) => genres[entry.manga_id ?? ''] ?? []);
+    const names = (titles: Array<{ title: string }>) => titles.map((entry) => entry.title);
+    expect(names(covers.all)).toEqual(['Frieren', 'Dandadan']);
+    // 5 January: one chapter of each, so by name.
+    expect(names(covers.busiestDay)).toEqual(['Dandadan', 'Frieren']);
+    // January: three of Frieren, one of Dandadan.
+    expect(names(covers.biggestMonth)).toEqual(['Frieren', 'Dandadan']);
+    expect(names(covers.genres.Action)).toEqual(['Dandadan']);
+    expect(names(covers.genres.Fantasy)).toEqual(['Frieren', 'Dandadan']);
+    // Old title was read in 2025; both of 2026's titles were new that year.
+    expect(names(covers.newTitles)).toEqual(['Frieren', 'Dandadan']);
+  });
+
+  it('counts new titles, pages, sources and the hours of the day for the story', () => {
+    const withSource = [
+      ...history.map((entry) => ({ ...entry, source: 'flame', pages_read: 20 })),
+      { ...at('2025-06-01T10:00:00', 'Frieren'), source: 'flame', pages_read: 20 },
+    ];
+    const stats = yearInManga(withSource, 2026);
+    // Frieren was read in 2025 too; Dandadan is this year's only new title.
+    expect(stats.newTitles).toBe(1);
+    expect(stats.pages).toBe(100);
+    expect(stats.topSources).toEqual([{ source: 'flame', chapters: 5 }]);
+    expect(stats.hoursOfDay[10]).toBe(4);
+    expect(stats.hoursOfDay[20]).toBe(1);
+    expect(stats.readingDays).toBe(4);
+  });
+
+  it('names the kind of reader the year shows', () => {
+    const base = {
+      chapters: 100,
+      titles: 10,
+      readingDays: 50,
+      busiestDay: { date: '2026-01-01', chapters: 5 },
+      hoursOfDay: Array.from({ length: 24 }, (_, hour) => (hour === 14 ? 100 : 0)),
+      topTitles: [{ title: 'A', chapters: 20, manga_slug: 'a' }],
+      newTitles: 2,
+    };
+    const night = Array.from({ length: 24 }, (_, hour) =>
+      hour === 23 ? 60 : hour === 14 ? 40 : 0,
+    );
+    expect(readerKind(base)).toBe('steady');
+    expect(readerKind({ ...base, busiestDay: { date: '2026-01-01', chapters: 40 } })).toBe(
+      'binger',
+    );
+    expect(readerKind({ ...base, hoursOfDay: night })).toBe('night-owl');
+    expect(
+      readerKind({ ...base, topTitles: [{ title: 'A', chapters: 60, manga_slug: 'a' }] }),
+    ).toBe('devoted');
+    expect(readerKind({ ...base, newTitles: 8 })).toBe('explorer');
+    expect(readerKind({ ...base, chapters: 0 })).toBe('steady');
   });
 
   it('lists the years with reading and handles an empty one', () => {
