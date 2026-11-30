@@ -118,6 +118,33 @@ size and how long the API takes to start.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, conventions and how to write a source.
 
+## Credits
+
+Projekt Manga stands on other people's work. Thank you to everyone below. Each project keeps its
+own licence, and the engine and the translation models are not bundled: they are downloaded only
+when you ask.
+
+**Extension engine** (Settings › Extensions › Extension engine)
+
+- [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) by the Suwayomi contributors
+  (MPL-2.0) runs the extensions. You can install extensions from any repository that supports it.
+- [Eclipse Temurin](https://adoptium.net/) by the Eclipse Adoptium community (GPL-2.0 with the
+  Classpath Exception) is the Java runtime the engine runs on.
+
+**Page translation** (runs on your computer)
+
+- [Comic text and bubble detector](https://huggingface.co/ogkalu/comic-text-and-bubble-detector)
+  by ogkalu (Apache-2.0) finds the text on a page.
+- [manga-ocr](https://huggingface.co/kha-white/manga-ocr-base) by kha-white (Apache-2.0) reads
+  it, through the [ONNX export](https://huggingface.co/onnx-community/manga-ocr-base-ONNX) by
+  onnx-community.
+- [FuguMT](https://huggingface.co/staka/fugumt-ja-en) by staka (CC BY-SA 4.0) translates it into
+  English, through the [ONNX export](https://huggingface.co/Kadonox/fugumt-ja-en-onnx) by Kadonox.
+- [Transformers.js](https://github.com/huggingface/transformers.js) by Hugging Face (Apache-2.0),
+  [ONNX Runtime](https://github.com/microsoft/onnxruntime) by Microsoft (MIT) and
+  [Tesseract.js](https://github.com/naptha/tesseract.js) (Apache-2.0, the fallback reader) run
+  them.
+
 ## Disclaimer
 
 This application does not host or distribute any content. Content accessed or downloaded through
