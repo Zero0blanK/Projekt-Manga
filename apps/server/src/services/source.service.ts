@@ -289,6 +289,7 @@ const sourceService = {
   getMangaDetails,
   getMangaThumbnail,
   getChapterPages: verifiedSource.getChapterPages,
+  getEpisodeStreams: verifiedSource.getEpisodeStreams,
   getFilters: verifiedSource.getFilters,
   fetchMangaUpdates,
   keysFromUrls: verifiedSource.keysFromUrls,

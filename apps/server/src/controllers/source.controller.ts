@@ -13,6 +13,7 @@ import type {
   SourceMangaQuery,
   SourceSearchQuery,
   SourceChapterPagesQuery,
+  SourceEpisodeStreamsQuery,
   ImageProxyQuery,
   FetchMangaUpdatesBody,
   SourceCatalogueQuery,
@@ -34,6 +35,7 @@ import {
   freshGuardedAgents,
 } from '../utils/ssrfGuard.js';
 import { HostLimiter } from '../utils/hostLimiter.js';
+import { proxiedEpisodeStreams } from '../services/mediaProxy.service.js';
 import { ValidationError } from '../utils/customErrors.js';
 import { createByteLimitStream } from '../utils/byteLimitStream.js';
 import { MAX_IMAGE_BYTES, detectRasterImageType } from '../utils/imageContent.js';
@@ -259,6 +261,24 @@ const getChapterPages = async (req: Request, res: Response, next: NextFunction) 
       offset: offset ?? 0,
     });
     return HTTPSuccessResponse(res, 200, 'Chapter pages retrieved successfully', pages);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** An episode's streams, with every URL already pointing at the signed media proxy. */
+const getEpisodeStreams = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { source_id, episode_id } = req.params as { source_id: string; episode_id: string };
+    const { manga_slug } = req.validated as SourceEpisodeStreamsQuery;
+    const streams = await sourceService.getEpisodeStreams(source_id, episode_id, manga_slug);
+    res.setHeader('Cache-Control', 'no-store');
+    return HTTPSuccessResponse(
+      res,
+      200,
+      'Episode streams retrieved successfully',
+      proxiedEpisodeStreams(source_id, streams),
+    );
   } catch (error) {
     next(error);
   }
@@ -626,6 +646,7 @@ const sourceController = {
   getMangaDetails,
   getMangaThumbnail,
   getChapterPages,
+  getEpisodeStreams,
   getFilters,
   fetchMangaUpdates,
   keysFromUrls,

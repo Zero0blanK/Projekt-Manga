@@ -1328,6 +1328,30 @@ paths:
         '200':
           description: OK
 
+  /source/{source_id}/episode/{episode_id}/streams:
+    get:
+      tags: [Sources]
+      summary: Get an anime episode's playable streams and subtitles
+      description: >
+        Anime sources only; a manga source answers 400. Every returned URL is a signed
+        /source/media-proxy path, so the source's hosts and request headers never reach
+        the browser. Links expire after 8 hours or when the server restarts.
+      parameters:
+        - $ref: '#/components/parameters/SourceId'
+        - name: episode_id
+          in: path
+          required: true
+          description: The source's own id for the episode, unique only within its title.
+          schema: { type: string }
+        - name: manga_slug
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: The source is not an anime source
+
   /source/{source_id}/filters:
     get:
       tags: [Sources]
@@ -1560,6 +1584,31 @@ paths:
           $ref: '#/components/responses/Error'
         '403':
           $ref: '#/components/responses/Error'
+
+  /source/media-proxy:
+    get:
+      tags: [Sources]
+      summary: Stream a signed video, playlist or subtitle URL
+      description: >
+        Fetches only URLs the server signed in an episode-streams response or in a
+        playlist it served. Forwards Range for seeking, rewrites HLS playlists so every
+        URI points back here, and serves subtitles as WebVTT.
+      parameters:
+        - name: t
+          in: query
+          required: true
+          description: The signed ticket from an episode-streams URL.
+          schema: { type: string }
+        - name: Range
+          in: header
+          schema: { type: string }
+      responses:
+        '200':
+          description: The file, playlist or subtitle
+        '206':
+          description: Partial content for a Range request
+        '403':
+          description: The ticket is invalid or has expired
 
   /source/image-proxy:
     get:

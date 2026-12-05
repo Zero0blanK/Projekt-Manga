@@ -14,7 +14,10 @@ import {
   sourceSearchPageQuerySchema,
   sourceBrowserSessionBodySchema,
   sourceUrlKeysBodySchema,
+  sourceEpisodeStreamsQuerySchema,
+  mediaProxyQuerySchema,
 } from '@projekt-manga/schemas';
+import { proxyMedia } from '../controllers/mediaProxy.controller.js';
 
 const router = express.Router();
 
@@ -49,6 +52,20 @@ router.get(
   validateQuery(imageProxyQuerySchema),
   sourceController.proxyImage,
 );
+
+// A player fetches one playlist and then a segment every few seconds, sometimes ahead in
+// parallel, so this needs far more headroom than the image proxy. Only server-signed
+// tickets are fetched (mediaProxy.service.ts), so the limit guards load, not abuse.
+export const MEDIA_PROXY_REQUEST_LIMIT = 3000;
+const mediaProxyRateLimit = rateLimit({
+  windowMs: 30 * 1000,
+  limit: MEDIA_PROXY_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: rateLimitBody('Too many video requests — please try again shortly.'),
+});
+
+router.get('/media-proxy', mediaProxyRateLimit, validateQuery(mediaProxyQuerySchema), proxyMedia);
 
 router.get('/sources', sourceController.getSources);
 router.get('/health', sourceController.getSourceHealth);
@@ -93,6 +110,11 @@ router.get(
   '/:source_id/chapter/:chapter_id/pages',
   validateQuery(sourceChapterPagesQuerySchema),
   sourceController.getChapterPages,
+);
+router.get(
+  '/:source_id/episode/:episode_id/streams',
+  validateQuery(sourceEpisodeStreamsQuerySchema),
+  sourceController.getEpisodeStreams,
 );
 router.get('/:source_id/filters', sourceController.getFilters);
 router.post(
