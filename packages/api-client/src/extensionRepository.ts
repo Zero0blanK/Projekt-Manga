@@ -58,6 +58,9 @@ export interface AvailableAnimeExtension {
   lang: string;
   nsfw: boolean;
   installed_version: string | null;
+  /** The icon the repository publishes for it. */
+  icon_url: string;
+  repository_name: string;
 }
 
 /** What the Aniyomi repositories offer; `engine` is false while no anime engine is set up. */

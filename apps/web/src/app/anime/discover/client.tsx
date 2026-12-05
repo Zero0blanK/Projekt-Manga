@@ -10,8 +10,9 @@ import {
   searchSourceMangaPage,
   type SourceSummary,
 } from '@projekt-manga/api-client';
-import { Search, X, Clapperboard, RefreshCw } from 'lucide-react';
+import { Search, X, Clapperboard, RefreshCw, Compass, Puzzle } from 'lucide-react';
 import { Cover } from '@/components/cover';
+import { AnimeExtensionCatalog } from '@/components/anime/extension-catalog';
 import { useMangaLibrary, useSources } from '@/lib/library-store';
 import { queryClient } from '@/lib/query-client';
 import { cn } from '@/lib/utils';
@@ -37,10 +38,12 @@ export function AnimeDiscoverClient() {
     sources.find((item) => item.id === requested) ?? sources[0];
   const query = params.get('q')?.trim() ?? '';
   const tab: Tab = params.get('tab') === 'latest' ? 'latest' : 'popular';
+  const view: 'browse' | 'extensions' =
+    params.get('view') === 'extensions' ? 'extensions' : 'browse';
   const [draft, setDraft] = useState(query);
   useEffect(() => setDraft(query), [query]);
 
-  const navigate = (next: { source?: string; tab?: Tab; q?: string }) => {
+  const navigate = (next: { source?: string; tab?: Tab; q?: string; view?: 'extensions' }) => {
     const search = new URLSearchParams(params.toString());
     for (const [key, value] of Object.entries(next)) {
       if (value) search.set(key, value);
@@ -97,6 +100,48 @@ export function AnimeDiscoverClient() {
     navigate({ q: draft.trim() || undefined });
   };
 
+  const viewSwitch = (
+    <nav aria-label="Discover anime" className="mt-4 inline-flex rounded-full bg-muted p-1">
+      {(
+        [
+          ['browse', 'Browse', Compass],
+          ['extensions', 'Extensions', Puzzle],
+        ] as const
+      ).map(([value, label, Icon]) => (
+        <button
+          key={value}
+          type="button"
+          aria-current={view === value ? 'page' : undefined}
+          onClick={() =>
+            router.replace(value === 'extensions' ? `${pathname}?view=extensions` : pathname, {
+              scroll: false,
+            })
+          }
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm transition',
+            view === value ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground',
+          )}
+        >
+          <Icon className="h-4 w-4" aria-hidden />
+          {label}
+          {value === 'browse' && sources.length > 0 && (
+            <span className="text-xs text-muted-foreground">{sources.length}</span>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
+
+  if (view === 'extensions') {
+    return (
+      <main className="mx-auto w-full max-w-7xl px-4 py-6">
+        <h1 className="text-display text-3xl">Discover anime</h1>
+        {viewSwitch}
+        <AnimeExtensionCatalog />
+      </main>
+    );
+  }
+
   if (!sourcesLoading && sources.length === 0) {
     return (
       <main className="mx-auto flex max-w-xl flex-col items-center gap-4 px-4 py-24 text-center">
@@ -105,7 +150,7 @@ export function AnimeDiscoverClient() {
         <p className="text-sm text-muted-foreground">
           {sourcesError
             ? "The source list couldn't be loaded."
-            : 'Anime comes from Aniyomi extensions. Install the anime engine, add an Aniyomi repository and install an extension from it, all in Settings › Extensions.'}
+            : 'Anime comes from Aniyomi extensions. Install one and its titles show up here.'}
         </p>
         {sourcesError ? (
           <button
@@ -116,12 +161,13 @@ export function AnimeDiscoverClient() {
             Try again
           </button>
         ) : (
-          <Link
-            href="/settings#extensions"
+          <button
+            type="button"
+            onClick={() => navigate({ view: 'extensions' })}
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
           >
-            Open Settings › Extensions
-          </Link>
+            Browse anime extensions
+          </button>
         )}
       </main>
     );
@@ -132,9 +178,7 @@ export function AnimeDiscoverClient() {
       <header className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
           <h1 className="text-display text-3xl">Discover anime</h1>
-          <p className="text-sm text-muted-foreground">
-            {source ? `From ${source.name}` : 'Loading sources…'}
-          </p>
+          {viewSwitch}
         </div>
         <form onSubmit={submit} role="search" className="relative w-full md:w-80">
           <Search

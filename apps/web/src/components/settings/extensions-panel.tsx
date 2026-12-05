@@ -9,7 +9,6 @@ import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
 import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { ExtensionEngine } from '@/components/settings/extension-engine';
-import { AnimeExtensions } from '@/components/settings/anime-extensions';
 import { AnimeEngine } from '@/components/settings/anime-engine';
 import { getExtensionEngine } from '@projekt-manga/api-client';
 import { useQuery } from '@tanstack/react-query';
@@ -258,7 +257,19 @@ function ApkRepositoryNote({
     },
     queryClient,
   );
-  if (format === 'aniyomi') return <AnimeExtensions repositoryId={repositoryId} />;
+  if (format === 'aniyomi') {
+    return (
+      <div className="mt-1 text-xs text-muted-foreground">
+        Aniyomi anime extensions ·{' '}
+        <Link
+          href="/anime/discover?view=extensions"
+          className="underline underline-offset-2 hover:text-foreground"
+        >
+          browse them in Discover anime
+        </Link>
+      </div>
+    );
+  }
   return (
     <div className="mt-1 text-xs text-muted-foreground">
       Mihon extensions ·{' '}

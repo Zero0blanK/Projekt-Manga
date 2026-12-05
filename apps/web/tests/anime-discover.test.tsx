@@ -58,13 +58,14 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Discover anime', () => {
-  it('explains where anime comes from when no anime source is installed', () => {
+  it('explains where anime comes from when no anime source is installed', async () => {
     state.sources = [];
     render(<AnimeDiscoverClient />);
     expect(screen.getByRole('heading', { name: 'No anime sources yet' })).toBeTruthy();
-    expect(screen.getByRole('link', { name: /Settings › Extensions/ }).getAttribute('href')).toBe(
-      '/settings#extensions',
-    );
+    await userEvent.click(screen.getByRole('button', { name: 'Browse anime extensions' }));
+    expect(state.replace).toHaveBeenCalledWith('/anime/discover?view=extensions', {
+      scroll: false,
+    });
   });
 
   it("shows a source's popular titles, linking to their previews or library pages", async () => {

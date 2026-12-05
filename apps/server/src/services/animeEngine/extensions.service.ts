@@ -1,5 +1,6 @@
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
 import { fetchApkIndex } from '../extensionRepository.service.js';
+import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
 import { NotFoundError, ValidationError } from '../../utils/customErrors.js';
 import { animeEngineConnection, animeEngineRequest } from './client.js';
 import {
@@ -18,6 +19,10 @@ export interface AvailableAnimeExtension {
   nsfw: boolean;
   /** The installed version, or null. */
   installed_version: string | null;
+  /** The icon the repository publishes beside its index (`icon/<pkg>.png`). */
+  icon_url: string;
+  /** The repository's name, for grouping and attribution. */
+  repository_name: string;
 }
 
 /** APK file names as repositories publish them; anything else could step out of `apk/`. */
@@ -45,6 +50,8 @@ const listAnimeExtensions = async (): Promise<{
       const entries = await fetchApkIndex(repository.url).catch(() => []);
       return entries.map((entry) => ({
         repository_id: repository.id,
+        repository_name: repository.name ?? repositoryNameFromUrl(repository.url) ?? repository.url,
+        icon_url: new URL(`icon/${encodeURIComponent(entry.pkg)}.png`, repository.url).href,
         pkg: entry.pkg,
         name: entry.name.replace(/^Aniyomi:\s*/, ''),
         version: String(entry.version ?? ''),
