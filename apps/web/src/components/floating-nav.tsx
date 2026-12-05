@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Library, Compass, Clock3, Search, UserCog } from 'lucide-react';
+import { Library, Clapperboard, Compass, Clock3, Search, UserCog } from 'lucide-react';
 import { authorLine } from '@/lib/manga-data';
 import { useMangaLibrary } from '@/lib/library-store';
 import { NavButton, NavLabel, type NavItem } from '@/components/nav/nav-button';
@@ -12,6 +12,7 @@ import { NavDownloads } from '@/components/nav/nav-downloads';
 
 const leftItems: NavItem[] = [
   { label: 'Library', to: '/', icon: Library },
+  { label: 'Anime', to: '/anime', icon: Clapperboard },
   { label: 'Discover', to: '/discover', icon: Compass },
   { label: 'History', to: '/history', icon: Clock3 },
 ];

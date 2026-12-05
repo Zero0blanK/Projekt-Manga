@@ -395,6 +395,7 @@ const getChapter = async (manga_slug: string, user_id?: string, source?: string)
         is_read: state?.is_read ?? false,
         is_bookmark: state?.is_bookmark ?? false,
         last_page_read: state?.last_page_read ?? 0,
+        last_position_sec: state?.last_position_sec ?? 0,
       };
     });
   } catch (error) {
@@ -411,8 +412,8 @@ const getChapterProgressById = async (chapter_id: string, user_id?: string) => {
       ]);
       return {
         last_page_read: state?.last_page_read ?? 0,
-        is_read: state?.is_read ?? false,
         last_position_sec: state?.last_position_sec ?? 0,
+        is_read: state?.is_read ?? false,
         duration_sec: shared?.duration_sec ?? null,
       };
     }

@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { watchHref } from '@/lib/watch';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
 import { SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
@@ -84,6 +85,18 @@ function ContinueReadingLink({ manga }: { manga: Manga }) {
   const hasProgress = position.currentChapter !== undefined;
   const startChapter = position.currentChapter ?? 1;
   const pageParam = position.currentPage ? `&page=${position.currentPage}` : '';
+
+  if (manga.kind === 'anime') {
+    return (
+      <Link
+        href={watchHref(manga.id)}
+        className="flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90"
+      >
+        <Play className="h-4 w-4 fill-current" />
+        {hasProgress ? 'Continue Watching' : 'Start Watching'}
+      </Link>
+    );
+  }
 
   return (
     <Link

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { formatPlaybackTime, watchHref } from '@/lib/watch';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
 import { useChapterMarking } from '@/lib/chapter-marking';
@@ -101,6 +102,8 @@ type ChapterRow = {
   lastPage: number;
   /** Real page total, or 0 when the source never reported one. */
   pageCount: number;
+  /** Episodes only: where playback was left off, in seconds. */
+  positionSec: number;
   /** The chapter's address on the source site; may be site-relative. */
   url: string;
 };
@@ -143,6 +146,7 @@ function ChapterListItem({
   total: number;
 }) {
   const c = chapter;
+  const unit = unitOf(manga);
   const progress = chapterProgressLabel(c);
   const hold = useHoldToSelect({ onSelect });
 
@@ -166,11 +170,11 @@ function ChapterListItem({
           </button>
           <Link
             {...hold}
-            href={readerHref(manga.id, c)}
+            href={manga.kind === 'anime' ? watchHref(manga.id, c.id) : readerHref(manga.id, c)}
             data-chapter-index={index}
             // The visible title (and group) belong in the name too: "Chapter 3" alone hid
             // which release a screen-reader user was about to open.
-            aria-label={`Chapter ${c.n}${c.title && c.title !== `Chapter ${c.n}` ? `: ${c.title}` : ''}${c.group ? `, ${c.group}` : ''}${isNew ? ', new' : ''}${c.read ? ', read' : ''}${progress ? `, ${progress}` : ''}${selectionMode ? (selected ? ', selected' : ', select') : ', hold or press Space to select'}`}
+            aria-label={`${unit} ${c.n}${c.title && c.title !== `${unit} ${c.n}` ? `: ${c.title}` : ''}${c.group ? `, ${c.group}` : ''}${isNew ? ', new' : ''}${c.read ? ', read' : ''}${progress ? `, ${progress}` : ''}${selectionMode ? (selected ? ', selected' : ', select') : ', hold or press Space to select'}`}
             onKeyDown={(event) => {
               hold.onKeyDown(event);
               onNavigate(event, index);
@@ -266,17 +270,18 @@ const SORTS = [
 ] as const;
 type SortMode = (typeof SORTS)[number]['value'];
 
-function toRow(c: MangaChapterRecord): ChapterRow {
+function toRow(c: MangaChapterRecord, unit = 'Chapter'): ChapterRow {
   return {
     id: c.id,
     key: c.source_chapter_key,
     n: c.chapter_number,
-    title: c.name || `Chapter ${c.chapter_number}`,
+    title: c.name || `${unit} ${c.chapter_number}`,
     read: c.is_read,
     date: formatRelative(c.release_date ?? c.fetched_at ?? c.created_at),
     group: knownGroup(c.scanlator),
     lastPage: c.last_page_read,
     pageCount: c.page_count ?? 0,
+    positionSec: c.last_position_sec ?? 0,
     url: c.url,
   };
 }
@@ -291,9 +296,13 @@ function withRead(record: MangaChapterRecord, read: boolean): MangaChapterRecord
 
 /** Keep a saved position visible even when a pre-library placeholder lacked page count. */
 function chapterProgressLabel(c: ChapterRow): string | null {
+  if (!c.read && c.positionSec > 0) return formatPlaybackTime(c.positionSec);
   if (c.read || c.lastPage <= 0) return null;
   return c.pageCount >= c.lastPage ? `${c.lastPage} / ${c.pageCount}` : `Page ${c.lastPage}`;
 }
+
+/** What one unit of this title is called. */
+const unitOf = (manga: Manga) => (manga.kind === 'anime' ? 'Episode' : 'Chapter');
 
 function readerHref(mangaId: string, chapter: ChapterRow): string {
   const page = !chapter.read && chapter.lastPage > 0 ? `&page=${chapter.lastPage}` : '';
@@ -450,7 +459,9 @@ export function ChapterList({ manga }: { manga: Manga }) {
   }, [manga.id, manga.slug, manga.source, updateVersion, owner, sessionLoading, chapterRetry]);
 
   const chapters: ChapterRow[] =
-    !sessionLoading && recordsOwner === owner ? records.map(toRow) : [];
+    !sessionLoading && recordsOwner === owner
+      ? records.map((record) => toRow(record, unitOf(manga)))
+      : [];
   const newIds = useNewSinceLastVisit(
     owner,
     manga.id,
@@ -674,7 +685,9 @@ export function ChapterList({ manga }: { manga: Manga }) {
       <div data-chapter-toolbar className={CHAPTER_TOOLBAR_CLASS}>
         <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="flex items-baseline gap-3">
-            <h2 className="text-display text-2xl text-foreground">Chapters</h2>
+            <h2 className="text-display text-2xl text-foreground">
+              {manga.kind === 'anime' ? 'Episodes' : 'Chapters'}
+            </h2>
             <span className="text-xs text-muted-foreground">
               {filtered.length === chapters.length
                 ? `${chapters.length} total`

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { getAllMangaLinks, type HistoryEntry } from '@projekt-manga/api-client';
 import type { Manga } from '@/lib/manga-data';
+import type { ContentKind } from '@projekt-manga/types';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { useAppState, useSetting } from '@/lib/app-store';
 import { SHOW_RECENTLY_UPDATED } from '@/lib/library-layout';
@@ -38,11 +39,14 @@ import { queryClient, queryKeys } from '@/lib/query-client';
 const progressOf = (m: Manga) => m.progress ?? 0;
 const unreadOf = (m: Manga) => Math.max(0, m.chapters - Math.round((m.progress ?? 0) * m.chapters));
 
-export function LibraryPageClient() {
+/** The library, of one kind: manga at `/`, anime at `/anime`. */
+export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {}) {
   const showRecentlyUpdated = useSetting(SHOW_RECENTLY_UPDATED, false) === true;
   // Settings › Appearance › Library page.
   const showStats = useSetting('showLibraryStats', true) !== false;
-  const showContinueReading = useSetting('showContinueReading', true) !== false;
+  // The hero opens the manga reader, so the anime library goes without it.
+  const continueSetting = useSetting('showContinueReading', true) !== false;
+  const showContinueReading = kind === 'manga' && continueSetting;
   const [filter, setFilter] = useState<string>('all');
   const { user, loading: sessionLoading } = useCurrentUser();
   const owner = user?.id ?? 'anonymous';
@@ -77,7 +81,11 @@ export function LibraryPageClient() {
   const sortDir = useAppState((s) => s.sortDir);
   const view = useAppState((s) => s.view);
   const categoryMembers = useAppState((s) => s.categoryMembers);
-  const { manga: mangaLibrary, loading, filling, error: libraryError, refresh } = useMangaLibrary();
+  const { manga: wholeLibrary, loading, filling, error: libraryError, refresh } = useMangaLibrary();
+  const mangaLibrary = useMemo(
+    () => wholeLibrary.filter((m) => (m.kind ?? 'manga') === kind),
+    [wholeLibrary, kind],
+  );
   const { shelf, bookmarks } = useLibraryState();
 
   const shelfOf = (m: Manga) => resolveShelf(m, shelf);

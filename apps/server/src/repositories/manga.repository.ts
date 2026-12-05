@@ -294,6 +294,7 @@ const getMangaDetailsByIdForUser = async (user_id: string, manga_id: string) => 
           is_read: state?.is_read ?? false,
           is_bookmark: state?.is_bookmark ?? false,
           last_page_read: state?.last_page_read ?? 0,
+          last_position_sec: state?.last_position_sec ?? 0,
         };
       }),
     },
@@ -417,6 +418,7 @@ const getMangaDetailsByIds = async (manga_ids: string[], user_id?: string) => {
           is_read: state?.is_read ?? false,
           is_bookmark: state?.is_bookmark ?? false,
           last_page_read: state?.last_page_read ?? 0,
+          last_position_sec: state?.last_position_sec ?? 0,
         };
       }),
     }));

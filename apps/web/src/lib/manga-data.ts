@@ -7,7 +7,7 @@ import {
   type MangaChapterRecord,
   type SourceSummary,
 } from '@projekt-manga/api-client';
-import type { MangaDetails as SourceMangaDetails } from '@projekt-manga/types';
+import type { ContentKind, MangaDetails as SourceMangaDetails } from '@projekt-manga/types';
 import { repairSourceName } from './source-language';
 
 /** A source annotated with a cosmetic accent color, for the discover UI. */
@@ -63,6 +63,8 @@ export type Manga = {
   /** In the user's library. False for source-backed rows that exist only so a preview,
    * download or read has something to attach to. */
   inLibrary: boolean;
+  /** Anime titles are watched (episodes, /watch); manga are read. Absent means manga. */
+  kind?: ContentKind;
 };
 
 /** Library covers use the server cache with a guarded source fallback. Live source
@@ -175,6 +177,7 @@ export function fromMangaListItem(item: MangaListItem): Manga {
   const readCount = Math.max(0, item.chapter_count - item.unread_count);
   return {
     id: item.id,
+    kind: item.kind === 'anime' ? 'anime' : 'manga',
     slug: item.slug,
     title: item.title,
     authors: credit(item.author),
@@ -245,6 +248,7 @@ export function fromMangaDetails(item: MangaWithDetails): Manga {
       item.override,
     ),
     inLibrary: item.in_library ?? true,
+    kind: item.kind === 'anime' ? 'anime' : 'manga',
     editable: {
       title: item.title,
       author: item.author,
@@ -319,6 +323,8 @@ export function fromSourceDetails(item: SourceMangaDetails, sourceId: string): M
     rating: null,
     thumbnailUrl: proxiedThumbnail(item.thumbnail_url, sourceId),
     inLibrary: false,
+    // A live source preview doesn't say; the caller that knows the source's kind sets it.
+    kind: 'manga',
   };
 }
 
