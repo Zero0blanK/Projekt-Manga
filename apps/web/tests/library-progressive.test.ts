@@ -6,11 +6,13 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@projekt-manga/api-client')>()),
   getManga: api.getManga,
 }));
-const saved = vi.hoisted(() => ({ showing: false }));
+const saved = vi.hoisted(() => ({ showing: false, filling: false }));
 vi.mock('@/lib/offline-library', () => ({
   isShowingSavedLibrary: () => saved.showing,
-  isLibraryFilling: () => false,
-  setLibraryFilling: () => {},
+  isLibraryFilling: () => saved.filling,
+  setLibraryFilling: (filling: boolean) => {
+    saved.filling = filling;
+  },
 }));
 
 import { fetchLibraryProgressively } from '@/lib/library-store';
@@ -39,6 +41,7 @@ const ids = (client: QueryClient) =>
 beforeEach(() => {
   api.getManga.mockReset();
   saved.showing = false;
+  saved.filling = false;
 });
 
 describe('loading the library', () => {
@@ -91,5 +94,28 @@ describe('loading the library', () => {
     await fetchLibraryProgressively(client, controller.signal);
 
     expect(midway).toBeUndefined();
+  });
+
+  it('keeps filling after a first load cut short, until a whole list is back', async () => {
+    const client = new QueryClient();
+    // The first load shows its first page, then is cancelled (the desktop seed landed).
+    api.getManga.mockImplementationOnce(
+      async (_o: unknown, _s: AbortSignal, progress?: { onPage?: (s: unknown[]) => void }) => {
+        progress?.onPage?.([item('a')]);
+        throw new DOMException('Aborted', 'AbortError');
+      },
+    );
+    await expect(
+      fetchLibraryProgressively(client, new AbortController().signal),
+    ).rejects.toThrow();
+    expect(ids(client)).toEqual(['a']);
+    expect(saved.filling).toBe(true);
+
+    // The request that replaces it still counts as filling, and only its whole list ends it.
+    let fillingMidway: boolean | undefined;
+    twoPages(() => (fillingMidway = saved.filling), client);
+    await fetchLibraryProgressively(client, new AbortController().signal);
+    expect(fillingMidway).toBe(true);
+    expect(saved.filling).toBe(false);
   });
 });

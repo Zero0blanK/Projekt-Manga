@@ -72,25 +72,26 @@ export async function fetchLibraryProgressively(
   signal: AbortSignal,
 ): Promise<Manga[]> {
   const showing = client.getQueryData<Manga[]>(queryKeys.mangaLibrary);
-  const progressive = showing === undefined || showing.length === 0;
+  // A first load cut short (a reload when the desktop seed lands, a retry) leaves only its
+  // first pages on screen: the next request carries on filling, so nothing (the launch
+  // update above all) takes that part for the whole library.
+  const progressive = showing === undefined || showing.length === 0 || isLibraryFilling();
   setLibraryFilling(progressive);
-  try {
-    const items = await getManga({}, signal, {
-      // Always: the page's preload (lib/library-preload.ts) is for exactly this request.
-      firstPageSize: FIRST_LIBRARY_PAGE,
-      onPage: progressive
-        ? (soFar) => {
-            // Cancelled (an account switch, say): the page belongs to the old request. And a
-            // saved copy already on screen is fuller than a first page: it stays until the end.
-            if (signal.aborted || isShowingSavedLibrary()) return;
-            client.setQueryData(queryKeys.mangaLibrary, soFar.map(fromMangaListItem));
-          }
-        : undefined,
-    });
-    return items.map(fromMangaListItem);
-  } finally {
-    if (progressive) setLibraryFilling(false);
-  }
+  const items = await getManga({}, signal, {
+    // Always: the page's preload (lib/library-preload.ts) is for exactly this request.
+    firstPageSize: FIRST_LIBRARY_PAGE,
+    onPage: progressive
+      ? (soFar) => {
+          // Cancelled (an account switch, say): the page belongs to the old request. And a
+          // saved copy already on screen is fuller than a first page: it stays until the end.
+          if (signal.aborted || isShowingSavedLibrary()) return;
+          client.setQueryData(queryKeys.mangaLibrary, soFar.map(fromMangaListItem));
+        }
+      : undefined,
+  });
+  // Only a complete list ends the fill; a cancelled or failed request leaves it to the next.
+  setLibraryFilling(false);
+  return items.map(fromMangaListItem);
 }
 
 export function useMangaLibrary() {
@@ -106,6 +107,7 @@ export function useMangaLibrary() {
     loading: !hydrated || isPending,
     /** Some titles are showing and more are still arriving (a first load). */
     filling: hydrated && !isPending && isFetching && isLibraryFilling() && !isShowingSavedLibrary(),
+    fetching: isFetching,
     error,
     refresh: () => client.invalidateQueries({ queryKey: queryKeys.mangaLibrary }),
   };

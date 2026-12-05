@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useLibraryState, useMangaLibrary } from '@/lib/library-store';
+import { isLibraryFilling, isShowingSavedLibrary } from '@/lib/offline-library';
 import { getReleaseEstimates, sendChapterAlert } from '@projekt-manga/api-client';
 import {
   UPDATE_SETTING,
@@ -39,7 +40,7 @@ const BUSY_CHECK_RETRY_MS = 5 * 60_000;
  * updater used by the manual button runs at the reader's chosen cadence.
  */
 export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boolean }) {
-  const { manga: library, loading, refresh } = useMangaLibrary();
+  const { manga: library, loading, filling, fetching, refresh } = useMangaLibrary();
   const { shelf } = useLibraryState();
   const enabled = useSetting('automaticLibraryUpdates', true) as boolean;
   const intervalHours = useNumberSetting('automaticLibraryUpdateIntervalHours', 12);
@@ -79,7 +80,17 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
   }, [suspended]);
 
   useEffect(() => {
-    if (suspended || !enabled || loading || sessionLoading) return;
+    if (
+      suspended ||
+      !enabled ||
+      loading ||
+      filling ||
+      // Also after a first load failed part-way: only its first pages are on screen.
+      isLibraryFilling() ||
+      (isShowingSavedLibrary() && fetching) ||
+      sessionLoading
+    )
+      return;
     const entries = entriesInGlobalUpdate(library, shelf, updateRules);
     if (entries.length === 0) return;
 
@@ -114,7 +125,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
     const nextDueAt = Math.min(...[...buckets.keys()].map(bucketDueAt));
     const dueIn = Math.max(0, nextDueAt - Date.now());
     const timer = window.setTimeout(() => {
-      if (currentlySuspended.current) return;
+      if (currentlySuspended.current || isLibraryFilling()) return;
       if (running.current || isLibraryUpdateRunning()) {
         setRetryAt(Date.now() + BUSY_CHECK_RETRY_MS);
         return;
@@ -233,6 +244,8 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
     sessionLoading,
     library,
     loading,
+    filling,
+    fetching,
     shelf,
     updateRules,
     smartUpdate,

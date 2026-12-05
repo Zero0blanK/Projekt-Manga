@@ -21,7 +21,7 @@ import { showWindowNotification } from '@/lib/window-notification';
  */
 export function useUpdateLibrary() {
   const progress = useLibraryUpdateProgress();
-  const { manga: library, refresh } = useMangaLibrary();
+  const { manga: library, filling, refresh } = useMangaLibrary();
   const { shelf } = useLibraryState();
   // Settings > Library > Library updates. Smart update is for scheduled runs only:
   // pressing the button means "check everything now".
@@ -45,7 +45,7 @@ export function useUpdateLibrary() {
    * Sequential on purpose: these are live scrapes and shouldn't all fire at once.
    */
   const updateLibrary = async () => {
-    if (running || manga.length === 0) return;
+    if (running || filling || manga.length === 0) return;
     const { found, failed, cancelled, foundByManga, foundTitles } = await runLibraryUpdate(manga, {
       refreshCovers,
     });
@@ -108,11 +108,11 @@ export function useUpdateLibrary() {
     }
   };
 
-  return { updateLibrary, progress, running, titleCount: manga.length };
+  return { updateLibrary, progress, running, filling, titleCount: manga.length };
 }
 
 export function UpdateLibraryButton() {
-  const { updateLibrary, progress, running, titleCount } = useUpdateLibrary();
+  const { updateLibrary, progress, running, filling, titleCount } = useUpdateLibrary();
   return (
     <>
       {/* Icon-only, sized to match ViewToggle and the library filters beside it. It keeps
@@ -121,11 +121,21 @@ export function UpdateLibraryButton() {
       <button
         type="button"
         onClick={updateLibrary}
-        disabled={running || titleCount === 0}
+        disabled={running || filling || titleCount === 0}
         aria-label={
-          progress ? `Updating library, ${progress.done} of ${progress.total}` : 'Update library'
+          progress
+            ? `Updating library, ${progress.done} of ${progress.total}`
+            : filling
+              ? 'Loading full library…'
+              : 'Update library'
         }
-        title={progress ? `Updating ${progress.done}/${progress.total}` : 'Update library'}
+        title={
+          progress
+            ? `Updating ${progress.done}/${progress.total}`
+            : filling
+              ? 'Loading full library…'
+              : 'Update library'
+        }
         // Outlined like the other list controls: filled, it read as a toggle switched on.
         // It turns the accent colour only while an update runs.
         className={`grid h-9 w-9 place-items-center rounded-lg border transition disabled:opacity-60 ${
