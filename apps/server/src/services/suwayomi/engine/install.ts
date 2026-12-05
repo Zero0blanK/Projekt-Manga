@@ -17,6 +17,7 @@ import {
   REMOVE_FOLDER,
   renameWithRetry,
   writeRecord,
+  patchRecord,
   type EngineRecord,
   type InstalledVersions,
 } from './layout.js';
@@ -194,7 +195,7 @@ export async function confirmUpdate(): Promise<void> {
   const record = readRecord();
   if (!record?.unverified) return;
   if (record.previous) await removeVersions(record.previous, record.active);
-  await writeRecord({ ...record, previous: null, unverified: false });
+  await patchRecord({ previous: null, unverified: false });
 }
 
 /** The new versions failed to start: go back to the previous ones and drop the new. */
@@ -202,7 +203,7 @@ export async function rollBackUpdate(): Promise<boolean> {
   const record = readRecord();
   if (!record?.unverified || !record.previous) return false;
   const failed = record.active;
-  await writeRecord({ ...record, active: record.previous, previous: null, unverified: false });
+  await patchRecord({ active: record.previous, previous: null, unverified: false });
   await removeVersions(failed, record.previous);
   return true;
 }

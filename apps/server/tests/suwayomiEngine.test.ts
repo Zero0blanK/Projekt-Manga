@@ -30,6 +30,7 @@ import {
 } from '../src/services/suwayomi/engine/install.js';
 import {
   enginePaths,
+  patchRecord,
   readRecord,
   renameWithRetry,
   setEngineRootForTests,
@@ -206,6 +207,28 @@ describe('moving downloads into place', () => {
       rename.mockRestore();
     }
   });
+
+  it.skipIf(!runtimePlatform())(
+    'keeps every change when the record is patched from two places at once',
+    async () => {
+      useMirrorForGithub();
+      const runtime = await runtimeRelease('21.0.1');
+      await installEngine({ server: serverRelease('v1'), runtime });
+      await installEngine({ server: serverRelease('v2'), runtime });
+      // The engine's first start confirms the update while the repository sync marks the
+      // record adopted; neither may undo the other.
+      await Promise.all([
+        patchRecord({ previous: null, unverified: false }),
+        patchRecord({ repositoriesAdopted: true }),
+      ]);
+      expect(readRecord()).toMatchObject({
+        active: { server: 'v2' },
+        previous: null,
+        unverified: false,
+        repositoriesAdopted: true,
+      });
+    },
+  );
 });
 
 describe('engine config', () => {

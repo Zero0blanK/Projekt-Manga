@@ -155,8 +155,29 @@ export function readRecord(): EngineRecord | null {
   };
 }
 
+// Record writes run one at a time: two at once shared the temp file, and a slow
+// read-modify-write could put back fields another write had just changed.
+let recordWrites: Promise<unknown> = Promise.resolve();
+function queueRecordWrite(task: () => Promise<void>): Promise<void> {
+  const run = recordWrites.then(task, task);
+  recordWrites = run.catch(() => {});
+  return run;
+}
+
 /** Writes engine.json whole and renames it into place, so a crash never leaves half. */
-export async function writeRecord(record: EngineRecord | null): Promise<void> {
+export function writeRecord(record: EngineRecord | null): Promise<void> {
+  return queueRecordWrite(() => putRecord(record));
+}
+
+/** Changes some fields of the record as it is when the write runs, not when it was asked for. */
+export function patchRecord(patch: Partial<EngineRecord>): Promise<void> {
+  return queueRecordWrite(async () => {
+    const current = readRecord();
+    if (current) await putRecord({ ...current, ...patch });
+  });
+}
+
+async function putRecord(record: EngineRecord | null): Promise<void> {
   const file = enginePaths.recordFile();
   if (record === null) {
     await fsp.rm(file, { force: true });

@@ -1,7 +1,7 @@
 import extensionRepositoryRepository from '../repositories/extensionRepository.repository.js';
 import { getEngineRepositories, setEngineRepositories } from './suwayomi/engine/repositories.js';
 import { engineProcess } from './suwayomi/engine/process.js';
-import { readRecord, writeRecord } from './suwayomi/engine/layout.js';
+import { patchRecord, readRecord } from './suwayomi/engine/layout.js';
 import { onEngineStatusChange } from './suwayomi/engine/index.js';
 
 /**
@@ -32,7 +32,8 @@ export async function syncEngineRepositories(): Promise<void> {
         'mihon',
       );
     }
-    await writeRecord({ ...record, repositoriesAdopted: true });
+    // A patch, not the record read above: the engine's start may have changed it meanwhile.
+    await patchRecord({ repositoriesAdopted: true });
   }
   const mihon = (await extensionRepositoryRepository.getAllRepositories())
     .filter((repo) => repo.format === 'mihon')

@@ -13,8 +13,8 @@ vi.mock('../src/services/suwayomi/engine/process.js', () => ({
 vi.mock('../src/services/suwayomi/engine/index.js', () => ({ onEngineStatusChange: vi.fn() }));
 vi.mock('../src/services/suwayomi/engine/layout.js', () => ({
   readRecord: () => state.record,
-  writeRecord: vi.fn(async (record) => {
-    state.record = record;
+  patchRecord: vi.fn(async (patch: Record<string, unknown>) => {
+    if (state.record) state.record = { ...state.record, ...patch };
   }),
 }));
 vi.mock('../src/services/suwayomi/engine/repositories.js', () => ({
