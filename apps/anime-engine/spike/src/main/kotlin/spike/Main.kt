@@ -4,6 +4,9 @@ import eu.kanade.tachiyomi.App
 import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.model.Video
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.createAppModule
 import eu.kanade.tachiyomi.network.NetworkHelper
 import kotlinx.coroutines.runBlocking
@@ -83,10 +86,45 @@ private fun spike(args: Array<String>) {
         val episodes = step("episodes of ${first.title}") { runBlocking { source.getEpisodeList(first) } } ?: continue
         println("  ${episodes.size} episodes; first: ${episodes.firstOrNull()?.name}")
         val episode = episodes.lastOrNull() ?: continue // Sources list newest first.
-        val videos = step("videos of ${episode.name}") { runBlocking { source.getVideoList(episode) } } ?: continue
-        videos.take(5).forEach {
+        val videos = videosOf(source, episode) ?: continue
+        if (videos.isEmpty()) println("  no videos")
+        videos.take(8).forEach {
             val kind = if (it.videoUrl.contains(".m3u8")) "hls" else "mp4/other"
-            println("  ▶ ${it.videoTitle} [$kind] headers=${it.headers?.names()} subs=${it.subtitleTracks.size}")
+            val host = runCatching { URI(it.videoUrl).host }.getOrNull()
+            println("  ▶ ${it.videoTitle} [$kind] host=$host headers=${it.headers?.names()} subs=${it.subtitleTracks.size}")
+        }
+    }
+}
+
+/**
+ * An episode's playable videos the way Aniyomi asks for them. Extensions on lib 16 list
+ * servers ("hosters") first and then each server's videos, some of which still need
+ * resolving; older ones answer getVideoList(episode) directly.
+ */
+private fun videosOf(source: AnimeCatalogueSource, episode: SEpisode): List<Video>? {
+    val hosters =
+        try {
+            runBlocking { source.getHosterList(episode) }.also { println("ok   hosters of ${episode.name}: ${it.size}") }
+        } catch (error: IllegalStateException) {
+            null // "Not used": this extension predates hosters.
+        } catch (error: Throwable) {
+            step("hosters of ${episode.name}") { throw error }
+            return null
+        }
+    if (hosters == null) {
+        return step("videos of ${episode.name}") { runBlocking { source.getVideoList(episode) } }
+    }
+    return hosters.take(5).flatMap { hoster ->
+        val listed =
+            hoster.videoList
+                ?: step("videos of hoster ${hoster.hosterName}") { runBlocking { source.getVideoList(hoster) } }
+                ?: emptyList()
+        listed.mapNotNull { video ->
+            if (video.initialized || source !is AnimeHttpSource) {
+                video
+            } else {
+                step("resolve ${video.videoTitle}") { runBlocking { source.resolveVideo(video) } }
+            }
         }
     }
 }
