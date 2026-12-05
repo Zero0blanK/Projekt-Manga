@@ -42,8 +42,8 @@ export function AnimeExtensions({ repositoryId }: { repositoryId: string }) {
   if (!list.data.engine) {
     return (
       <p className="mt-1 text-xs text-muted-foreground">
-        {offered.length} Aniyomi anime extensions · they install once an anime engine is running
-        (see apps/anime-engine)
+        {offered.length} Aniyomi anime extensions · they install once the anime engine below is
+        installed and running
       </p>
     );
   }

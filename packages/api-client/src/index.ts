@@ -22,3 +22,4 @@ export * from './sourceNetwork.js';
 export * from './notificationChannels.js';
 export * from './translate.js';
 export * from './suwayomi.js';
+export * from './animeEngine.js';

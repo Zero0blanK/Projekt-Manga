@@ -10,6 +10,7 @@ import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { ExtensionEngine } from '@/components/settings/extension-engine';
 import { AnimeExtensions } from '@/components/settings/anime-extensions';
+import { AnimeEngine } from '@/components/settings/anime-engine';
 import { getExtensionEngine } from '@projekt-manga/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
@@ -224,6 +225,12 @@ export function ExtensionsPanel() {
         subtitle="Run Suwayomi extensions, such as Keiyoushi's, built in or on your own server"
       >
         <ExtensionEngine />
+      </Panel>
+      <Panel
+        title="Anime engine"
+        subtitle="Run Aniyomi anime extensions, such as those in an Aniyomi repository above"
+      >
+        <AnimeEngine />
       </Panel>
     </div>
   );
