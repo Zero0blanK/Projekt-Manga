@@ -187,7 +187,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
         <FilterPills filter={filter} onChange={setFilter} />
         <div className="mt-6 sm:mt-8">
           <PageHeader
-            title="Library"
+            title={kind === 'anime' ? 'Anime' : 'Library'}
             description={
               // Counts of 0 while the library is still arriving (slow on a slow connection)
               // read as an empty library.
@@ -241,15 +241,25 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
                 <ViewToggle />
                 {/* With nothing in the library there is nothing to update; finding a first title
                 is the one useful next step. */}
+                {kind === 'anime' && (
+                  <Link
+                    href="/anime/discover"
+                    className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
+                  >
+                    Discover anime
+                  </Link>
+                )}
                 {mangaLibrary.length > 0 ? (
                   <UpdateLibraryButton />
                 ) : (
-                  <Link
-                    href="/discover"
-                    className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
-                  >
-                    Find manga
-                  </Link>
+                  kind === 'manga' && (
+                    <Link
+                      href="/discover"
+                      className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
+                    >
+                      Find manga
+                    </Link>
+                  )
                 )}
                 {historyRows && <ReadingGoalProgress history={historyRows} compact />}
                 <LibraryMoreMenu library={mangaLibrary} />
@@ -290,8 +300,11 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
           ) : !loading && mangaLibrary.length === 0 ? (
             <EmptyState>
               Your library is empty — add a title from{' '}
-              <Link href="/discover" className="text-primary hover:opacity-80">
-                Discover
+              <Link
+                href={kind === 'anime' ? '/anime/discover' : '/discover'}
+                className="text-primary hover:opacity-80"
+              >
+                {kind === 'anime' ? 'Discover anime' : 'Discover'}
               </Link>{' '}
               to get started.
             </EmptyState>

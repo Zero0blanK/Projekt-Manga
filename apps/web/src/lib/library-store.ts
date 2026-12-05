@@ -3,7 +3,7 @@ import { useLatest } from '@/lib/use-latest';
 import { mergeSourceResults } from './source-results';
 import { appendSourcePage } from './source-pagination';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getManga,
@@ -111,14 +111,25 @@ export function useMangaLibrary() {
   };
 }
 
-export function useSources() {
+/** Whether a source serves anime: an anime engine source, or one that says so. */
+export const isAnimeSource = (source: { kind?: string; provider?: string }) =>
+  source.kind === 'anime' || source.provider === 'anime-engine';
+
+/** The installed sources; with `kind`, only those serving manga or only anime. Manga screens
+ * (Discover, source switching, migration) ask for manga so anime never lands there. */
+export function useSources(kind?: 'manga' | 'anime') {
   const hydrated = useHydrated();
   const { data, isPending, error, refetch } = useQuery({
     ...staticDataQueries.sources,
   });
+  const all = hydrated ? (data ?? EMPTY_SOURCES) : EMPTY_SOURCES;
+  const sources = useMemo(
+    () => (kind ? all.filter((source) => isAnimeSource(source) === (kind === 'anime')) : all),
+    [all, kind],
+  );
 
   return {
-    sources: hydrated ? (data ?? EMPTY_SOURCES) : EMPTY_SOURCES,
+    sources,
     loading: !hydrated || isPending,
     error,
     refresh: () => refetch(),

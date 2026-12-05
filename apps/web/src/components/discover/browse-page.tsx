@@ -63,7 +63,7 @@ export function DiscoverBrowsePage({
     loading: sourcesLoading,
     error: sourcesError,
     refresh: refreshSources,
-  } = useSources();
+  } = useSources('manga');
   const { installed } = useInstalledExtensions();
   const [privacy] = useContentPrivacy();
   const displaySources: DisplaySource[] = sources

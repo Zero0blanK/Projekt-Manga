@@ -19,7 +19,10 @@ import { formatPlaybackTime, pickEpisode, resumeAt, watchHref } from '@/lib/watc
 
 export function WatchPageClient({ manga }: { manga: Manga }) {
   const router = useRouter();
-  const requested = useSearchParams().get('ep');
+  const searchParams = useSearchParams();
+  const requested = searchParams.get('ep');
+  // From a source preview: the source's own key, before the episode's row id is known.
+  const requestedKey = searchParams.get('key');
   const [episodes, setEpisodes] = useState<MangaChapterRecord[] | null>(null);
   const [listFailed, setListFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -46,8 +49,16 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   }, [manga.id, manga.slug, manga.source, retry]);
 
   const episode = useMemo(
-    () => (episodes ? pickEpisode(episodes, requested) : undefined),
-    [episodes, requested],
+    () =>
+      episodes
+        ? pickEpisode(
+            episodes,
+            requested ??
+              episodes.find((episode) => episode.source_chapter_key === requestedKey)?.id ??
+              null,
+          )
+        : undefined,
+    [episodes, requested, requestedKey],
   );
   const next = episodes && episode ? episodes[episodes.indexOf(episode) + 1] : undefined;
 

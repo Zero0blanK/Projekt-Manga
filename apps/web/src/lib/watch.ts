@@ -27,3 +27,7 @@ export function resumeAt(position: number | undefined, duration: number | null |
   if (duration && position > duration - RESUME_TAIL_SEC) return 0;
   return position;
 }
+
+/** A title's preview page, before it is in the library. */
+export const animePreviewHref = (sourceId: string, key: string) =>
+  `/anime/discover/${encodeURIComponent(sourceId)}/${encodeURIComponent(key)}`;

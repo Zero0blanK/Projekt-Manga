@@ -65,7 +65,7 @@ export function SourceSwitch({ manga }: { manga: Manga }) {
 }
 
 export function SourceMigration({ manga }: { manga: Manga }) {
-  const { sources, loading: sourcesLoading } = useSources();
+  const { sources, loading: sourcesLoading } = useSources('manga');
   const router = useRouter();
   const { installed } = useInstalledExtensions();
   const [privacy] = useContentPrivacy();

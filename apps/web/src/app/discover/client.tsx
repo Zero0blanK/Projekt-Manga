@@ -64,7 +64,7 @@ export function DiscoverPageClient() {
     loading,
     error: sourcesError,
     refresh: refreshSources,
-  } = useSources();
+  } = useSources('manga');
   // The source list failing to load must not read as "no sources installed".
   const sourcesFailed = !loading && sourcesError !== null && apiSources.length === 0;
   const sourcesLoadError = (
