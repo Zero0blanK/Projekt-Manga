@@ -6,10 +6,17 @@ updates:
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 10
+    # Direct dependencies as before, plus cross-spawn, which only arrives through other
+    # packages (eslint, prisma, electron-builder) and needs its security fixes all the same.
+    allow:
+      - dependency-type: direct
+      - dependency-name: cross-spawn
+        dependency-type: indirect
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+        exclude-patterns: [cross-spawn]
   - package-ecosystem: github-actions
     directory: /
     schedule:
