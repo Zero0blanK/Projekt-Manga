@@ -109,6 +109,9 @@ export function AnimePreviewClient({
     }
   };
 
+  const coverUrl = details.thumbnail_url
+    ? buildImageProxyUrl(details.thumbnail_url, sourceId)
+    : null;
   const status = STATUS_LABELS[details.status?.toUpperCase?.() ?? ''];
   const synopsis = details.description?.trim();
 
@@ -122,97 +125,122 @@ export function AnimePreviewClient({
         <ChevronLeft className="h-4 w-4" aria-hidden /> Back
       </button>
 
-      <section className="grid gap-6 md:grid-cols-[14rem_1fr] md:gap-8">
-        <Cover
-          src={details.thumbnail_url ? buildImageProxyUrl(details.thumbnail_url, sourceId) : null}
-          alt=""
-          sourceId={sourceId}
-          className="mx-auto aspect-[2/3] w-44 shadow-lg md:w-full"
-          rounded="rounded-2xl"
-          priority
-        />
-        <div className="min-w-0 space-y-4">
-          <div className="space-y-2">
-            <h1 className="text-display text-3xl leading-tight">{details.title}</h1>
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
-              <span>{sourceName}</span>
-              {status && <span aria-hidden>·</span>}
-              {status && <span>{status}</span>}
-              <span aria-hidden>·</span>
-              <span>
-                {details.chapters.length} {details.chapters.length === 1 ? 'episode' : 'episodes'}
-              </span>
-            </p>
-            {details.genres.length > 0 && (
-              <ul className="flex flex-wrap gap-1.5" aria-label="Genres">
-                {details.genres.slice(0, 12).map((genre) => (
-                  <li
-                    key={genre}
-                    className="rounded-full border border-border/60 px-2.5 py-0.5 text-xs text-muted-foreground"
-                  >
-                    {genre}
-                  </li>
-                ))}
-              </ul>
-            )}
+      <section className="relative isolate overflow-hidden rounded-3xl border border-border/50 bg-card/30">
+        {/* The poster itself, blurred, as the page's ambient backdrop. */}
+        {coverUrl && (
+          <div aria-hidden className="absolute inset-0 -z-10">
+            {/* eslint-disable-next-line @next/next/no-img-element -- decorative, proxied */}
+            <img
+              src={coverUrl}
+              alt=""
+              className="h-full w-full scale-125 object-cover opacity-40 blur-3xl saturate-150"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-background/20 via-background/70 to-background" />
           </div>
+        )}
+        <div className="grid gap-6 p-5 md:grid-cols-[13rem_1fr] md:gap-10 md:p-8">
+          <Cover
+            src={coverUrl}
+            alt=""
+            sourceId={sourceId}
+            className="mx-auto aspect-[2/3] w-40 shadow-2xl ring-1 ring-white/10 md:w-full"
+            rounded="rounded-2xl"
+            priority
+          />
+          <div className="min-w-0 space-y-4">
+            <div className="space-y-2">
+              <h1 className="text-display text-3xl leading-tight md:text-4xl">{details.title}</h1>
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-muted-foreground">
+                <span>{sourceName}</span>
+                {status && <span aria-hidden>·</span>}
+                {status && (
+                  <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        'h-2 w-2 rounded-full',
+                        status === 'Airing' ? 'bg-emerald-500' : 'bg-muted-foreground',
+                      )}
+                    />
+                    {status}
+                  </span>
+                )}
+                <span aria-hidden>·</span>
+                <span>
+                  {details.chapters.length} {details.chapters.length === 1 ? 'episode' : 'episodes'}
+                </span>
+              </p>
+              {details.genres.length > 0 && (
+                <ul className="flex flex-wrap gap-1.5" aria-label="Genres">
+                  {details.genres.slice(0, 12).map((genre) => (
+                    <li
+                      key={genre}
+                      className="rounded-full border border-border/60 px-2.5 py-0.5 text-xs text-muted-foreground"
+                    >
+                      {genre}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
 
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              disabled={!first || busy !== null}
-              onClick={() => first && void watch(first.id)}
-              className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90 disabled:opacity-50"
-            >
-              <Play className="h-4 w-4 fill-current" aria-hidden />
-              {busy === 'watch'
-                ? 'Opening…'
-                : first
-                  ? `Watch episode ${first.chapter_number}`
-                  : 'No episodes'}
-            </button>
-            {libraryRow ? (
-              <Link
-                href={`/manga/${libraryRow.id}`}
-                className="inline-flex items-center gap-2 rounded-full border border-border/60 px-5 py-2.5 text-sm font-medium hover:bg-accent"
-              >
-                <Check className="h-4 w-4" aria-hidden /> In your library
-              </Link>
-            ) : (
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={busy !== null}
-                onClick={() => void add()}
-                className="inline-flex items-center gap-2 rounded-full border border-border/60 px-5 py-2.5 text-sm font-medium hover:bg-accent disabled:opacity-50"
+                disabled={!first || busy !== null}
+                onClick={() => first && void watch(first.id)}
+                className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90 disabled:opacity-50"
               >
-                <Plus className="h-4 w-4" aria-hidden />
-                {busy === 'add' ? 'Adding…' : 'Add to library'}
+                <Play className="h-4 w-4 fill-current" aria-hidden />
+                {busy === 'watch'
+                  ? 'Opening…'
+                  : first
+                    ? `Watch episode ${first.chapter_number}`
+                    : 'No episodes'}
               </button>
-            )}
-          </div>
-
-          {synopsis && (
-            <div>
-              <p
-                className={cn(
-                  'whitespace-pre-line text-sm leading-relaxed text-muted-foreground',
-                  !expanded && 'line-clamp-4',
-                )}
-              >
-                {synopsis}
-              </p>
-              {synopsis.length > 280 && (
+              {libraryRow ? (
+                <Link
+                  href={`/manga/${libraryRow.id}`}
+                  className="inline-flex items-center gap-2 rounded-full border border-border/60 px-5 py-2.5 text-sm font-medium hover:bg-accent"
+                >
+                  <Check className="h-4 w-4" aria-hidden /> In your library
+                </Link>
+              ) : (
                 <button
                   type="button"
-                  onClick={() => setExpanded((value) => !value)}
-                  aria-expanded={expanded}
-                  className="mt-1 text-sm font-medium text-primary hover:underline"
+                  disabled={busy !== null}
+                  onClick={() => void add()}
+                  className="inline-flex items-center gap-2 rounded-full border border-border/60 px-5 py-2.5 text-sm font-medium hover:bg-accent disabled:opacity-50"
                 >
-                  {expanded ? 'Show less' : 'Show more'}
+                  <Plus className="h-4 w-4" aria-hidden />
+                  {busy === 'add' ? 'Adding…' : 'Add to library'}
                 </button>
               )}
             </div>
-          )}
+
+            {synopsis && (
+              <div>
+                <p
+                  className={cn(
+                    'whitespace-pre-line text-sm leading-relaxed text-muted-foreground',
+                    !expanded && 'line-clamp-4',
+                  )}
+                >
+                  {synopsis}
+                </p>
+                {synopsis.length > 280 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpanded((value) => !value)}
+                    aria-expanded={expanded}
+                    className="mt-1 text-sm font-medium text-primary hover:underline"
+                  >
+                    {expanded ? 'Show less' : 'Show more'}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </section>
 
@@ -249,7 +277,7 @@ export function AnimePreviewClient({
             {filter ? 'No episode matches that.' : 'This source lists no episodes yet.'}
           </p>
         ) : (
-          <ol className="mt-4 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/50">
+          <ol className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
             {episodes.map((episode) => {
               const date = formatDate(episode.release_date);
               const label = `Episode ${episode.chapter_number}`;
@@ -259,10 +287,16 @@ export function AnimePreviewClient({
                     type="button"
                     disabled={busy !== null}
                     onClick={() => void watch(episode.id)}
-                    className="group flex w-full items-center gap-4 px-4 py-3 text-left transition hover:bg-accent disabled:opacity-60"
+                    className="group flex w-full items-center gap-3 rounded-2xl border border-border/50 bg-card/40 p-2.5 text-left transition hover:border-primary/50 hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-60"
                   >
-                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground transition group-hover:bg-primary group-hover:text-primary-foreground">
-                      <Play className="h-4 w-4 fill-current" aria-hidden />
+                    <span className="relative grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-muted text-sm font-semibold tabular-nums text-muted-foreground">
+                      <span className="transition group-hover:opacity-0">
+                        {episode.chapter_number}
+                      </span>
+                      <Play
+                        className="absolute h-5 w-5 fill-current text-primary opacity-0 transition group-hover:opacity-100"
+                        aria-hidden
+                      />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-sm font-medium">{label}</span>

@@ -75,14 +75,16 @@ export function EpisodePlayer({
   };
 
   return (
-    <div className="flex flex-col gap-3">
+    // The player fills its frame; the quality picker and any failure sit on the video, so the
+    // page around it can be a dark theatre.
+    <div className="group/player relative">
       <video
         ref={video}
         controls
         playsInline
         autoPlay
         crossOrigin="anonymous"
-        className="aspect-video w-full rounded-xl bg-black"
+        className="block aspect-video w-full bg-black"
         onTimeUpdate={() => report()}
         onPause={() => report(true)}
         onSeeked={() => report(true)}
@@ -104,14 +106,17 @@ export function EpisodePlayer({
         ))}
       </video>
       {failed && (
-        <p role="alert" className="text-sm text-destructive">
+        <p
+          role="alert"
+          className="absolute inset-x-4 top-4 rounded-xl bg-black/80 px-3 py-2 text-sm text-white backdrop-blur"
+        >
           {failed}
         </p>
       )}
       {streams.streams.length > 1 && (
         <SelectMenu
           label="Quality"
-          className="w-48"
+          className="absolute right-3 top-3 w-40 opacity-0 transition focus-within:opacity-100 group-hover/player:opacity-100"
           value={String(choice)}
           onChange={(value) => setChoice(Number(value))}
           options={streams.streams.map((option, index) => ({
