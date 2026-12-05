@@ -1,7 +1,7 @@
 import prisma from '../configs/prisma.config.js';
 import { Prisma } from '@prisma/client';
 import { isMangaStatus, type MangaStatus } from '@projekt-manga/types';
-import type { GetMangaOptions, AddMangaPayload } from '@projekt-manga/types';
+import type { GetMangaOptions, AddMangaPayload, ContentKind } from '@projekt-manga/types';
 import type { manga_override } from '@prisma/client';
 import { DuplicateResourceError } from '../utils/customErrors.js';
 import mangaOverrideRepository from './mangaOverride.repository.js';
@@ -460,7 +460,11 @@ const getMangaBySlug = async (manga_slug: string, source: string) => {
   });
 };
 
-const addManga = async (manga_data: AddMangaPayload, user_id?: string) => {
+const addManga = async (
+  manga_data: AddMangaPayload,
+  user_id?: string,
+  kind: ContentKind = 'manga',
+) => {
   return await prisma.$transaction(async (prisma) => {
     /**
      * Scoped to the source on purpose — "already have this" only means anything within one
@@ -623,6 +627,7 @@ const addManga = async (manga_data: AddMangaPayload, user_id?: string) => {
         source: manga_data.source,
         thumbnail_url: manga_data.thumbnail_url,
         in_library: !user_id && wantsLibrary,
+        kind,
       },
     });
 

@@ -6,6 +6,8 @@ export interface UserChapterStatePatch {
   is_read?: boolean;
   is_bookmark?: boolean;
   last_page_read?: number;
+  /** Episode playback position in seconds; anime only. */
+  last_position_sec?: number;
 }
 
 const getForUser = async (user_id: string) => {

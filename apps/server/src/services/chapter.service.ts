@@ -163,6 +163,49 @@ const markChapterByLastPage = async (
   }
 };
 
+/** The share of an episode played after which it counts as watched; credits and the next
+ * episode preview usually fill the rest. */
+export const EPISODE_WATCHED_FRACTION = 0.9;
+
+export const isEpisodeWatched = (position_sec: number, duration_sec?: number) =>
+  !!duration_sec && position_sec >= duration_sec * EPISODE_WATCHED_FRACTION;
+
+/** Saves where an episode was left off, marking it watched near the end. */
+const setEpisodePosition = async (
+  manga_slug: string,
+  source_chapter_key: string,
+  position_sec: number,
+  duration_sec: number | undefined,
+  chapter_data: ChapterProgressPayload,
+  user_id?: string,
+) => {
+  try {
+    const chapter = await resolveForWrite(manga_slug, source_chapter_key, chapter_data);
+    const watched = isEpisodeWatched(position_sec, duration_sec);
+
+    if (user_id) {
+      await chapterRepository.setEpisodeDuration(chapter.id, duration_sec);
+      const result = await userChapterStateRepository.upsert(user_id, chapter.id, {
+        last_position_sec: position_sec,
+        ...(watched ? { is_read: true } : {}),
+      });
+      if (watched) await shareReadState(chapter.manga_id, [chapter.chapter_number], true, user_id);
+      return result;
+    }
+
+    const result = await chapterRepository.setEpisodePosition(
+      chapter.id,
+      position_sec,
+      duration_sec,
+      watched,
+    );
+    if (watched) await shareReadState(chapter.manga_id, [chapter.chapter_number], true);
+    return result;
+  } catch (error) {
+    rethrowKnownOrWrap(error, new PrismaError('Failed to save the episode position'));
+  }
+};
+
 /** Chapters written together. Short enough that one slice doesn't hold SQLite's single
  * writer against every other request for long. */
 const BULK_MARK_SLICE = 200;
@@ -362,8 +405,16 @@ const getChapter = async (manga_slug: string, user_id?: string, source?: string)
 const getChapterProgressById = async (chapter_id: string, user_id?: string) => {
   try {
     if (user_id) {
-      const state = await userChapterStateRepository.getEntry(user_id, chapter_id);
-      return { last_page_read: state?.last_page_read ?? 0, is_read: state?.is_read ?? false };
+      const [state, shared] = await Promise.all([
+        userChapterStateRepository.getEntry(user_id, chapter_id),
+        chapterRepository.getChapterProgressById(chapter_id),
+      ]);
+      return {
+        last_page_read: state?.last_page_read ?? 0,
+        is_read: state?.is_read ?? false,
+        last_position_sec: state?.last_position_sec ?? 0,
+        duration_sec: shared?.duration_sec ?? null,
+      };
     }
     const chapterProgress = await chapterRepository.getChapterProgressById(chapter_id);
     return chapterProgress;
@@ -451,6 +502,7 @@ const chapterService = {
   markPreviousChaptersAsUnread,
   getChapter,
   getChapterProgressById,
+  setEpisodePosition,
   syncChapters,
   getChapterFetchDate,
   addChapterAsHistory,

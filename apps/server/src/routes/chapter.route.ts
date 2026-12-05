@@ -5,6 +5,7 @@ import {
   chapterMetaSchema,
   chaptersBulkBodySchema,
   addChapterAsHistoryBodySchema,
+  episodePositionBodySchema,
 } from '@projekt-manga/schemas';
 
 const router = express.Router();
@@ -26,6 +27,11 @@ router.post(
   '/:manga_slug/:source_chapter_key/:last_page_read/mark-by-page',
   validateBody(chapterMetaSchema),
   chapterController.markChapterByLastPage,
+);
+router.post(
+  '/:manga_slug/:source_chapter_key/position',
+  validateBody(episodePositionBodySchema),
+  chapterController.setEpisodePosition,
 );
 router.post(
   '/:manga_slug/bulk-mark-read',

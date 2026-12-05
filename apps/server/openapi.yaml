@@ -828,6 +828,34 @@ paths:
         '400':
           description: last_page_read is not a number
 
+  /chapter/{manga_slug}/{source_chapter_key}/position:
+    post:
+      tags: [Chapter]
+      summary: Record an anime episode's playback position
+      description: >
+        Saves where the episode was left off, in whole seconds. With duration_sec, an
+        episode played to 90% or more is marked watched (is_read); seeking back never
+        unmarks it.
+      parameters:
+        - $ref: '#/components/parameters/MangaSlug'
+        - $ref: '#/components/parameters/SourceChapterKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ChapterMeta'
+                - type: object
+                  required: [position_sec]
+                  properties:
+                    position_sec: { type: integer, minimum: 0, maximum: 86400 }
+                    duration_sec: { type: integer, minimum: 1, maximum: 86400 }
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: Invalid position or duration
+
   /chapter/{manga_slug}/bulk-mark-read:
     post:
       tags: [Chapter]

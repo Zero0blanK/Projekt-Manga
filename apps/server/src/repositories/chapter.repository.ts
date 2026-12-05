@@ -84,8 +84,34 @@ const getChapterProgressById = async (chapter_id: string) => {
     select: {
       last_page_read: true,
       is_read: true,
+      last_position_sec: true,
+      duration_sec: true,
     },
   });
+};
+
+/** An episode's playback position, and its length when the player knows it. Reaching the
+ * end marks it watched; seeking back never unmarks it. */
+const setEpisodePosition = async (
+  chapter_id: string,
+  position_sec: number,
+  duration_sec: number | undefined,
+  watched: boolean,
+) => {
+  return await prisma.chapter.update({
+    where: { id: chapter_id },
+    data: {
+      last_position_sec: position_sec,
+      ...(duration_sec ? { duration_sec } : {}),
+      ...(watched ? { is_read: true } : {}),
+    },
+  });
+};
+
+/** Shared catalog metadata, like page_count: an episode is as long for every account. */
+const setEpisodeDuration = async (chapter_id: string, duration_sec: number | undefined) => {
+  if (!duration_sec) return;
+  await prisma.chapter.update({ where: { id: chapter_id }, data: { duration_sec } });
 };
 
 const getChapterReadStatusById = async (chapter_id: string) => {
@@ -578,6 +604,8 @@ const chapterRepository = {
   markChapterByLastPage,
   getChapter,
   getChapterProgressById,
+  setEpisodePosition,
+  setEpisodeDuration,
   getChapterReadStatusById,
   getChapterWithMangaById,
   getChapterRowById,

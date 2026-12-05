@@ -15,6 +15,7 @@ import thumbnailQueue from '../workers/thumbnailSync.js';
 import cacheRepository from '../repositories/cache.repository.js';
 import storage from '../utils/storage.js';
 import type { GetMangaOptions, AddMangaPayload } from '@projekt-manga/types';
+import verifiedSource from './verifiedSource.service.js';
 
 const getManga = async (options: GetMangaOptions, user_id?: string) => {
   const manga = user_id
@@ -64,7 +65,12 @@ const getMangaDetailsByIds = async (manga_ids: string[], user_id?: string) =>
 
 const addManga = async (manga_data: AddMangaPayload, user_id?: string) => {
   try {
-    const manga = await mangaRepository.addManga(manga_data, user_id);
+    const manga = await mangaRepository.addManga(
+      manga_data,
+      user_id,
+      // Decided here from the installed source, never taken from the client.
+      await verifiedSource.kindOf(manga_data.source),
+    );
     if (user_id && manga_data.in_library !== false) {
       await userLibraryRepository.setInLibrary(user_id, manga.id, true);
     }

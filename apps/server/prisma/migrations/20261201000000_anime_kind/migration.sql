@@ -7,4 +7,3 @@ ALTER TABLE "installed_extensions" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'mang
 ALTER TABLE "chapters" ADD COLUMN "last_position_sec" INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE "chapters" ADD COLUMN "duration_sec" INTEGER;
 ALTER TABLE "user_chapter_state" ADD COLUMN "last_position_sec" INTEGER NOT NULL DEFAULT 0;
-ALTER TABLE "histories" ADD COLUMN "seconds_watched" INTEGER NOT NULL DEFAULT 0;

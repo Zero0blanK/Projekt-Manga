@@ -23,6 +23,16 @@ export const chapterMetaSchema = z
   .passthrough();
 export type ChapterMetaBody = z.infer<typeof chapterMetaSchema>;
 
+/** An episode's playback position, with the same chapter metadata as the page routes so a
+ * first play can create the row. Whole seconds; a day bounds anything a player reports. */
+export const episodePositionBodySchema = chapterMetaSchema.and(
+  z.object({
+    position_sec: z.number().int().nonnegative().max(86400),
+    duration_sec: z.number().int().positive().max(86400).optional(),
+  }),
+);
+export type EpisodePositionBody = z.infer<typeof episodePositionBodySchema>;
+
 export const chaptersBulkBodySchema = z.object({
   // Each chapter is several writes, so this bounds how long one request holds SQLite's
   // single writer. Long enough for the longest-running titles.

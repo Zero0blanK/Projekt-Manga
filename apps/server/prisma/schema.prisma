@@ -177,8 +177,6 @@ model history {
   sync_updated_at DateTime?
   pages_read Int      @default(0)
   time_read  Int      @default(0)
-  /// Seconds of an episode played in this session (anime only); `time_read` stays wall time.
-  seconds_watched Int @default(0)
   chapter    chapter? @relation(fields: [chapter_id], references: [id], onDelete: Cascade)
   manga      manga?   @relation(fields: [manga_id], references: [id], onDelete: Cascade)
   user       user?    @relation(fields: [user_id], references: [id], onDelete: Cascade)

@@ -14,6 +14,7 @@ import type {
   SourcePageRequest,
   EpisodeStreams,
 } from '@projekt-manga/types';
+import { sourceKind, type ContentKind } from '@projekt-manga/types';
 import { z } from 'zod';
 import {
   sourceMangaListSchema,
@@ -168,6 +169,13 @@ const installedSource = async (sourceId: string): Promise<Source> => {
 const requireSource = async (sourceId: string): Promise<SourceInfo> => {
   const source = await installedSource(sourceId);
   return { id: sourceId, base_url: source.base_url };
+};
+
+/** What the source serves, without calling it. A source that isn't installed (any more)
+ * reads as manga, the default. */
+const kindOf = async (sourceId: string): Promise<ContentKind> => {
+  const source = await resolveSource(sourceId).catch(() => undefined);
+  return source ? sourceKind(source) : 'manga';
 };
 
 /** Whether the source is installed, without calling it. */
@@ -378,6 +386,7 @@ const keysFromUrls = async (sourceId: string, body: SourceUrlKeysBody): Promise<
 
 const verifiedSource = {
   isInstalled,
+  kindOf,
   requireSource,
   getCapabilities,
   getCataloguePage,
