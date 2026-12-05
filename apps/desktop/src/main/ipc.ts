@@ -235,6 +235,20 @@ async function dispatchDataInvoke(
     localStore.updateChapterProgress(stub, Math.trunc(a.lastPageRead));
     return ok(null);
   }
+  if (domain === 'chapter' && op === 'updatePosition') {
+    const stub = chapterStub(a.chapter);
+    const seconds = (value: unknown) =>
+      typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 86400
+        ? Math.trunc(value)
+        : null;
+    const position = seconds(a.positionSec);
+    if (position === null) throw new Error('chapter and positionSec are required');
+    const duration = seconds(a.durationSec) || undefined;
+    // Same rule as the server's isEpisodeWatched (apps/server chapter.service.ts): 90%.
+    const watched = !!duration && position >= duration * 0.9;
+    localStore.updateEpisodePosition(stub, position, duration, watched);
+    return ok(null);
+  }
   if (domain === 'history' && op === 'list') {
     return ok(localStore.listHistory());
   }

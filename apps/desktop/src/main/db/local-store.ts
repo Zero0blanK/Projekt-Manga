@@ -16,6 +16,7 @@ import {
   overwriteChapterState,
   seedChapterState,
   setChapterPage,
+  setChapterPosition,
   setChapterRead,
 } from './chapter-state';
 import { createId } from '@paralleldrive/cuid2';
@@ -41,6 +42,7 @@ export interface LocalMangaInput {
   description?: string | null;
   genres?: string | null;
   status?: string | null;
+  kind?: string | null;
 }
 
 /** How the renderer, sync and the server name a chapter: the source's own id for it,
@@ -104,12 +106,12 @@ const FROM_SERVER = '1970-01-01T00:00:00.000Z';
 function upsertManga(input: LocalMangaInput, membership: LibraryMembership = 'ifMissing'): void {
   const db = getDb();
   db.prepare(
-    `INSERT INTO manga (id, slug, title, author, source, thumbnail_url, artist, description, genres, status, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO manga (id, slug, title, author, source, thumbnail_url, artist, description, genres, status, kind, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
        slug=excluded.slug, title=excluded.title, author=excluded.author, source=excluded.source,
        thumbnail_url=excluded.thumbnail_url, artist=excluded.artist, description=excluded.description,
-       genres=excluded.genres, status=excluded.status, updated_at=excluded.updated_at`,
+       genres=excluded.genres, status=excluded.status, kind=excluded.kind, updated_at=excluded.updated_at`,
   ).run(
     input.id,
     input.slug,
@@ -121,6 +123,7 @@ function upsertManga(input: LocalMangaInput, membership: LibraryMembership = 'if
     input.description ?? null,
     input.genres ?? null,
     input.status ?? null,
+    input.kind === 'anime' ? 'anime' : 'manga',
     nowIso(),
   );
 
@@ -250,6 +253,8 @@ export interface LocalMangaListItem {
   author: string;
   source: string;
   thumbnail_url: string;
+  /** Mirrors ContentKind in @projekt-manga/types, which this CommonJS build doesn't import. */
+  kind: 'manga' | 'anime';
   in_library: boolean;
   chapter_count: number;
   unread_count: number;
@@ -279,7 +284,7 @@ function listLibrary(): LocalMangaListItem[] {
   const db = getDb();
   const rows = db
     .prepare(
-      `SELECT m.id, m.slug, m.title, m.author, m.source, m.thumbnail_url, m.updated_at,
+      `SELECT m.id, m.slug, m.title, m.author, m.source, m.thumbnail_url, m.updated_at, m.kind,
               m.artist, m.description, m.genres, m.status,
               COUNT(c.id) AS chapter_count,
               -- The c.id IS NOT NULL guard covers the LEFT JOIN's placeholder row: a
@@ -303,6 +308,7 @@ function listLibrary(): LocalMangaListItem[] {
     author: (r.author as string | null) ?? '',
     source: (r.source as string | null) ?? '',
     thumbnail_url: (r.thumbnail_url as string | null) ?? '',
+    kind: r.kind === 'anime' ? 'anime' : 'manga',
     in_library: true,
     chapter_count: r.chapter_count as number,
     unread_count: (r.unread_count as number) ?? 0,
@@ -336,6 +342,8 @@ export interface LocalMangaChapter {
   is_bookmark: boolean;
   chapter_number: number;
   last_page_read: number;
+  last_position_sec: number;
+  duration_sec: number | null;
   page_count: number | null;
   /** Not tracked locally — always null. Matches MangaChapterRecord's shape. */
   fetched_at: string | null;
@@ -372,7 +380,7 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
     .prepare(
       `SELECT c.id, c.source, c.manga_slug, c.source_chapter_key, c.manga_id, c.url, c.name,
               c.scanlator, c.chapter_number, c.release_date, c.page_count, c.updated_at,
-              cs.is_read, cs.is_bookmark, cs.last_page_read
+              c.duration_sec, cs.is_read, cs.is_bookmark, cs.last_page_read, cs.last_position_sec
        FROM chapter c
        LEFT JOIN chapter_state cs ON cs.chapter_id = c.id
        WHERE c.manga_id = ?
@@ -387,6 +395,7 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
     author: (manga.author as string | null) ?? '',
     source: (manga.source as string | null) ?? '',
     thumbnail_url: (manga.thumbnail_url as string | null) ?? '',
+    kind: manga.kind === 'anime' ? 'anime' : 'manga',
     artist: manga.artist as string | null,
     description: (manga.description as string | null) ?? '',
     genres: (manga.genres as string | null) ?? '',
@@ -413,6 +422,8 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
       is_read: Boolean(c.is_read),
       is_bookmark: Boolean(c.is_bookmark),
       last_page_read: (c.last_page_read as number) ?? 0,
+      last_position_sec: (c.last_position_sec as number | null) ?? 0,
+      duration_sec: c.duration_sec as number | null,
       fetched_at: null,
       created_at: c.updated_at as string,
       updated_at: c.updated_at as string,
@@ -504,6 +515,22 @@ function markChapterRead(stub: LocalChapterStub, isRead: boolean): void {
 function updateChapterProgress(stub: LocalChapterStub, lastPageRead: number): void {
   const chapterId = ensureChapterRow(stub);
   setChapterPage(getDb(), chapterId, lastPageRead, nowIso());
+}
+
+/** Where an episode was left off; `watched` (decided by the caller) marks it read too. */
+function updateEpisodePosition(
+  stub: LocalChapterStub,
+  positionSec: number,
+  durationSec: number | undefined,
+  watched: boolean,
+): void {
+  const db = getDb();
+  const chapterId = ensureChapterRow(stub);
+  if (durationSec) {
+    db.prepare(`UPDATE chapter SET duration_sec = ? WHERE id = ?`).run(durationSec, chapterId);
+  }
+  setChapterPosition(db, chapterId, positionSec);
+  if (watched) setChapterRead(db, chapterId, true, nowIso());
 }
 
 // ─── History ─────────────────────────────────────────────────────────────────────────
@@ -1726,6 +1753,7 @@ export const localStore = {
   getMangaDetails,
   markChapterRead,
   updateChapterProgress,
+  updateEpisodePosition,
   listHistory,
   deleteHistory,
   addHistory,

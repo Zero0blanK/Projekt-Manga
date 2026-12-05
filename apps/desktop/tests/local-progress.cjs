@@ -545,3 +545,30 @@ test('a pulled state for a chapter this device never stored stands up a row by i
     assert.equal(store.getPendingChanges().chapter_state[0].source_chapter_key, 'chapter-9');
   });
 });
+
+test('desktop episode position resumes, marks watched at 90%, and does not queue a sync push', async () => {
+  await withStore((store, db) => {
+    store.upsertManga({
+      id: 'manga-1',
+      slug: 'slug-1',
+      title: 'A show',
+      source: 'source-a',
+      kind: 'anime',
+    });
+    store.upsertChapter(serverChapter('ep-1', 1));
+
+    store.updateEpisodePosition(ref('ep-1'), 600, 1440, false);
+    let details = store.getMangaDetails('manga-1');
+    assert.equal(details.kind, 'anime');
+    assert.equal(details.chapters[0].last_position_sec, 600);
+    assert.equal(details.chapters[0].duration_sec, 1440);
+    assert.equal(details.chapters[0].is_read, false);
+    const stamp = db.prepare('SELECT updated_at FROM chapter_state').get().updated_at;
+    assert.equal(stamp, '1970-01-01T00:00:00.000Z');
+
+    store.updateEpisodePosition(ref('ep-1'), 1300, 1440, true);
+    details = store.getMangaDetails('manga-1');
+    assert.equal(details.chapters[0].last_position_sec, 1300);
+    assert.equal(details.chapters[0].is_read, true);
+  });
+});

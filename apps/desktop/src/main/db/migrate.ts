@@ -216,6 +216,17 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_chapter_manga_id ON chapter(manga_id);
     `,
   },
+  {
+    // Mirrors the server's anime_kind migration: what a title is, and where an episode was
+    // left off. Every existing row is manga.
+    version: 6,
+    name: 'anime_kind',
+    sql: `
+      ALTER TABLE manga ADD COLUMN kind TEXT NOT NULL DEFAULT 'manga';
+      ALTER TABLE chapter ADD COLUMN duration_sec INTEGER;
+      ALTER TABLE chapter_state ADD COLUMN last_position_sec INTEGER NOT NULL DEFAULT 0;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

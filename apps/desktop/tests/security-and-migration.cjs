@@ -86,6 +86,12 @@ test('upgrading the legacy slug constraint preserves child records', () => {
         id TEXT PRIMARY KEY, source TEXT NOT NULL, manga_slug TEXT NOT NULL, chapter_id TEXT,
         last_read TEXT NOT NULL DEFAULT ''
       );
+      -- As version 1 created it; later migrations (6: anime_kind) alter it.
+      CREATE TABLE chapter_state (
+        chapter_id TEXT PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
+        is_read INTEGER NOT NULL DEFAULT 0, is_bookmark INTEGER NOT NULL DEFAULT 0,
+        last_page_read INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
+      );
       INSERT INTO manga (id, slug, title, source, updated_at) VALUES ('a', '42', 'Title A', 'source-a', '2026-01-01');
       INSERT INTO chapter (id, manga_id) VALUES ('chapter-a', 'a');
     `);

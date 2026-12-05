@@ -117,6 +117,35 @@ export const markChapterByLastPage = async (
   );
 };
 
+/** Where an episode was left off, in seconds. The server (or the desktop's local database)
+ * marks it watched once 90% of `durationSec` has played. */
+export const saveEpisodePosition = async (
+  mangaSlug: string,
+  sourceChapterKey: string,
+  positionSec: number,
+  durationSec: number | undefined,
+  chapterMeta: ChapterProgressMeta,
+) => {
+  const position = Math.max(0, Math.trunc(positionSec));
+  const duration = durationSec && durationSec > 0 ? Math.trunc(durationSec) : undefined;
+  if (await usesLocalFirstData()) {
+    return localInvoke<null>('chapter', 'updatePosition', {
+      positionSec: position,
+      durationSec: duration,
+      chapter: localChapterStub(mangaSlug, sourceChapterKey, chapterMeta),
+    }).then(() => ({ count: 1 }));
+  }
+  if (!(await awaitProgressWrite(`chapter:${mangaSlug}:${sourceChapterKey}`))) return { count: 0 };
+  return sendOrKeep<UpdateResult>(
+    {
+      key: `position:${mangaSlug}:${sourceChapterKey}`,
+      path: `/chapter/${encode(mangaSlug)}/${encode(sourceChapterKey)}/position`,
+      body: { ...chapterMeta, position_sec: position, duration_sec: duration },
+    },
+    { count: 1 },
+  );
+};
+
 const markChaptersBulk = async (
   mangaSlug: string,
   chapters: ChapterBulkPayload[],

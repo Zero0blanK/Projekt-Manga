@@ -4,6 +4,7 @@
  * name them without depending on how a request is made.
  */
 import type {
+  ContentKind,
   DevicePlatform,
   NotificationChannelKind,
   ShelfStatus,
@@ -84,6 +85,9 @@ export interface BulkMarkResult {
 export interface ChapterProgress {
   last_page_read: number;
   is_read: boolean;
+  /** Episodes only. */
+  last_position_sec?: number;
+  duration_sec?: number | null;
 }
 
 export interface ChapterReadStatus {
@@ -466,6 +470,8 @@ export interface Manga {
   author: string;
   source: string;
   thumbnail_url: string;
+  /** What the title is; absent from responses that predate anime, which means manga. */
+  kind?: ContentKind;
   /** Present on server responses when a private cover has been cached. */
   cache?: { sha256_url: string } | null;
   /** This reader's own edits, already applied to the fields above; null when there are
@@ -539,6 +545,9 @@ export interface MangaChapterRecord {
   is_bookmark: boolean;
   chapter_number: number;
   last_page_read: number;
+  /** Episodes only: where playback was left off, and the episode's length when known. */
+  last_position_sec?: number;
+  duration_sec?: number | null;
   page_count: number | null;
   fetched_at: string | null;
   release_date: string | null;
