@@ -6,7 +6,7 @@ import fs from 'fs/promises';
 // even if one were present — and importing the root would make the desktop installer carry
 // a browser stack it can never use.
 import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
-import type { Source } from '@projekt-manga/types';
+import { isContentKind, type Source } from '@projekt-manga/types';
 import extensionRepositoryRepository from '../repositories/extensionRepository.repository.js';
 import extensionRepositoryService from './extensionRepository.service.js';
 import { assertPublicHttpUrl } from '../utils/ssrfGuard.js';
@@ -78,6 +78,7 @@ function buildSource(row: {
   lang: string;
   base_url: string;
   is_nsfw: boolean;
+  kind: string;
   allowed_hosts: unknown;
 }): Source & { dispose(): void } {
   // A respawn may follow an update that changed the allowlist the session is filtered by.
@@ -89,6 +90,7 @@ function buildSource(row: {
       lang: row.lang,
       base_url: row.base_url,
       isNSFW: row.is_nsfw,
+      kind: isContentKind(row.kind) ? row.kind : 'manga',
     },
     {
       bundlePath: extensionRepositoryService.getBundlePath(row.id),

@@ -1,3 +1,4 @@
+import type { ContentKind } from '@projekt-manga/types';
 import prisma from '../configs/prisma.config.js';
 
 const getAllRepositories = async () => {
@@ -71,6 +72,7 @@ const getInstalledExtensionByKey = async (repository_id: string, source_key: str
 /** Listing fields that describe the installed version but that a repository may omit. */
 export interface InstalledExtensionMetadata {
   api_version: number;
+  kind: ContentKind;
   content_rating: string | null;
   version_code: number | null;
   description: string | null;

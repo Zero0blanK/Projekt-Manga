@@ -22,6 +22,8 @@ import type {
   SourceCapabilities,
   SourceCataloguePage,
   SourcePageRequest,
+  ContentKind,
+  EpisodeStreams,
 } from '@projekt-manga/types';
 import type {
   SourceCallRequest,
@@ -105,6 +107,8 @@ export interface SandboxedSourceMetadata {
   lang: string;
   base_url: string;
   isNSFW: boolean;
+  /** From the installed row; absent means manga. Picks which content method is offered. */
+  kind?: ContentKind;
 }
 
 export interface SandboxedSourceOptions {
@@ -731,7 +735,7 @@ export function spawnSandboxedSource(
     });
   }
 
-  return {
+  const common = {
     id: metadata.id,
     name: metadata.name,
     lang: metadata.lang,
@@ -768,11 +772,6 @@ export function spawnSandboxedSource(
 
     fetchChapters: (manga_id: string) => call('fetchChapters', [manga_id]) as Promise<Chapters[]>,
 
-    fetchChapterPages: (chapter_id: string, manga_slug?: string, pagination?: Pagination) =>
-      call('fetchChapterPages', [chapter_id, manga_slug, pagination]) as Promise<
-        ChapterPagesResult<Page>
-      >,
-
     getFilters: () => call('getFilters', []) as Promise<MangaFilter[]>,
 
     fetchMangaUpdates: (manga_slug: string) =>
@@ -785,5 +784,24 @@ export function spawnSandboxedSource(
       rejectAllPending(`Sandboxed source "${metadata.id}" was disposed`);
       killChild('disposed');
     },
+  };
+
+  // Only the content method of the declared kind exists on the proxy, so the server can't
+  // ask an anime bundle for pages; the runner refuses the mismatch as well.
+  if (metadata.kind === 'anime') {
+    return {
+      ...common,
+      kind: 'anime',
+      fetchEpisodeStreams: (episode_id: string, manga_slug?: string) =>
+        call('fetchEpisodeStreams', [episode_id, manga_slug]) as Promise<EpisodeStreams>,
+    };
+  }
+  return {
+    ...common,
+    kind: 'manga',
+    fetchChapterPages: (chapter_id: string, manga_slug?: string, pagination?: Pagination) =>
+      call('fetchChapterPages', [chapter_id, manga_slug, pagination]) as Promise<
+        ChapterPagesResult<Page>
+      >,
   };
 }

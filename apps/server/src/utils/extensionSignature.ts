@@ -87,6 +87,8 @@ export function extensionListingSigningPayload(
     allowed_hosts: entry.allowed_hosts,
     isNSFW: entry.isNSFW,
     content_rating: entry.content_rating,
+    // Only when set, so listings signed before the field existed still verify.
+    ...(entry.kind ? { kind: entry.kind } : {}),
     description: entry.description,
     homepage: entry.homepage,
     icon_url: entry.icon_url,

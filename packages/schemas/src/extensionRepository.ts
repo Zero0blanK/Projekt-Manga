@@ -65,6 +65,11 @@ export const extensionListingEntrySchema = z.object({
    */
   content_rating: z.enum(['safe', 'mixed', 'nsfw']).optional(),
 
+  /** Which source contract the bundle implements. Absent is read as `manga`, the only kind
+   * before anime existed. */
+  // Duplicated from CONTENT_KIND_VALUES in @projekt-manga/types; this package doesn't depend on it.
+  kind: z.enum(['manga', 'anime']).optional(),
+
   /** One line for the install listing. */
   description: z.string().trim().max(200).optional(),
   /** Where to send a human, when that differs from `base_url` (an API-backed source points

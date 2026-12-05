@@ -378,6 +378,7 @@ function findListingEntry(
 function listingMetadata(entry: ExtensionListingEntry) {
   return {
     api_version: entry.api_version ?? 1,
+    kind: entry.kind ?? 'manga',
     content_rating: entry.content_rating ?? null,
     version_code: entry.version_code ?? null,
     description: entry.description ?? null,
@@ -506,6 +507,7 @@ async function smokeTestBundle(
         lang: entry.lang,
         base_url: entry.base_url,
         isNSFW: entry.isNSFW,
+        kind: entry.kind,
       },
       {
         bundlePath,
@@ -722,7 +724,8 @@ const updateExtension = async (id: string) => {
     // Both sides normalised: the column is nullable, and a row written before it existed
     // reads back as null, so comparing an absent listing field against it directly would
     // report drift on every check forever.
-    (entry.content_rating ?? null) !== (installed.content_rating ?? null);
+    (entry.content_rating ?? null) !== (installed.content_rating ?? null) ||
+    (entry.kind ?? 'manga') !== (installed.kind ?? 'manga');
   const changed =
     hash !== installed.source_code_hash || entry.version !== installed.version || metadataChanged;
   if (!changed) {

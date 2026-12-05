@@ -326,6 +326,7 @@ const ALLOWED_METHODS: ReadonlySet<SourceCallRequest['method']> = new Set([
   'fetchMangaThumbnail',
   'fetchChapters',
   'fetchChapterPages',
+  'fetchEpisodeStreams',
   'getFilters',
   'fetchMangaUpdates',
   'keysFromUrls',
@@ -372,10 +373,19 @@ async function handleSourceCall(request: SourceCallRequest): Promise<void> {
       });
       return;
     }
+    // Each kind fetches content its own way; a manga bundle is never asked for streams, nor
+    // an anime bundle for pages, whatever the parent sends.
+    const contentMethod = { fetchChapterPages: 'manga', fetchEpisodeStreams: 'anime' } as const;
+    const wanted = contentMethod[request.method as keyof typeof contentMethod];
+    const kind = source.kind === 'anime' ? 'anime' : 'manga';
+    if (wanted && kind !== wanted) {
+      throw new Error(`A ${kind} source does not implement ${request.method}`);
+    }
     if (request.method === 'resolveMangaUrl' && !(await sourceCapabilities(source)).urlSearch) {
       throw new Error('This source does not support URL search');
     }
-    const method = source[request.method] as ((...args: unknown[]) => Promise<unknown>) | undefined;
+    const method = (source as unknown as Record<string, unknown>)[request.method] as
+      ((...args: unknown[]) => Promise<unknown>) | undefined;
     if (typeof method !== 'function') {
       throw new Error(`This source does not implement ${request.method}`);
     }

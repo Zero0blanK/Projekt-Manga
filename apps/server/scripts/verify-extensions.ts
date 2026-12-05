@@ -87,6 +87,17 @@ async function verifySource(source: Source): Promise<StepResult[]> {
 
   const chapter = chapters[0];
 
+  if (source.kind === 'anime') {
+    await step(
+      results,
+      `fetchEpisodeStreams("${chapter.name || chapter.id}")`,
+      () => source.fetchEpisodeStreams(chapter.id, target.slug),
+      (result) =>
+        `${result.streams.length} stream(s), ${result.subtitles?.length ?? 0} subtitle track(s)`,
+    );
+    return results;
+  }
+
   await step(
     results,
     `fetchChapterPages("${chapter.name || chapter.id}")`,

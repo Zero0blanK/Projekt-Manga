@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   sourceChapterPagesSchema,
+  sourceEpisodeStreamsSchema,
   sourceMangaDetailsSchema,
   sourceMangaFilterListSchema,
   sourceMangaListSchema,
@@ -51,5 +52,24 @@ describe('source output compatibility fixtures', () => {
     const filters = sourceMangaFilterListSchema.parse(fixtures.filters);
 
     expect(filters.map((filter) => filter.type)).toEqual(['select', 'tri-state']);
+  });
+
+  it('accepts episode streams and drops only what it can lose', () => {
+    const parsed = sourceEpisodeStreamsSchema.parse({
+      streams: [{ url: 'https://cdn.example/ep1.m3u8', type: 'hls', quality: 7, headers: 'x' }],
+      subtitles: 'not a list',
+    });
+
+    expect(parsed.streams[0]).toEqual({ url: 'https://cdn.example/ep1.m3u8', type: 'hls' });
+    expect(parsed.subtitles).toBeUndefined();
+  });
+
+  it('refuses episode streams the media proxy must not fetch', () => {
+    for (const url of ['javascript:alert(1)', 'file:///etc/passwd', 'ftp://cdn.example/a.mp4']) {
+      expect(
+        sourceEpisodeStreamsSchema.safeParse({ streams: [{ url, type: 'mp4' }] }).success,
+      ).toBe(false);
+    }
+    expect(sourceEpisodeStreamsSchema.safeParse({ streams: [] }).success).toBe(false);
   });
 });
