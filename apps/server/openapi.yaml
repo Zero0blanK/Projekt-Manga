@@ -2407,6 +2407,79 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /anime-engine:
+    get:
+      tags: [Extensions]
+      summary: The anime engine Projekt Manga installs and runs (state, version, download progress)
+      responses:
+        '200':
+          description: The anime engine's status
+    delete:
+      tags: [Extensions]
+      summary: Remove the anime engine
+      parameters:
+        - name: keep_data
+          in: query
+          description: Keep installed anime extensions and their settings.
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/install:
+    post:
+      tags: [Extensions]
+      summary: Download the pinned anime engine release and a Java runtime, then start it
+      description: >
+        Runs in the background; poll GET /anime-engine for progress. Refused (409) when
+        ANIME_ENGINE_URL names an engine run by hand, or on a platform with no Java runtime.
+      responses:
+        '202':
+          description: Downloading
+        '409':
+          description: Not available here
+
+  /anime-engine/cancel:
+    post:
+      tags: [Extensions]
+      summary: Cancel an anime engine download
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/start:
+    post:
+      tags: [Extensions]
+      summary: Start the installed anime engine
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/stop:
+    post:
+      tags: [Extensions]
+      summary: Stop the anime engine
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/settings:
+    put:
+      tags: [Extensions]
+      summary: Whether the anime engine starts with the server
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [start_with_server]
+              properties:
+                start_with_server: { type: boolean }
+      responses:
+        '200':
+          description: The anime engine's status
+
   /extensions/anime:
     get:
       tags: [Extensions]

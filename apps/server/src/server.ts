@@ -28,6 +28,11 @@ import {
   killBuiltInEngineNow,
   shutdownBuiltInEngine,
 } from './services/suwayomi/engine/index.js';
+import {
+  bootAnimeEngine,
+  killAnimeEngineNow,
+  stopAnimeEngine,
+} from './services/animeEngine/managed.js';
 
 const env = loadEnv();
 
@@ -176,6 +181,8 @@ async function main() {
   startBackupScheduler();
   // The extension engine, when it is chosen, installed and set to start with the server.
   bootBuiltInEngine();
+  // The anime engine, when installed and set to start with the server.
+  bootAnimeEngine();
 
   // Overload chosen rather than always passing a host: `listen(port)` binds every
   // interface, and passing an explicit '0.0.0.0' instead would quietly drop IPv6.
@@ -230,6 +237,7 @@ function shutdown(signal: string) {
     );
     disposeAllSandboxedSources();
     killBuiltInEngineNow();
+    killAnimeEngineNow();
     process.exit(0);
   }, SHUTDOWN_GRACE_MS);
   forceExit.unref();
@@ -238,12 +246,13 @@ function shutdown(signal: string) {
     disposeAllSandboxedSources();
     // The extension engine is a child process too: stopped gently (it has its own grace
     // period, inside this one) so it never outlives the server.
-    void shutdownBuiltInEngine()
-      .catch(() => killBuiltInEngineNow())
-      .finally(() => {
-        clearTimeout(forceExit);
-        process.exit(0);
-      });
+    void Promise.all([
+      shutdownBuiltInEngine().catch(() => killBuiltInEngineNow()),
+      stopAnimeEngine().catch(() => killAnimeEngineNow()),
+    ]).finally(() => {
+      clearTimeout(forceExit);
+      process.exit(0);
+    });
   };
 
   if (!httpServer) {
@@ -265,7 +274,10 @@ function shutdown(signal: string) {
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 process.on('SIGINT', () => shutdown('SIGINT'));
 // Whatever the exit path, the engine never outlives this process.
-process.on('exit', () => killBuiltInEngineNow());
+process.on('exit', () => {
+  killBuiltInEngineNow();
+  killAnimeEngineNow();
+});
 
 main().catch((error) => {
   console.error('Fatal startup error:', error);

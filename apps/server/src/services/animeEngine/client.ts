@@ -1,12 +1,12 @@
 import type { SourceErrorCode } from '@projekt-manga/types';
+import { managedAnimeEngineConnection } from './managed.js';
 
 /**
- * The anime engine (apps/anime-engine): a separate JVM process that runs Aniyomi anime
- * extensions and answers JSON on the loopback interface.
+ * The anime engine (projektmanga-anime-engine): a separate JVM process that runs Aniyomi
+ * anime extensions and answers JSON on the loopback interface.
  *
- * shortcut: the app connects to an engine someone started, named by ANIME_ENGINE_URL and
- * ANIME_ENGINE_TOKEN. Installing, starting and stopping it from Settings, as the Suwayomi
- * engine is, comes once the engine is published as a download.
+ * The app installs and runs one itself (managed.ts). ANIME_ENGINE_URL and ANIME_ENGINE_TOKEN
+ * name an engine run by hand instead, which then takes precedence.
  */
 
 export const ANIME_ENGINE_PREFIX = 'aniyomi-';
@@ -29,7 +29,8 @@ export interface AnimeEngineConnection {
 export function animeEngineConnection(): AnimeEngineConnection | null {
   const url = process.env.ANIME_ENGINE_URL?.trim().replace(/\/+$/, '');
   const token = process.env.ANIME_ENGINE_TOKEN?.trim();
-  return url && token ? { url, token } : null;
+  if (url) return token ? { url, token } : null;
+  return managedAnimeEngineConnection();
 }
 
 /** One call into the engine. Extension calls go out to real sites, so they get a long timeout. */
@@ -39,7 +40,7 @@ export async function animeEngineRequest<T>(
 ): Promise<T> {
   const connection = animeEngineConnection();
   if (!connection) {
-    throw new AnimeEngineError('UPSTREAM_ERROR', "The anime engine isn't set up");
+    throw new AnimeEngineError('UPSTREAM_ERROR', "The anime engine isn't running");
   }
   let response: Response;
   try {

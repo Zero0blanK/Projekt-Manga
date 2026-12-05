@@ -1,6 +1,7 @@
 import type { AnimeSource } from '@projekt-manga/types';
 import { ANIME_ENGINE_PREFIX, animeEngineConnection, animeEngineRequest } from './client.js';
 import { createAnimeEngineSource, type AnimeEngineSourceInfo } from './source.js';
+import { onAnimeEngineChange } from './managed.js';
 
 /** An installed extension as the engine lists it (apps/anime-engine Api.kt ExtensionDto). */
 export interface AnimeEngineExtension {
@@ -16,6 +17,11 @@ export interface AnimeEngineExtension {
 const LIST_TTL_MS = 30_000;
 let listing: { at: number; extensions: AnimeEngineExtension[] } | null = null;
 const sources = new Map<string, AnimeSource>();
+
+// A start, stop or install changes which sources there are.
+onAnimeEngineChange(() => {
+  listing = null;
+});
 
 export const isAnimeEngineSourceId = (id: string) => id.startsWith(ANIME_ENGINE_PREFIX);
 

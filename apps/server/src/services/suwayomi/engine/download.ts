@@ -86,7 +86,7 @@ async function fetchChecked(url: URL, init: RequestInit): Promise<Response> {
   throw new EngineDownloadError('Too many redirects');
 }
 
-async function fetchJson<T>(url: URL, signal?: AbortSignal): Promise<T> {
+export async function fetchJson<T>(url: URL, signal?: AbortSignal): Promise<T> {
   const timeout = AbortSignal.timeout(METADATA_TIMEOUT_MS);
   const response = await fetchChecked(url, {
     headers: { Accept: 'application/json', 'User-Agent': 'ProjektManga' },
