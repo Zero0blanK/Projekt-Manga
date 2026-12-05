@@ -1,9 +1,5 @@
 import type { Request, Response, NextFunction } from 'express';
-import type {
-  SuwayomiEngineRepositoriesBody,
-  SuwayomiEngineSettingsBody,
-  SuwayomiModeBody,
-} from '@projekt-manga/schemas';
+import type { SuwayomiEngineSettingsBody, SuwayomiModeBody } from '@projekt-manga/schemas';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import {
   DuplicateResourceError,
@@ -27,10 +23,6 @@ import {
   updateEngineSettings,
 } from '../services/suwayomi/engine/index.js';
 import { readRecord } from '../services/suwayomi/engine/layout.js';
-import {
-  getEngineRepositories,
-  setEngineRepositories,
-} from '../services/suwayomi/engine/repositories.js';
 import { EngineDownloadError } from '../services/suwayomi/engine/download.js';
 
 /**
@@ -123,20 +115,6 @@ export const enableCloudflareBypass = handle(async (_req, res) => {
 export const disableCloudflareBypass = handle(async (_req, res) => {
   await disableBypass();
   await sendStatus(res, 200, 'Cloudflare bypass turned off');
-});
-
-export const getRepositories = handle(async (_req, res) =>
-  HTTPSuccessResponse(res, 200, 'Extension repositories', await getEngineRepositories()),
-);
-
-export const putRepositories = handle(async (req, res) => {
-  const { repositories } = req.validated as SuwayomiEngineRepositoriesBody;
-  return HTTPSuccessResponse(
-    res,
-    200,
-    'Extension repositories saved',
-    await setEngineRepositories(repositories),
-  );
 });
 
 /** Chooses where Suwayomi sources come from. Choosing the built-in engine starts it when

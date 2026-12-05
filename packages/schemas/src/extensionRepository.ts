@@ -145,3 +145,29 @@ export const extensionRepositoryIndexSchema = z.object({
   sources: z.array(extensionListingEntrySchema).max(200),
 });
 export type ExtensionRepositoryIndex = z.infer<typeof extensionRepositoryIndexSchema>;
+
+/** Which runtime a repository's extensions need. */
+export const EXTENSION_REPOSITORY_FORMATS = ['projekt', 'mihon', 'aniyomi'] as const;
+export type ExtensionRepositoryFormat = (typeof EXTENSION_REPOSITORY_FORMATS)[number];
+
+/**
+ * A Mihon (Tachiyomi) or Aniyomi repository's `index.min.json`: a bare array of Android
+ * extension packages. This app never runs those itself; it only recognises the shape, so
+ * one repository list can hold them and hand Mihon ones to the extension engine. Loose on
+ * purpose: the engine re-reads and checks the index on its own.
+ */
+export const apkRepositoryIndexSchema = z
+  .array(
+    z
+      .object({
+        name: z.string().min(1),
+        pkg: z.string().min(1),
+        apk: z.string().min(1),
+      })
+      .passthrough(),
+  )
+  .min(1);
+
+/** Aniyomi's anime extensions live under their own package namespace. */
+export const apkIndexFormat = (entries: Array<{ pkg: string }>): 'mihon' | 'aniyomi' =>
+  entries.some((entry) => entry.pkg.includes('.animeextension.')) ? 'aniyomi' : 'mihon';

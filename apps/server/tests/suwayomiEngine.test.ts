@@ -741,46 +741,6 @@ describe('the engine API', () => {
   });
 
   it.skipIf(!runtimePlatform())(
-    'reads and saves extension repositories through the engine',
-    async () => {
-      useMirrorForGithub();
-      await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
-      // Not running: says so.
-      expect((await api().get('/api/suwayomi/engine/repositories')).status).toBe(503);
-      await api().post('/api/suwayomi/engine/start');
-      const repo = 'https://repo.example/index.min.json';
-      const saved = await api()
-        .put('/api/suwayomi/engine/repositories')
-        .send({ repositories: [repo, repo] });
-      expect(saved.status).toBe(200);
-      const listed = [{ url: repo, name: 'Example repository' }];
-      expect(saved.body.data).toEqual(listed);
-      expect((await api().get('/api/suwayomi/engine/repositories')).body.data).toEqual(listed);
-      // A repository that isn't there is refused, in words, with no Java class names.
-      const missing = await api()
-        .put('/api/suwayomi/engine/repositories')
-        .send({ repositories: [repo, 'https://repo.example/missing/index.min.json'] });
-      expect(missing.status).toBe(503);
-      expect(missing.body.message).toBe('Suwayomi: HTTP error 404');
-      // Removing one.
-      const emptied = await api()
-        .put('/api/suwayomi/engine/repositories')
-        .send({ repositories: [] });
-      expect(emptied.body.data).toEqual([]);
-      // Only https index URLs, without credentials.
-      for (const bad of ['http://repo.example/index.json', 'https://u:p@repo.example/x.json']) {
-        expect(
-          (
-            await api()
-              .put('/api/suwayomi/engine/repositories')
-              .send({ repositories: [bad] })
-          ).status,
-        ).toBe(400);
-      }
-    },
-  );
-
-  it.skipIf(!runtimePlatform())(
     'starts the engine when built-in is chosen, and stops it otherwise',
     async () => {
       useMirrorForGithub();

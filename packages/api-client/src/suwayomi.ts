@@ -1,7 +1,6 @@
 import type { SuwayomiEngineSettingsBody, SuwayomiSettingsBody } from '@projekt-manga/schemas';
 import { request } from './client.js';
 import type {
-  ExtensionEngineRepository,
   ExtensionEngineStatus,
   SuwayomiConnectionTest,
   SuwayomiExtension,
@@ -10,7 +9,6 @@ import type {
 } from '@projekt-manga/types';
 export type {
   EngineDownloadProgress,
-  ExtensionEngineRepository,
   ExtensionEngineStatus,
   SuwayomiConnectionTest,
   SuwayomiExtension,
@@ -98,15 +96,3 @@ export const setExtensionEngineCloudflareBypass = (on: boolean) =>
 
 export const saveExtensionEngineSettings = (body: SuwayomiEngineSettingsBody) =>
   request<ExtensionEngineStatus>('/suwayomi/engine/settings', { method: 'PUT', body });
-
-export const getExtensionEngineRepositories = (signal?: AbortSignal) =>
-  request<ExtensionEngineRepository[]>('/suwayomi/engine/repositories', {
-    signal,
-    cache: 'no-store',
-  });
-
-export const saveExtensionEngineRepositories = (repositories: string[]) =>
-  request<ExtensionEngineRepository[]>('/suwayomi/engine/repositories', {
-    method: 'PUT',
-    body: { repositories },
-  });

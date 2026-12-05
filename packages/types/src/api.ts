@@ -276,6 +276,9 @@ export interface ExtensionRepository {
   added_at: string;
   last_fetched_at: string | null;
   enabled: boolean;
+  /** `projekt` (this app's sources), `mihon` (run by the extension engine) or `aniyomi`
+   * (anime APKs, which need an anime engine). Absent from servers that predate it. */
+  format?: 'projekt' | 'mihon' | 'aniyomi';
 }
 
 export interface InstalledExtension {
@@ -754,12 +757,6 @@ export interface ExtensionEngineStatus {
     downloadBytes: number | null;
     license: { name: string; license: string; url: string };
   };
-}
-
-/** An extension repository the built-in engine lists extensions from. */
-export interface ExtensionEngineRepository {
-  url: string;
-  name: string;
 }
 
 /** What a connection test found on the server. */

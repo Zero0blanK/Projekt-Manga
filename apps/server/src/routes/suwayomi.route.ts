@@ -1,7 +1,6 @@
 import express from 'express';
 import {
   suwayomiEngineRemoveQuerySchema,
-  suwayomiEngineRepositoriesBodySchema,
   suwayomiEngineSettingsBodySchema,
   suwayomiExtensionActionBodySchema,
   suwayomiModeBodySchema,
@@ -14,11 +13,9 @@ import {
   disableCloudflareBypass,
   enableCloudflareBypass,
   getEngine,
-  getRepositories,
   installEngine,
   putEngineSettings,
   putMode,
-  putRepositories,
   removeEngine,
   startEngine,
   stopEngine,
@@ -67,10 +64,4 @@ router.put('/engine/settings', validateBody(suwayomiEngineSettingsBodySchema), p
 // FlareSolverr beside the engine, for sources behind a Cloudflare check.
 router.post('/engine/cloudflare-bypass', enableCloudflareBypass);
 router.delete('/engine/cloudflare-bypass', disableCloudflareBypass);
-router.get('/engine/repositories', getRepositories);
-router.put(
-  '/engine/repositories',
-  validateBody(suwayomiEngineRepositoriesBodySchema),
-  putRepositories,
-);
 export default router;

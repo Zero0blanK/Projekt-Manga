@@ -1,4 +1,5 @@
 import type { ContentKind } from '@projekt-manga/types';
+import type { ExtensionRepositoryFormat } from '@projekt-manga/schemas';
 import prisma from '../configs/prisma.config.js';
 
 const getAllRepositories = async () => {
@@ -21,9 +22,13 @@ export interface RepositoryMetadataInput {
   website: string | null;
 }
 
-const createRepository = async (url: string, metadata: RepositoryMetadataInput) => {
+const createRepository = async (
+  url: string,
+  metadata: RepositoryMetadataInput,
+  format: ExtensionRepositoryFormat = 'projekt',
+) => {
   return await prisma.extension_repository.create({
-    data: { url, ...metadata, last_fetched_at: new Date() },
+    data: { url, ...metadata, format, last_fetched_at: new Date() },
   });
 };
 

@@ -535,6 +535,10 @@ model extension_repository {
   badge_label          String?
   description          String?
   website              String?
+  /// What the index lists: `projekt` (this app's JS sources), `mihon` (Mihon/Tachiyomi
+  /// APKs, run by the extension engine) or `aniyomi` (Aniyomi anime APKs, which need an
+  /// anime engine). Decided from the index when the repository is added.
+  format               String                 @default("projekt")
   added_at             DateTime               @default(now())
   last_fetched_at      DateTime?
   enabled              Boolean                @default(true)

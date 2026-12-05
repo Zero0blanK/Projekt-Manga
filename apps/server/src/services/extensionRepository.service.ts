@@ -6,6 +6,7 @@ import axios from 'axios';
 import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
 import type { Source } from '@projekt-manga/types';
 import { SUWAYOMI_PREFIX } from './suwayomi/source.js';
+import { syncEngineRepositoriesQuietly } from './engineRepositorySync.service.js';
 import extensionRepositoryRepository, {
   type RepositoryMetadataInput,
 } from '../repositories/extensionRepository.repository.js';
@@ -18,6 +19,9 @@ import {
 } from '../utils/ssrfGuard.js';
 import {
   extensionRepositoryIndexSchema,
+  apkRepositoryIndexSchema,
+  apkIndexFormat,
+  type ExtensionRepositoryFormat,
   SUPPORTED_EXTENSION_API_VERSION,
   SUPPORTED_INDEX_FORMAT_VERSION,
   UNSIGNED_REPOSITORY_ERROR,
@@ -38,7 +42,9 @@ import {
 
 /** Repo indexes and source bundles are both fetched from a URL the user typed in — same
  * SSRF exposure as the existing image-proxy/thumbnail-sync code, guarded the same way. */
-const MAX_INDEX_BYTES = 1024 * 1024; // 1MB — a listing of installable sources is metadata, not a payload
+// A listing is metadata, not a payload; 8MB still fits the largest Mihon indexes (over a
+// thousand packages) that the one repository list now accepts.
+const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 10 * 1024 * 1024; // 10MB — generous for a bundled scraper, not for a full app
 
 function resolveBundlesDir(): string {
@@ -88,7 +94,13 @@ async function fetchWithSizeCap(url: string, maxBytes: number): Promise<Buffer> 
   return buffer;
 }
 
+/** Whether a repository lists Android packages for an engine, not the app's own sources. */
+const isApkRepository = (repository: { format?: string | null }) =>
+  repository.format === 'mihon' || repository.format === 'aniyomi';
+
 interface FetchedIndex {
+  /** Which runtime the listed extensions need; see extension_repository.format. */
+  format: ExtensionRepositoryFormat;
   /** How the repository describes itself, flattened to what the columns hold. Every field
    * is null when it publishes no `repository` block, or omits that field. */
   repository: RepositoryMetadataInput;
@@ -134,6 +146,22 @@ const fetchRepositoryIndex = async (
     throw new ValidationError('Repository index is not valid JSON');
   }
 
+  // A bare array is a Mihon or Aniyomi index: Android packages for an engine to run. Only
+  // its shape is checked here; the engine reads it properly when it gets the repository.
+  if (Array.isArray(parsedJson)) {
+    const apks = apkRepositoryIndexSchema.safeParse(parsedJson);
+    if (!apks.success) {
+      throw new ValidationError(
+        "This doesn't look like an extension repository: its list has no extension packages",
+      );
+    }
+    return {
+      format: apkIndexFormat(apks.data),
+      repository: { name: null, badge_label: null, description: null, website: null },
+      sources: [],
+    };
+  }
+
   const result = extensionRepositoryIndexSchema.safeParse(parsedJson);
   if (!result.success) {
     throw new ValidationError(
@@ -153,6 +181,7 @@ const fetchRepositoryIndex = async (
 
   const published = result.data.repository;
   return {
+    format: 'projekt',
     repository: {
       name: published?.name ?? null,
       badge_label: published?.badge_label ?? null,
@@ -171,11 +200,14 @@ const addRepository = async (url: string) => {
 
   // Fetching now (rather than only when first listed) fails loudly at add-time if the
   // URL doesn't actually serve a valid index, instead of silently storing a dead repo.
-  const { repository } = await fetchRepositoryIndex(url);
+  const { repository, format } = await fetchRepositoryIndex(url);
 
   // Stored so the UI can show the repository's own name rather than a raw githubusercontent
   // URL. Null when the repository publishes none; the panel already falls back to the URL.
-  return await extensionRepositoryRepository.createRepository(url, repository);
+  const created = await extensionRepositoryRepository.createRepository(url, repository, format);
+  // Saved whether or not the engine is installed; it gets the repository once it runs.
+  if (format === 'mihon') await syncEngineRepositoriesQuietly();
+  return created;
 };
 
 /**
@@ -212,6 +244,11 @@ const listRepositoriesWithListings = async () => {
   const repositories = await extensionRepositoryRepository.getAllRepositories();
   return await Promise.all(
     repositories.map(async (repository) => {
+      // The engine lists an APK repository's extensions itself (Discover's engine
+      // section), so its index isn't fetched on every listing.
+      if (isApkRepository(repository)) {
+        return { ...repository, sources: [] as ExtensionListingEntry[], fetchError: null };
+      }
       try {
         const { sources } = await fetchRepositoryIndex(repository.url);
         await syncIcons(repository.id, sources);
@@ -243,6 +280,7 @@ const refreshRepository = async (id: string) => {
   });
   const updated = await extensionRepositoryRepository.touchRepositoryFetchedAt(id, metadata);
   await syncIcons(id, sources);
+  if (repository.format === 'mihon') await syncEngineRepositoriesQuietly();
   return { ...updated, sources };
 };
 
@@ -260,6 +298,7 @@ const deleteRepository = async (id: string) => {
     await removeBundleFile(extension.id);
     failedUpdateVersions.delete(extension.id);
   }
+  if (repository.format === 'mihon') await syncEngineRepositoriesQuietly();
 };
 
 async function bundleDirFor(installedExtensionId: string): Promise<string> {
@@ -541,6 +580,13 @@ const installExtension = async (
   const repository = await extensionRepositoryRepository.getRepositoryById(repository_id);
   if (!repository) {
     throw new NotFoundError('Repository not found');
+  }
+  if (isApkRepository(repository)) {
+    throw new ValidationError(
+      repository.format === 'mihon'
+        ? "This repository's extensions are installed through the extension engine."
+        : 'Anime extensions from Aniyomi repositories need the anime engine, which is not available yet.',
+    );
   }
 
   // Without an operator-trusted key the bundle checksum comes from the same index that lists

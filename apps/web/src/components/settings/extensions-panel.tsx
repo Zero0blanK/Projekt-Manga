@@ -9,6 +9,9 @@ import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
 import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { ExtensionEngine } from '@/components/settings/extension-engine';
+import { getExtensionEngine } from '@projekt-manga/api-client';
+import { useQuery } from '@tanstack/react-query';
+import { queryClient } from '@/lib/query-client';
 import { SourceHealthPanel } from '@/components/settings/source-health-panel';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -107,7 +110,10 @@ export function ExtensionsPanel() {
           vet what the code legitimately does with the network access it&apos;s granted.
         </div>
 
-        <Field label="Add a repository" hint="The URL of a repository's index.json">
+        <Field
+          label="Add a repository"
+          hint="The URL of an index.json, or of a Mihon or Aniyomi index.min.json"
+        >
           <AddRepositoryForm />
         </Field>
 
@@ -152,7 +158,9 @@ export function ExtensionsPanel() {
                         Repository homepage
                       </a>
                     )}
-                    {repo.fetchError ? (
+                    {repo.format === 'mihon' || repo.format === 'aniyomi' ? (
+                      <ApkRepositoryNote format={repo.format} />
+                    ) : repo.fetchError ? (
                       <div className="mt-1 text-xs text-destructive">
                         Couldn&apos;t fetch listing: {repo.fetchError}
                       </div>
@@ -216,6 +224,43 @@ export function ExtensionsPanel() {
       >
         <ExtensionEngine />
       </Panel>
+    </div>
+  );
+}
+
+/**
+ * What an APK repository needs before its extensions can be used. Mihon ones are handed to
+ * the extension engine and installed from Discover once it runs; Aniyomi (anime) ones need
+ * an engine the app doesn't have yet, so they are kept until it does.
+ */
+function ApkRepositoryNote({ format }: { format: 'mihon' | 'aniyomi' }) {
+  const engine = useQuery(
+    {
+      // Shared with Settings › Extension engine, which keeps it current.
+      queryKey: ['suwayomi', 'engine'],
+      queryFn: ({ signal }) => getExtensionEngine(signal),
+      retry: false,
+      enabled: format === 'mihon',
+    },
+    queryClient,
+  );
+  if (format === 'aniyomi') {
+    return (
+      <div className="mt-1 text-xs text-muted-foreground">
+        Aniyomi anime extensions · saved for the anime engine, which isn&apos;t available yet
+      </div>
+    );
+  }
+  return (
+    <div className="mt-1 text-xs text-muted-foreground">
+      Mihon extensions ·{' '}
+      {engine.data?.state === 'running' ? (
+        <Link href="/discover" className="underline underline-offset-2 hover:text-foreground">
+          install from Discover
+        </Link>
+      ) : (
+        'used once the extension engine below is installed and running'
+      )}
     </div>
   );
 }

@@ -35,6 +35,9 @@ export interface EngineRecord {
   startWithServer: boolean;
   /** The installed FlareSolverr (the Cloudflare bypass), or null when it is off. */
   flareSolverr: string | null;
+  /** The repositories the engine already had were copied into the app's repository list
+   * once, when there came to be one list; never again, so one removed there stays gone. */
+  repositoriesAdopted?: boolean;
 }
 
 export const DEFAULT_MEMORY_MB = 512;
@@ -139,6 +142,7 @@ export function readRecord(): EngineRecord | null {
         : DEFAULT_MEMORY_MB,
     startWithServer: r.startWithServer !== false,
     flareSolverr: isSafeName(r.flareSolverr) ? r.flareSolverr : null,
+    repositoriesAdopted: r.repositoriesAdopted === true,
   };
 }
 

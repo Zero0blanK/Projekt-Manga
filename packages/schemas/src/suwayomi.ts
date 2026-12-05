@@ -75,24 +75,3 @@ export type SuwayomiEngineSettingsBody = z.infer<typeof suwayomiEngineSettingsBo
 export const suwayomiEngineRemoveQuerySchema = z
   .object({ keep_data: z.enum(['true', 'false']).optional() })
   .strict();
-
-/** The engine's extension repositories: index URLs the user adds themselves. */
-export const suwayomiEngineRepositoriesBodySchema = z
-  .object({
-    repositories: z
-      .array(
-        z
-          .string()
-          .trim()
-          .max(2000)
-          .url()
-          .refine((value) => /^https:\/\//i.test(value), 'Use an https URL')
-          .refine((value) => {
-            const parsed = new URL(value);
-            return !parsed.username && !parsed.password && !parsed.hash;
-          }, 'Use the repository URL alone, without credentials'),
-      )
-      .max(20),
-  })
-  .strict();
-export type SuwayomiEngineRepositoriesBody = z.infer<typeof suwayomiEngineRepositoriesBodySchema>;

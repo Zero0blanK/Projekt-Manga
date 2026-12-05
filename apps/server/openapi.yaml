@@ -2774,24 +2774,6 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
-  /suwayomi/engine/repositories:
-    get:
-      tags: [Suwayomi]
-      summary: "The engine's extension repositories"
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        default:
-          $ref: '#/components/responses/Error'
-    put:
-      tags: [Suwayomi]
-      summary: "Set the engine's extension repositories (index URLs added by the user)"
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        default:
-          $ref: '#/components/responses/Error'
-
   /translate/settings:
     get:
       tags: [Translate]

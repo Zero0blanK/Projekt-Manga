@@ -6,11 +6,9 @@ import {
   cancelExtensionEngineDownload,
   checkExtensionEngineUpdates,
   getExtensionEngine,
-  getExtensionEngineRepositories,
   getSuwayomiSettings,
   installExtensionEngine,
   removeExtensionEngine,
-  saveExtensionEngineRepositories,
   saveExtensionEngineSettings,
   setExtensionEngineCloudflareBypass,
   setSuwayomiMode,
@@ -35,7 +33,6 @@ import { queryClient, queryKeys } from '@/lib/query-client';
 
 const SETTINGS_KEY = ['suwayomi', 'settings'] as const;
 const ENGINE_KEY = ['suwayomi', 'engine'] as const;
-const REPOSITORIES_KEY = ['suwayomi', 'engine', 'repositories'] as const;
 
 const INPUT =
   'w-full rounded-lg border border-border/60 bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary/60';
@@ -483,8 +480,6 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
             }
           />
 
-          {status.state === 'running' && <EngineRepositories />}
-
           <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-3">
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
@@ -507,109 +502,6 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
         </p>
       )}
       {dialog}
-    </div>
-  );
-}
-
-/** The engine's extension repositories. None is built in: the user adds index URLs. */
-function EngineRepositories() {
-  const repositories = useQuery(
-    {
-      queryKey: REPOSITORIES_KEY,
-      queryFn: ({ signal }) => getExtensionEngineRepositories(signal),
-      retry: false,
-    },
-    queryClient,
-  );
-  const [url, setUrl] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-
-  const save = async (next: string[], done: string) => {
-    setBusy(true);
-    setMessage('');
-    try {
-      const saved = await saveExtensionEngineRepositories(next);
-      queryClient.setQueryData(REPOSITORIES_KEY, saved);
-      setMessage(done);
-      setUrl('');
-      await refreshSources();
-    } catch (error) {
-      setMessage(errorText(error, "Couldn't save the repositories."));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const current = repositories.data ?? [];
-  return (
-    <div className="space-y-2 border-t border-border/40 pt-3">
-      <p className="text-xs font-medium">Extension repositories</p>
-      <p className="text-xs text-muted-foreground">
-        The engine lists extensions from these. Add a repository&apos;s index URL; its extensions
-        then appear in Discover › Add sources.
-      </p>
-      {repositories.isError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {errorText(repositories.error, "Couldn't read the repositories.")}
-        </p>
-      ) : repositories.isPending ? (
-        <LoadingBlock label="Loading the repositories" rows={1} />
-      ) : current.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No repositories yet.</p>
-      ) : (
-        <ul className="space-y-1">
-          {current.map((repository) => (
-            <li key={repository.url} className="flex items-center justify-between gap-2 text-xs">
-              <span className="min-w-0">
-                <span className="font-medium">{repository.name}</span>
-                <span className="block truncate text-muted-foreground">{repository.url}</span>
-              </span>
-              <ActionButton
-                disabled={busy}
-                onClick={() =>
-                  void save(
-                    current.filter((item) => item.url !== repository.url).map((item) => item.url),
-                    `Removed ${repository.name}.`,
-                  )
-                }
-              >
-                Remove
-              </ActionButton>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const next = url.trim();
-          if (!next) return;
-          void save([...current.map((item) => item.url), next], 'Repository added.');
-        }}
-      >
-        <input
-          aria-label="Repository URL"
-          placeholder="https://…/index.min.json"
-          type="url"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          className={INPUT}
-        />
-        <button
-          type="submit"
-          disabled={busy || !url.trim()}
-          className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {busy ? 'Adding…' : 'Add'}
-        </button>
-      </form>
-      {message && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {message}
-        </p>
-      )}
     </div>
   );
 }

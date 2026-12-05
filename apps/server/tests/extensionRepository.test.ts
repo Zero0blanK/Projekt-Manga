@@ -562,6 +562,54 @@ describe('POST /api/extensions/installed', () => {
   });
 });
 
+describe('POST /api/extensions/repositories with a Mihon or Aniyomi index', () => {
+  const apk = (pkg: string) => ({ name: 'Ext', pkg, apk: 'ext.apk', lang: 'en', code: 1 });
+  const added = (url: string) => {
+    prismaMock.extension_repository.findUnique.mockResolvedValueOnce(null);
+    prismaMock.extension_repository.create.mockImplementationOnce(
+      async ({ data }: { data: Record<string, unknown> }) => ({ id: 'repo-apk', ...data }) as never,
+    );
+    return request(app).post('/api/extensions/repositories').send({ url });
+  };
+
+  it('keeps an Aniyomi repository for the anime engine', async () => {
+    mockIndexFetch([apk('eu.kanade.tachiyomi.animeextension.all.animeonsen')]);
+    const res = await added('https://example.com/anime/index.min.json');
+    expect(res.status).toBe(201);
+    expect(res.body.data.format).toBe('aniyomi');
+  });
+
+  it('keeps a Mihon repository for the extension engine, even with no engine installed', async () => {
+    mockIndexFetch([apk('eu.kanade.tachiyomi.extension.en.example')]);
+    const res = await added('https://example.com/manga/index.min.json');
+    expect(res.status).toBe(201);
+    expect(res.body.data.format).toBe('mihon');
+  });
+
+  it('refuses a list that holds no extension packages', async () => {
+    prismaMock.extension_repository.findUnique.mockResolvedValueOnce(null);
+    mockIndexFetch([{ hello: 'world' }]);
+    const res = await request(app)
+      .post('/api/extensions/repositories')
+      .send({ url: 'https://example.com/other.json' });
+    expect(res.status).toBe(400);
+    expect(prismaMock.extension_repository.create).not.toHaveBeenCalled();
+  });
+
+  it("won't install an APK repository's extension as one of the app's own sources", async () => {
+    prismaMock.extension_repository.findUnique.mockResolvedValueOnce({
+      id: 'repo-apk',
+      url: 'https://example.com/anime/index.min.json',
+      format: 'aniyomi',
+    } as never);
+    const res = await request(app)
+      .post('/api/extensions/installed')
+      .send({ repository_id: 'repo-apk', source_key: 'animeonsen' });
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/anime engine/);
+  });
+});
+
 describe('POST /api/extensions/repositories/:id/refresh', () => {
   /**
    * Repository indexes sit behind a CDN — GitHub's raw host sends

@@ -16,8 +16,6 @@ const api = {
   removeExtensionEngine: vi.fn(),
   saveExtensionEngineSettings: vi.fn(),
   setExtensionEngineCloudflareBypass: vi.fn(),
-  getExtensionEngineRepositories: vi.fn(),
-  saveExtensionEngineRepositories: vi.fn(),
 };
 vi.mock('@projekt-manga/api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@projekt-manga/api-client')>();
@@ -89,7 +87,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   queryClient.clear();
   api.getSuwayomiSettings.mockResolvedValue(settings('built-in'));
-  api.getExtensionEngineRepositories.mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -245,22 +242,6 @@ describe('Settings › Extensions › Extension engine', () => {
       within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove engine' }),
     );
     await waitFor(() => expect(api.removeExtensionEngine).toHaveBeenCalledWith(false));
-  });
-
-  it('adds and removes extension repositories while the engine runs', async () => {
-    const user = userEvent.setup();
-    api.getExtensionEngine.mockResolvedValue(installed());
-    const repo = { url: 'https://repo.example/index.min.json', name: 'Example' };
-    api.saveExtensionEngineRepositories.mockResolvedValueOnce([repo]).mockResolvedValueOnce([]);
-    render(<ExtensionEngine />);
-    expect(await screen.findByText('No repositories yet.')).toBeInTheDocument();
-    await user.type(screen.getByRole('textbox', { name: 'Repository URL' }), repo.url);
-    await user.click(screen.getByRole('button', { name: 'Add' }));
-    expect(api.saveExtensionEngineRepositories).toHaveBeenCalledWith([repo.url]);
-    expect(await screen.findByText('Example')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(api.saveExtensionEngineRepositories).toHaveBeenLastCalledWith([]);
-    expect(await screen.findByText('No repositories yet.')).toBeInTheDocument();
   });
 
   it('switches between the built-in engine, your own server and off', async () => {
