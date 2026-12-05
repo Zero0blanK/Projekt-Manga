@@ -1,5 +1,5 @@
-// Built inside the pinned Suwayomi-Server checkout (see ../setup.ps1), which provides the
-// Android compatibility layer, OkHttp/Jsoup network helpers and the APK loader.
+// The anime engine, built inside the pinned Suwayomi-Server checkout (see ../setup.ps1),
+// which provides the Android compatibility layer, OkHttp/Jsoup network helpers and the APK loader.
 plugins {
     id(libs.plugins.kotlin.jvm.get().pluginId)
     id(libs.plugins.kotlin.serialization.get().pluginId)
@@ -20,10 +20,13 @@ dependencies {
 }
 
 application {
-    mainClass.set("spike.MainKt")
+    mainClass.set("engine.MainKt")
 }
 
-tasks.named<JavaExec>("run") {
+// Tries one APK end to end and prints where it breaks (see README).
+tasks.register<JavaExec>("probe") {
+    group = "application"
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("spike.MainKt")
     workingDir = rootProject.projectDir
-    standardInput = System.`in`
 }

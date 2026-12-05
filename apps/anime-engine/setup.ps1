@@ -1,4 +1,4 @@
-# Prepares the anime-engine spike: a pinned Suwayomi-Server checkout with the spike module
+# Prepares the anime engine: a pinned Suwayomi-Server checkout with the engine module
 # added to its Gradle build. Run from anywhere; safe to run again.
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -13,12 +13,12 @@ git -C $upstream fetch --depth 1 origin $commit
 git -C $upstream checkout --detach $commit
 
 $settings = Join-Path $upstream 'settings.gradle.kts'
-if (-not (Select-String -Path $settings -Pattern 'anime-spike' -Quiet)) {
+if (-not (Select-String -Path $settings -Pattern 'anime-engine' -Quiet)) {
   Add-Content -Path $settings -Value @'
 
 // Added by ProjektManga apps/anime-engine/setup.ps1
-include(":anime-spike")
-project(":anime-spike").projectDir = file("../spike")
+include(":anime-engine")
+project(":anime-engine").projectDir = file("../engine")
 '@
 }
 # Suwayomi's server module runs the Kotlin compiler out of its default heap.
@@ -28,4 +28,4 @@ kotlin.daemon.jvmargs=-Xmx4g
 '@
 
 Write-Host "Ready. Run from $upstream :"
-Write-Host '  .\gradlew.bat :anime-spike:run --args="<path or URL of an Aniyomi .apk>"'
+Write-Host '  .\gradlew.bat :anime-engine:probe --args="<path or URL of an Aniyomi .apk>"'
