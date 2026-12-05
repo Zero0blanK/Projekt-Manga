@@ -1,11 +1,17 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { CircleArrowUp, PackageCheck, PackageOpen, RefreshCw } from 'lucide-react';
+import {
+  ArrowUpCircle,
+  CircleArrowUp,
+  Download,
+  PackageCheck,
+  PackageOpen,
+  RefreshCw,
+} from 'lucide-react';
 import { buildInstalledExtensionIconUrl, type SuwayomiExtension } from '@projekt-manga/api-client';
 import { describeLoadError } from '@/lib/load-error';
-import type { ExtensionListingEntry } from '@projekt-manga/schemas';
 import { extensionActions, useSourceCatalog, type CatalogEntry } from '@/lib/extensions-store';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
@@ -20,7 +26,11 @@ import {
   useEngineExtensionActions,
   useSuwayomiExtensions,
 } from '@/lib/engine-extensions';
-import { EngineStatusNotice, ExtensionIcon, GrowingList } from './suwayomi-extensions';
+import {
+  EngineStatusNotice,
+  InfiniteGroupedExtensions,
+  type ExtensionSectionGroup,
+} from './suwayomi-extensions';
 import {
   emptySourceFilters,
   matchesSourceFilters,
@@ -28,7 +38,13 @@ import {
 } from './source-filters';
 import { useContentPrivacy, isAdultSource } from './content-privacy';
 import { sourceIconUrl } from '@/lib/source-url';
-import { CachedSourceIcon } from './cached-source-icon';
+import {
+  EmptyState,
+  ExtensionCard,
+  type ExtensionBadge,
+  type ExtensionPrimaryAction,
+  type ExtensionSecondaryAction,
+} from '@/components/media';
 
 /**
  * Installing and removing sources, on the page where they get used.
@@ -46,58 +62,6 @@ function errorMessage(error: unknown, fallback: string): string {
   // An ended sign-in or a bare server status is put in words (lib/load-error.ts).
   const detail = describeLoadError(error);
   return detail ? `${fallback.replace(/\.$/, '')}: ${detail}` : fallback;
-}
-
-/**
- * The content-rating suffix for a source's detail line.
- *
- * `mixed` is a general catalogue that also carries adult titles: badged, not hidden, which
- * is the whole reason the rating exists alongside the older boolean — that boolean is true
- * only for `nsfw`, so a mixed source read through it alone is indistinguishable from a safe
- * one. `isNSFW` stays the fallback for a listing that predates the rating.
- */
-function ratingSuffix(rating: string | null | undefined, isNSFW: boolean): string {
-  const effective = rating ?? (isNSFW ? 'nsfw' : null);
-  if (effective === 'nsfw') return ' · NSFW';
-  if (effective === 'mixed') return ' · Mixed';
-  return '';
-}
-
-/**
- * A source's icon, or nothing at all.
- *
- * Not `next/image`: the optimizer only fetches hosts listed in `images.remotePatterns`, and
- * an icon URL here comes from whatever repository the reader added. An installed source's
- * icon comes from the copy stored with it, which may be an SVG; any other goes through the
- * guarded image proxy, which refuses SVGs. Either way the icon is kept in this browser
- * (CachedSourceIcon), so it shows at once on the next visit and survives a failed load.
- *
- * Renders nothing when there is no icon: the repository format makes icons optional and
- * asks for a fallback rather than a broken image.
- */
-function SourceIcon({
-  sourceKey,
-  url,
-  installedId,
-}: {
-  sourceKey: string;
-  url: string | null | undefined;
-  /** The installed copy's id, whose stored icon can be served even when it is an SVG. */
-  installedId: string | null;
-}) {
-  return (
-    <CachedSourceIcon
-      cacheKey={sourceKey}
-      url={installedId ? buildInstalledExtensionIconUrl(installedId) : sourceIconUrl(url)}
-      size={20}
-      className="mt-0.5 size-5 shrink-0 rounded object-contain"
-      fallback={null}
-    />
-  );
-}
-
-function detailLine(entry: ExtensionListingEntry): string {
-  return `v${entry.version} · ${sourceLanguageName(entry.lang)}${ratingSuffix(entry.content_rating, entry.isNSFW)}`;
 }
 
 /** Where a row sits on the page: Updates, Installed or Available. */
@@ -126,8 +90,7 @@ const SECTIONS: Array<{ label: SectionLabel; Icon: typeof PackageOpen }> = [
   { label: 'Available', Icon: PackageOpen },
 ];
 
-const ROW_LIST_CLASS =
-  'divide-y divide-border/60 overflow-hidden rounded-2xl border border-border/60 bg-surface/40';
+const CARD_GRID_CLASS = 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3';
 
 /**
  * Discover › Extensions: every source that can be installed, from the extension
@@ -160,54 +123,102 @@ export function SourceCatalog({
   const engineActions = useEngineExtensionActions();
   const withEngine = showEngine && engine.enabled;
   /** Each source row names its author, so it needs its repository by id. */
-  const repositoryById = new Map(repositories.map((repository) => [repository.id, repository]));
+  const repositoryById = useMemo(
+    () => new Map(repositories.map((repository) => [repository.id, repository])),
+    [repositories],
+  );
   const [privacy] = useContentPrivacy();
   const { confirmUnsigned, dialog } = useUnsignedInstallConfirm();
   const activeLanguage = language || 'all';
-  const inLanguage = (lang: string) =>
-    activeLanguage === 'all' || sourceLanguageGroup(lang) === activeLanguage;
-  const visibleEntries = showRepositories
-    ? entries.filter(
-        (item) =>
-          (!privacy.hideAdult || !isAdultSource(item.entry.content_rating, item.entry.isNSFW)) &&
-          matchesSourceFilters(item.entry, item.installedId !== null, filters) &&
-          (!repositoryId || item.repositoryId === repositoryId) &&
-          // A repository that failed to load is reported below the list instead.
-          !repositoryById.get(item.repositoryId)?.fetchError,
-      )
-    : [];
-  const engineExtensions = withEngine
-    ? (engine.list.data ?? []).filter(
-        (extension) =>
-          (engineRepository === null || (extension.repo ?? '') === engineRepository) &&
-          matchesEngineFilters(
-            extension,
-            filters.name,
-            // Language is applied to every row below. The engine has no "mixed" rating, so
-            // that filter matches none of its extensions.
-            { language: '', rating: filters.rating as DiscoverFilters['rating'] },
-            privacy.hideAdult,
-          ),
-      )
-    : [];
-  const rows: CatalogRow[] = [
-    ...visibleEntries.map((item): CatalogRow => ({
-      kind: 'repository',
-      key: `${item.repositoryId}:${item.entry.source_key}`,
-      name: repairSourceName(item.entry.name),
-      lang: item.entry.lang,
-      item,
-    })),
-    ...engineExtensions.map((extension): CatalogRow => ({
-      kind: 'engine',
-      key: `engine:${extension.pkg_name}`,
-      name: extension.name,
-      lang: extension.lang,
-      extension,
-    })),
-  ]
-    .filter((row) => inLanguage(row.lang))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const visibleEntries = useMemo(
+    () =>
+      showRepositories
+        ? entries.filter(
+            (item) =>
+              (!privacy.hideAdult ||
+                !isAdultSource(item.entry.content_rating, item.entry.isNSFW)) &&
+              matchesSourceFilters(item.entry, item.installedId !== null, filters) &&
+              (!repositoryId || item.repositoryId === repositoryId) &&
+              // A repository that failed to load is reported below the list instead.
+              !repositoryById.get(item.repositoryId)?.fetchError,
+          )
+        : [],
+    [showRepositories, entries, privacy.hideAdult, filters, repositoryId, repositoryById],
+  );
+  const engineListData = engine.list.data;
+  const engineExtensions = useMemo(
+    () =>
+      withEngine
+        ? (engineListData ?? []).filter(
+            (extension) =>
+              (engineRepository === null || (extension.repo ?? '') === engineRepository) &&
+              matchesEngineFilters(
+                extension,
+                filters.name,
+                // Language is applied to every row below. The engine has no "mixed" rating, so
+                // that filter matches none of its extensions.
+                { language: '', rating: filters.rating as DiscoverFilters['rating'] },
+                privacy.hideAdult,
+              ),
+          )
+        : [],
+    [withEngine, engineListData, engineRepository, filters.name, filters.rating, privacy.hideAdult],
+  );
+  const rows = useMemo<CatalogRow[]>(() => {
+    const inLanguage = (lang: string) =>
+      activeLanguage === 'all' || sourceLanguageGroup(lang) === activeLanguage;
+    return [
+      ...visibleEntries.map((item): CatalogRow => ({
+        kind: 'repository',
+        key: `${item.repositoryId}:${item.entry.source_key}`,
+        name: repairSourceName(item.entry.name),
+        lang: item.entry.lang,
+        item,
+      })),
+      ...engineExtensions.map((extension): CatalogRow => ({
+        kind: 'engine',
+        key: `engine:${extension.pkg_name}`,
+        name: extension.name,
+        lang: extension.lang,
+        extension,
+      })),
+    ]
+      .filter((row) => inLanguage(row.lang))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [visibleEntries, engineExtensions, activeLanguage]);
+  const sections = useMemo<ExtensionSectionGroup<CatalogRow>[]>(() => {
+    const grouped: ExtensionSectionGroup<CatalogRow>[] = [];
+    for (const { label, Icon } of SECTIONS) {
+      const sectionRows = rows.filter((row) => sectionOf(row) === label);
+      if (sectionRows.length === 0) continue;
+      const byLang = new Map<string, CatalogRow[]>();
+      for (const row of sectionRows) {
+        const group = sourceLanguageGroup(row.lang);
+        const bucket = byLang.get(group);
+        if (bucket) bucket.push(row);
+        else byLang.set(group, [row]);
+      }
+      const languages = [...byLang.keys()].sort(compareLanguageGroups).map((group) => ({
+        languageKey: group,
+        languageLabel: sourceLanguageName(group),
+        items: byLang.get(group)!,
+      }));
+      grouped.push({ label, Icon, totalCount: sectionRows.length, languages });
+    }
+    return grouped;
+  }, [rows]);
+  const resetKey = [
+    filters.name,
+    filters.rating,
+    filters.status,
+    Array.isArray(filters.language) ? filters.language.join(',') : filters.language,
+    activeLanguage,
+    repositoryId ?? '',
+    showRepositories ? '1' : '0',
+    showEngine ? '1' : '0',
+    engineRepository ?? '',
+    privacy.hideAdult ? '1' : '0',
+  ].join('|');
   const resultCount = rows.length;
   // Keyed per row so one install doesn't disable every other button — a single boolean
   // would freeze the whole list while one source downloads.
@@ -334,92 +345,6 @@ export function SourceCatalog({
       });
     });
 
-  /** The install, update and remove buttons of one row, whichever list it came from. */
-  const rowActionsFor = (row: CatalogRow) => {
-    const buttonClass =
-      'min-h-9 cursor-pointer rounded-lg border border-border/60 px-3 py-1 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50';
-    const removeClass =
-      'min-h-9 cursor-pointer rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1 text-xs font-medium text-destructive transition hover:bg-destructive/20 disabled:opacity-50';
-    if (row.kind === 'engine') {
-      const { extension } = row;
-      const busy = engineActions.busy.has(extension.pkg_name);
-      return (
-        <>
-          {extension.installed && extension.has_update && (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void engineActions.change(extension, 'update')}
-              aria-label={`Update ${row.name}`}
-              className={buttonClass}
-            >
-              {busy ? '…' : 'Update'}
-            </button>
-          )}
-          {extension.installed ? (
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void engineActions.change(extension, 'uninstall')}
-              aria-label={`Remove ${row.name}`}
-              className={removeClass}
-            >
-              {busy ? 'Removing…' : 'Remove'}
-            </button>
-          ) : (
-            <button
-              type="button"
-              disabled={busy || extension.obsolete}
-              onClick={() => void engineActions.change(extension, 'install')}
-              aria-label={`Install ${row.name}`}
-              className={buttonClass}
-            >
-              {busy ? 'Installing…' : 'Install'}
-            </button>
-          )}
-        </>
-      );
-    }
-    const { item, key } = row;
-    const busy = busyKeys.has(key);
-    return (
-      <>
-        {item.installedId !== null && item.updateAvailable && (
-          <button
-            type="button"
-            onClick={() => handleUpdate(item)}
-            disabled={busy}
-            aria-label={`Update ${row.name}`}
-            className={buttonClass}
-          >
-            {busy ? '…' : 'Update'}
-          </button>
-        )}
-        {item.installedId !== null ? (
-          <button
-            type="button"
-            onClick={() => handleUninstall(item)}
-            disabled={busy}
-            aria-label={`Remove ${row.name}`}
-            className={removeClass}
-          >
-            {rowActions[key] === 'remove' ? 'Removing…' : 'Remove'}
-          </button>
-        ) : (
-          <button
-            type="button"
-            onClick={() => handleInstall(item)}
-            disabled={busy || item.conflictsWithInstalled}
-            aria-label={`Install ${row.name}`}
-            className={buttonClass}
-          >
-            {rowActions[key] === 'install' ? 'Installing…' : 'Install'}
-          </button>
-        )}
-      </>
-    );
-  };
-
   const renderRow = (row: CatalogRow) => {
     const repository = row.kind === 'repository' ? repositoryById.get(row.item.repositoryId) : null;
     const author =
@@ -428,59 +353,120 @@ export function SourceCatalog({
         : repository
           ? repositoryAuthor(repository)
           : null;
+    const isNsfw =
+      row.kind === 'engine'
+        ? row.extension.is_nsfw
+        : (row.item.entry.content_rating ?? (row.item.entry.isNSFW ? 'nsfw' : null)) === 'nsfw';
+    const isMixed = row.kind === 'repository' && row.item.entry.content_rating === 'mixed';
     const updateAvailable =
       row.kind === 'engine'
         ? row.extension.installed && row.extension.has_update
         : row.item.updateAvailable;
-    const detail =
+    const badges: ExtensionBadge[] = [];
+    if (isMixed) badges.push({ label: 'Mixed', tone: 'primary' });
+    if (row.kind === 'engine' && row.extension.obsolete) {
+      badges.push({ label: 'Obsolete', tone: 'muted' });
+    }
+    if (repository?.badge_label) {
+      badges.push({ label: repository.badge_label, tone: 'muted' });
+    }
+
+    let primaryAction: ExtensionPrimaryAction | undefined;
+    let secondaryAction: ExtensionSecondaryAction | undefined;
+    if (row.kind === 'engine') {
+      const { extension } = row;
+      const busy = engineActions.busy.has(extension.pkg_name);
+      if (!extension.installed) {
+        primaryAction = {
+          label: busy ? 'Installing…' : 'Install',
+          ariaLabel: `Install ${row.name}`,
+          onClick: () => void engineActions.change(extension, 'install'),
+          disabled: extension.obsolete,
+          busy,
+          tone: 'primary',
+          icon: <Download className="h-3.5 w-3.5" aria-hidden />,
+        };
+      } else if (extension.has_update) {
+        primaryAction = {
+          label: busy ? 'Updating…' : 'Update',
+          ariaLabel: `Update ${row.name}`,
+          onClick: () => void engineActions.change(extension, 'update'),
+          busy,
+          tone: 'amber',
+          icon: <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />,
+        };
+      }
+      if (extension.installed) {
+        secondaryAction = {
+          ariaLabel: `Remove ${row.name}`,
+          onClick: () => void engineActions.change(extension, 'uninstall'),
+          busy,
+          tone: 'destructive',
+        };
+      }
+    } else {
+      const { item, key } = row;
+      const busy = busyKeys.has(key);
+      if (item.installedId === null) {
+        primaryAction = {
+          label: rowActions[key] === 'install' ? 'Installing…' : 'Install',
+          ariaLabel: `Install ${row.name}`,
+          onClick: () => void handleInstall(item),
+          disabled: item.conflictsWithInstalled,
+          busy,
+          tone: 'primary',
+          icon: <Download className="h-3.5 w-3.5" aria-hidden />,
+        };
+      } else if (updateAvailable) {
+        primaryAction = {
+          label: rowActions[key] === 'update' ? 'Updating…' : 'Update',
+          ariaLabel: `Update ${row.name}`,
+          onClick: () => void handleUpdate(item),
+          busy,
+          tone: 'amber',
+          icon: <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />,
+        };
+      }
+      if (item.installedId !== null) {
+        secondaryAction = {
+          ariaLabel: `Remove ${row.name}`,
+          onClick: () => void handleUninstall(item),
+          busy,
+          tone: 'destructive',
+        };
+      }
+    }
+
+    const iconUrl =
       row.kind === 'engine'
-        ? `v${row.extension.version} · ${sourceLanguageName(row.extension.lang)}${row.extension.is_nsfw ? ' · NSFW' : ''}${row.extension.obsolete ? ' · Obsolete' : ''}`
-        : detailLine(row.item.entry);
+        ? sourceIconUrl(row.extension.icon_url)
+        : row.item.installedId
+          ? buildInstalledExtensionIconUrl(row.item.installedId)
+          : sourceIconUrl(row.item.entry.icon_url);
+
     return (
-      <li key={row.key} className="flex items-start justify-between gap-4 px-5 py-3">
-        <div className="flex min-w-0 gap-2.5">
-          {row.kind === 'engine' ? (
-            <ExtensionIcon url={row.extension.icon_url} />
-          ) : (
-            <SourceIcon
-              sourceKey={row.item.entry.source_key}
-              url={row.item.entry.icon_url}
-              installedId={row.item.installedId}
-            />
-          )}
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <span className="max-w-full truncate text-sm font-medium text-foreground">
-                {row.name}
-              </span>
-              <span className="text-xs text-muted-foreground">{detail}</span>
-              {updateAvailable && (
-                <span className="rounded-full bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                  Update
-                </span>
-              )}
-            </div>
-            {author && (
-              <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-                <span className="truncate">{author}</span>
-                {repository?.badge_label && (
-                  <span className="shrink-0 rounded border border-border/60 px-1.5 py-0.5 text-[10px] font-medium">
-                    {repository.badge_label}
-                  </span>
-                )}
-              </p>
-            )}
-            {row.kind === 'repository' && row.item.conflictsWithInstalled && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Another repository already provides{' '}
-                <span className="text-foreground">{row.item.entry.source_key}</span>. Remove that
-                one first — two sources cannot share an id.
-              </p>
-            )}
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">{rowActionsFor(row)}</div>
-      </li>
+      <ExtensionCard
+        key={row.key}
+        name={row.name}
+        iconUrl={iconUrl}
+        iconCacheKey={row.kind === 'repository' ? row.item.entry.source_key : undefined}
+        lang={sourceLanguageName(row.lang)}
+        version={row.kind === 'engine' ? row.extension.version : row.item.entry.version}
+        repository={author}
+        nsfw={isNsfw}
+        badges={badges}
+        primaryAction={primaryAction}
+        secondaryAction={secondaryAction}
+        note={
+          row.kind === 'repository' && row.item.conflictsWithInstalled ? (
+            <>
+              Another repository already provides{' '}
+              <span className="text-foreground">{row.item.entry.source_key}</span>. Remove that one
+              first — two sources cannot share an id.
+            </>
+          ) : undefined
+        }
+      />
     );
   };
 
@@ -488,9 +474,10 @@ export function SourceCatalog({
     return (
       <section className="mt-12">
         <h2 className="text-sm font-semibold text-foreground">Available sources</h2>
-        <div className="mt-4 space-y-2">
-          <Skeleton className="h-16 w-full rounded-xl" />
-          <Skeleton className="h-16 w-full rounded-xl" />
+        <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <Skeleton className="h-[4.5rem] w-full rounded-2xl" />
+          <Skeleton className="h-[4.5rem] w-full rounded-2xl" />
+          <Skeleton className="h-[4.5rem] w-full rounded-2xl" />
         </div>
       </section>
     );
@@ -498,21 +485,22 @@ export function SourceCatalog({
 
   if (hasNoRepositories && !withEngine) {
     return (
-      <section className="mt-12 rounded-2xl border border-dashed border-border/60 p-8 text-center">
-        <PackageOpen className="mx-auto h-7 w-7 text-muted-foreground" />
-        <h2 className="mt-3 text-sm font-semibold text-foreground">No source repositories yet</h2>
-        <p className="mx-auto mt-1.5 max-w-md text-sm text-muted-foreground">
-          A repository lists the sources you can install. Add one to see them here.
-        </p>
-        <div className="mt-5">
-          <AddRepositoryForm compact />
-        </div>
-        <p className="mx-auto mt-4 max-w-md text-xs text-muted-foreground">
-          Sources run in a restricted process.{' '}
-          <Link href="/settings#extensions" className="underline underline-offset-4">
-            Manage repositories
-          </Link>
-        </p>
+      <section className="mt-12">
+        <EmptyState
+          icon={PackageOpen}
+          title="No source repositories yet"
+          description="A repository lists the sources you can install. Add one to see them here."
+        >
+          <div className="mt-2 w-full">
+            <AddRepositoryForm compact />
+          </div>
+          <p className="mt-2 max-w-md text-xs text-muted-foreground">
+            Sources run in a restricted process.{' '}
+            <Link href="/settings#extensions" className="underline underline-offset-4">
+              Manage repositories
+            </Link>
+          </p>
+        </EmptyState>
       </section>
     );
   }
@@ -559,48 +547,13 @@ export function SourceCatalog({
             No sources match the current filters.
           </p>
         )}
-        <div className="mt-4 space-y-6">
-          {SECTIONS.map(({ label: sectionLabel, Icon }) => {
-            const sectionRows = rows.filter((row) => sectionOf(row) === sectionLabel);
-            if (!sectionRows.length) return null;
-            const languageGroups = [
-              ...new Set(sectionRows.map((row) => sourceLanguageGroup(row.lang))),
-            ].sort(compareLanguageGroups);
-            return (
-              <section
-                key={sectionLabel}
-                aria-label={`${sectionLabel} extensions`}
-                className="space-y-4"
-              >
-                <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-                  <Icon aria-hidden="true" className="size-4 text-primary" />
-                  {sectionLabel}
-                  <span className="text-xs font-normal text-muted-foreground">
-                    {sectionRows.length}
-                  </span>
-                </h3>
-                {languageGroups.map((group) => (
-                  <section
-                    key={group}
-                    aria-label={`${sourceLanguageName(group)} sources`}
-                    className="space-y-3"
-                  >
-                    <h4 className="text-sm font-semibold text-foreground">
-                      {sourceLanguageName(group)}
-                    </h4>
-                    {/* One list per language, whoever made the sources: each row says who
-                        did. The engine can list over a thousand, so rows are added as the
-                        end of the list nears the screen. */}
-                    <GrowingList
-                      rows={sectionRows.filter((row) => sourceLanguageGroup(row.lang) === group)}
-                      className={ROW_LIST_CLASS}
-                      render={renderRow}
-                    />
-                  </section>
-                ))}
-              </section>
-            );
-          })}
+        <div className="mt-4">
+          <InfiniteGroupedExtensions
+            sections={sections}
+            resetKey={resetKey}
+            cardGridClassName={CARD_GRID_CLASS}
+            renderItem={renderRow}
+          />
         </div>
       </div>
       {repositories

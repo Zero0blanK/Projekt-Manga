@@ -130,8 +130,19 @@ export function SourceReaderClient({
     record: currentRecord,
     enabled: chapters.length > 0 && effectiveLayout !== 'Long strip' && !invalidChapterId,
     load: async (record) => {
-      const result = await getSourceChapterPages(sourceId, record.id, { mangaSlug: details.slug });
-      return result.items
+      const allItems: Array<{ index: number; image_url?: string }> = [];
+      let offset = 0;
+      const pageLimit = 100;
+      for (let batch = 0; batch < 50; batch++) {
+        const result = await getSourceChapterPages(sourceId, record.id, {
+          mangaSlug: details.slug,
+          pagination: { limit: pageLimit, offset },
+        });
+        allItems.push(...result.items);
+        offset += result.items.length;
+        if (result.items.length === 0 || offset >= result.total) break;
+      }
+      return allItems
         .sort((a, b) => a.index - b.index)
         .map((p) => (p.image_url ? buildImageProxyUrl(p.image_url, sourceId) : ''))
         .filter(Boolean);

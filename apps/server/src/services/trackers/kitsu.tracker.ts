@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ValidationError } from '../../utils/customErrors.js';
 import { requestWithRetry, toCredentialError, toTrackerError } from './httpRetry.js';
 import type {
@@ -126,15 +126,21 @@ async function getSelf(accessToken: string): Promise<{ id: string; name: string 
   return { id: self.id, name: self.attributes.name };
 }
 
+const kitsuKind = (kind: ContentKind = 'manga'): 'manga' | 'anime' =>
+  kind === 'anime' ? 'anime' : 'manga';
+
 async function findEntry(
   accessToken: string,
   userId: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<KitsuLibraryEntry | null> {
+  const mediaKind = kitsuKind(kind);
+  const idFilter = mediaKind === 'anime' ? 'filter[animeId]' : 'filter[mangaId]';
   const params = new URLSearchParams({
     'filter[userId]': userId,
-    'filter[mangaId]': mediaId,
-    'filter[kind]': 'manga',
+    [idFilter]: mediaId,
+    'filter[kind]': mediaKind,
     'fields[libraryEntries]': 'status,progress,ratingTwenty,updatedAt',
   });
   const data = await apiGet<{ data: KitsuLibraryEntry[] }>(
@@ -144,15 +150,17 @@ async function findEntry(
   return data.data[0] ?? null;
 }
 
-/** Updates the reader's library entry for this manga, creating it first if it isn't on
+/** Updates the reader's library entry for this title, creating it first if it isn't on
  * their Kitsu library yet (Kitsu has no upsert). */
 async function saveEntry(
   accessToken: string,
   mediaId: string,
   attributes: Record<string, unknown>,
+  kind: ContentKind = 'manga',
 ): Promise<void> {
+  const mediaKind = kitsuKind(kind);
   const self = await getSelf(accessToken);
-  const existing = await findEntry(accessToken, self.id, mediaId);
+  const existing = await findEntry(accessToken, self.id, mediaId, kind);
   if (existing) {
     await apiWrite('patch', accessToken, `/library-entries/${encodeURIComponent(existing.id)}`, {
       data: { id: existing.id, type: 'libraryEntries', attributes },
@@ -165,7 +173,7 @@ async function saveEntry(
       attributes: { status: 'current', ...attributes },
       relationships: {
         user: { data: { id: self.id, type: 'users' } },
-        manga: { data: { id: mediaId, type: 'manga' } },
+        [mediaKind]: { data: { id: mediaId, type: mediaKind } },
       },
     },
   });
@@ -236,33 +244,48 @@ const refreshTokens = async (refreshToken: string): Promise<TrackerRefreshResult
 const searchMedia = async (
   accessToken: string,
   query: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
+  const mediaKind = kitsuKind(kind);
   const params = new URLSearchParams({
     'filter[text]': query,
     'page[limit]': '10',
-    'fields[manga]': 'canonicalTitle,titles,posterImage',
+    [`fields[${mediaKind}]`]: 'canonicalTitle,titles,posterImage',
   });
   return mapKitsuSearch(
-    await apiGet<{ data: KitsuManga[] }>(accessToken, `/manga?${params.toString()}`),
+    await apiGet<{ data: KitsuManga[] }>(accessToken, `/${mediaKind}?${params.toString()}`),
   );
 };
 
 const getProgress = async (
   accessToken: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
   const self = await getSelf(accessToken);
-  return mapKitsuEntry(await findEntry(accessToken, self.id, mediaId));
+  return mapKitsuEntry(await findEntry(accessToken, self.id, mediaId, kind));
 };
 
-const updateProgress = (accessToken: string, mediaId: string, progress: number) =>
-  saveEntry(accessToken, mediaId, { progress });
+const updateProgress = (
+  accessToken: string,
+  mediaId: string,
+  progress: number,
+  kind: ContentKind = 'manga',
+) => saveEntry(accessToken, mediaId, { progress }, kind);
 
-const updateStatus = (accessToken: string, mediaId: string, status: string) =>
-  saveEntry(accessToken, mediaId, { status });
+const updateStatus = (
+  accessToken: string,
+  mediaId: string,
+  status: string,
+  kind: ContentKind = 'manga',
+) => saveEntry(accessToken, mediaId, { status }, kind);
 
-const updateScore = (accessToken: string, mediaId: string, score: number) =>
-  saveEntry(accessToken, mediaId, { ratingTwenty: toKitsuRating(score) });
+const updateScore = (
+  accessToken: string,
+  mediaId: string,
+  score: number,
+  kind: ContentKind = 'manga',
+) => saveEntry(accessToken, mediaId, { ratingTwenty: toKitsuRating(score) }, kind);
 
 const TO_SHELF: Record<string, ShelfStatus | undefined> = {
   current: 'READING',
@@ -282,6 +305,7 @@ const FROM_SHELF: Record<ShelfStatus, string> = {
 const kitsuTracker: TrackerAdapter = {
   label: 'Kitsu',
   authKind: 'password',
+  supportedKinds: ['manga', 'anime'],
   isConfigured: () => true,
   connectWithCredentials,
   refreshTokens,

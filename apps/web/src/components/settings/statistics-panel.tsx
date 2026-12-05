@@ -1,7 +1,11 @@
 'use client';
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { getDownloadStats, type HistoryEntry, type DownloadStats } from '@projekt-manga/api-client';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
+import { KIND_META, kindOf, sourceKindOf, type KindMeta } from '@/lib/content-kinds';
+import { historyEntryKind } from '@/lib/history-navigation';
+import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
 import { Field, NumberSelect, Panel, Select } from '@/components/settings/field-controls';
 import Link from 'next/link';
 import { ReadingGoalProgress } from '@/components/library/reading-goal';
@@ -13,7 +17,7 @@ import {
 } from '@/lib/reading-stats';
 import { SHELF_OPTIONS } from '@/lib/app-store';
 import { formatDuration } from '@/lib/manga-data';
-import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
+import { useMangaLibrary, useLibraryState, useSources } from '@/lib/library-store';
 import { entriesInGlobalUpdate, isStarted, useGlobalUpdateRules } from '@/lib/library-update';
 import { shelfOf as resolveShelf } from '@/components/library/constants';
 import { StatCardsSkeleton } from '@/components/skeletons';
@@ -22,13 +26,7 @@ import { useCurrentUser } from '@/lib/session-resource';
 import { useHistory } from '@/lib/shared-queries';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { useQuery } from '@tanstack/react-query';
-import {
-  BookOpen,
-  Clock,
-  Library as LibraryIcon,
-  HardDriveDownload,
-  type LucideIcon,
-} from 'lucide-react';
+import { Clock, Library as LibraryIcon, HardDriveDownload, type LucideIcon } from 'lucide-react';
 
 function StatCard({
   icon: Icon,
@@ -104,7 +102,7 @@ function currentStreak(history: HistoryEntry[]): number {
   if (days.size === 0) return 0;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  // A streak still counts if today hasn't been read yet but yesterday was.
+  // A streak still counts if today hasn't been logged yet but yesterday was.
   const cursor = new Date(today);
   if (!days.has(today.toDateString())) cursor.setDate(cursor.getDate() - 1);
   let streak = 0;
@@ -116,7 +114,10 @@ function currentStreak(history: HistoryEntry[]): number {
 }
 
 export function StatisticsPanel() {
-  const { manga: mangaLibrary, loading: libraryLoading } = useMangaLibrary();
+  const [kind, setKind] = useState<ContentKind>(CONTENT_KIND_VALUES[0]);
+  const meta = KIND_META[kind];
+  const { manga: wholeLibrary, loading: libraryLoading } = useMangaLibrary();
+  const { sources } = useSources();
   const { shelf, bookmarks } = useLibraryState();
   const updateRules = useGlobalUpdateRules();
   const [activityDays, setActivityDays] = useState<7 | 30>(7);
@@ -131,7 +132,7 @@ export function StatisticsPanel() {
     },
     queryClient,
   );
-  const history: HistoryEntry[] = historyQuery.data ?? EMPTY_HISTORY;
+  const allHistory: HistoryEntry[] = historyQuery.data ?? EMPTY_HISTORY;
   const downloads: DownloadStats | null = downloadsQuery.data ?? null;
   const statsError = historyQuery.isError || downloadsQuery.isError;
   const retry = () => {
@@ -139,15 +140,57 @@ export function StatisticsPanel() {
     void downloadsQuery.refetch();
   };
 
+  const libraryKinds = useMemo(
+    () => new Map(wholeLibrary.map((item) => [item.id, kindOf(item)] as const)),
+    [wholeLibrary],
+  );
+  const sourceKinds = useMemo(
+    () => new Map(sources.map((source) => [source.id, sourceKindOf(source)] as const)),
+    [sources],
+  );
+
+  const kindOptions = useMemo<SegmentedTabOption<ContentKind>[]>(
+    () =>
+      CONTENT_KIND_VALUES.map((value) => ({
+        value,
+        label: KIND_META[value].label,
+        icon: KIND_META[value].icon,
+        count: wholeLibrary.filter((item) => kindOf(item) === value).length,
+      })),
+    [wholeLibrary],
+  );
+
+  const scopedLibrary = useMemo(
+    () => wholeLibrary.filter((item) => kindOf(item) === kind),
+    [wholeLibrary, kind],
+  );
+  const scopedIds = useMemo(() => new Set(scopedLibrary.map((item) => item.id)), [scopedLibrary]);
+  const scopedBookmarks = useMemo(
+    () => bookmarks.filter((id) => scopedIds.has(id)),
+    [bookmarks, scopedIds],
+  );
+  const history = useMemo(
+    () =>
+      allHistory.filter((entry) => {
+        const fallback =
+          (entry.manga_id ? libraryKinds.get(entry.manga_id) : undefined) ??
+          sourceKinds.get(entry.source);
+        return historyEntryKind(entry, fallback) === kind;
+      }),
+    [allHistory, libraryKinds, sourceKinds, kind],
+  );
+
   const loading =
     sessionLoading ||
     libraryLoading ||
     (!statsError && (historyQuery.isPending || downloadsQuery.isPending));
 
+  const subtitle = `Your ${meta.verbIng.toLowerCase()} activity at a glance`;
+
   if (loading) {
     return (
       <div className="space-y-6">
-        <Panel title="Statistics" subtitle="Your reading activity at a glance">
+        <Panel title="Statistics" subtitle={subtitle}>
           <StatCardsSkeleton />
           <div className="space-y-3 border-t border-border/50 pt-5">
             <Skeleton className="h-3 w-24" />
@@ -161,7 +204,7 @@ export function StatisticsPanel() {
   }
   if (statsError) {
     return (
-      <Panel title="Statistics" subtitle="Your reading activity at a glance">
+      <Panel title="Statistics" subtitle={subtitle}>
         <p role="alert" className="text-sm text-muted-foreground">
           Statistics are unavailable right now.
         </p>
@@ -172,156 +215,202 @@ export function StatisticsPanel() {
     );
   }
 
-  // Per-manga progress is already a real read/total ratio (from GET /manga's unread_count);
-  // reconstructing the read count from it avoids an N+1 chapter-by-chapter query just for
-  // this summary number.
-  const chaptersRead = mangaLibrary.reduce(
+  const unitLower = meta.unit.toLowerCase();
+  const unitsLower = meta.units.toLowerCase();
+  const pastVerbLower = meta.pastVerb.toLowerCase();
+  const verbIngLower = meta.verbIng.toLowerCase();
+  const KindIcon = meta.icon;
+
+  // Per-title progress is already a real completed/total ratio (from GET /manga's unread_count).
+  const unitsCompleted = scopedLibrary.reduce(
     (sum, m) => sum + Math.round((m.progress ?? 0) * m.chapters),
     0,
   );
-  const totalChapters = mangaLibrary.reduce((sum, m) => sum + m.chapters, 0);
-  const pctRead = totalChapters ? Math.round((chaptersRead / totalChapters) * 100) : 0;
+  const totalUnits = scopedLibrary.reduce((sum, m) => sum + m.chapters, 0);
+  const pctCompleted = totalUnits ? Math.round((unitsCompleted / totalUnits) * 100) : 0;
   const chaptersDownloaded = downloads?.completed ?? 0;
 
-  const shelfOf = (m: (typeof mangaLibrary)[number]) => resolveShelf(m, shelf);
+  const shelfOf = (m: (typeof scopedLibrary)[number]) => resolveShelf(m, shelf);
   const shelfCounts = SHELF_OPTIONS.map((o) => ({
-    ...o,
-    count: mangaLibrary.filter((m) => shelfOf(m) === o.value).length,
+    value: o.value,
+    label: meta.shelfLabels[o.value],
+    count: scopedLibrary.filter((m) => shelfOf(m) === o.value).length,
   }));
   const completedCount = shelfCounts.find((o) => o.value === 'completed')?.count ?? 0;
-  const inGlobalUpdate = entriesInGlobalUpdate(mangaLibrary, shelf, updateRules).length;
-  const startedCount = mangaLibrary.filter(isStarted).length;
+  const inGlobalUpdate = entriesInGlobalUpdate(scopedLibrary, shelf, updateRules).length;
+  const startedCount = scopedLibrary.filter(isStarted).length;
   // Local CBZ files live in their own device collection, outside this source library.
   const localCount = 0;
 
-  // history.time_read accumulates on the server in milliseconds, one row per chapter.
-  const totalReadMs = history.reduce((sum, h) => sum + (h.time_read ?? 0), 0);
+  // history.time_read accumulates on the server in milliseconds, one row per unit.
+  const totalDurationMs = history.reduce((sum, h) => sum + (h.time_read ?? 0), 0);
   const timedEntries = history.filter((h) => (h.time_read ?? 0) > 0);
-  const averageChapterMs = timedEntries.length ? totalReadMs / timedEntries.length : 0;
+  const averageUnitMs = timedEntries.length ? totalDurationMs / timedEntries.length : 0;
   const weekAgo = Date.now() - 7 * DAY_MS;
-  const recentChapters = history.filter((h) => +new Date(h.last_read) >= weekAgo).length;
+  const recentUnits = history.filter((h) => +new Date(h.last_read) >= weekAgo).length;
   const streak = currentStreak(history);
 
   return (
     <div className="space-y-6">
-      <Panel title="Statistics" subtitle="Your reading activity at a glance">
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <SegmentedTabs
+          label="Statistics media type"
+          options={kindOptions}
+          value={kind}
+          onChange={setKind}
+          size="sm"
+        />
+      </div>
+
+      <Panel title="Statistics" subtitle={subtitle}>
+        <div
+          className={`grid grid-cols-2 gap-3 ${
+            meta.supportsChapterDownloads ? 'sm:grid-cols-4' : 'sm:grid-cols-3'
+          }`}
+        >
           <StatCard
             icon={Clock}
-            label="Read duration"
-            value={formatDuration(totalReadMs)}
+            label={meta.durationLabel}
+            value={formatDuration(totalDurationMs)}
             detail={streak > 0 ? `${streak}-day streak` : 'All time'}
           />
           <StatCard
-            icon={BookOpen}
-            label="Chapters read"
-            value={chaptersRead}
-            detail={`${pctRead}% of your library`}
+            icon={KindIcon}
+            label={`${meta.units} ${pastVerbLower}`}
+            value={unitsCompleted}
+            detail={`${pctCompleted}% of your library`}
           />
           <StatCard
             icon={LibraryIcon}
             label="Entries"
-            value={mangaLibrary.length}
+            value={scopedLibrary.length}
             detail={`${startedCount} started`}
           />
-          <StatCard
-            icon={HardDriveDownload}
-            label="Downloaded"
-            value={chaptersDownloaded}
-            detail={
-              downloads && downloads.totalSize > 0
-                ? `${(downloads.totalSize / 1024 ** 3).toFixed(2)} GB on disk`
-                : 'chapters'
-            }
-          />
+          {meta.supportsChapterDownloads && (
+            <StatCard
+              icon={HardDriveDownload}
+              label="Downloaded"
+              value={chaptersDownloaded}
+              detail={
+                downloads && downloads.totalSize > 0
+                  ? `${(downloads.totalSize / 1024 ** 3).toFixed(2)} GB on disk`
+                  : unitsLower
+              }
+            />
+          )}
         </div>
 
-        <Section title="Reading activity">
+        <Section title={meta.activityTitle}>
           <StatRow
             label="Total"
-            value={formatDuration(totalReadMs)}
+            value={formatDuration(totalDurationMs)}
             note={
-              totalReadMs === 0
-                ? 'Recorded from the reader — open a chapter to start tracking'
-                : `Across ${timedEntries.length} chapter${timedEntries.length === 1 ? '' : 's'}`
+              totalDurationMs === 0
+                ? `Open ${/^[aeiou]/i.test(unitLower) ? 'an' : 'a'} ${unitLower} to start tracking`
+                : `Across ${timedEntries.length} ${timedEntries.length === 1 ? unitLower : unitsLower}`
             }
           />
           <StatRow
-            label="Chapters active in last 7 days"
-            value={recentChapters}
-            note="A chapter counts when last opened; historical time cannot be split by day"
+            label={`${meta.units} active in last 7 days`}
+            value={recentUnits}
+            note={`${meta.unit} counts when last opened; historical time cannot be split by day`}
           />
-          <StatRow label="Average per chapter" value={formatDuration(averageChapterMs)} />
+          <StatRow label={`Average per ${unitLower}`} value={formatDuration(averageUnitMs)} />
           <StatRow
             label="Current streak"
             value={streak === 0 ? '—' : `${streak} day${streak === 1 ? '' : 's'}`}
-            note="Consecutive days with something read"
+            note={`Consecutive days with something ${pastVerbLower}`}
           />
         </Section>
 
         <Section title="Entries">
-          <StatRow label="In library" value={mangaLibrary.length} />
+          <StatRow label="In library" value={scopedLibrary.length} />
           <StatRow
             label="In global update"
             value={inGlobalUpdate}
             note={
-              inGlobalUpdate < mangaLibrary.length
+              inGlobalUpdate < scopedLibrary.length
                 ? 'Some titles are skipped by the rules in Settings › Library'
                 : 'Every library entry; set skip rules in Settings › Library'
             }
           />
           <StatRow label="Started" value={startedCount} note="Opened but not finished" />
-          <StatRow label="Completed" value={completedCount} note="On the Completed shelf" />
-          <StatRow label="Bookmarked" value={bookmarks.length} />
           <StatRow
-            label="Local"
-            value={localCount}
-            note="Local CBZ comics are managed separately from the source library"
-            muted
+            label="Completed"
+            value={completedCount}
+            note={`On the ${meta.shelfLabels.completed} shelf`}
           />
+          <StatRow label="Bookmarked" value={scopedBookmarks.length} />
+          {meta.supportsChapterDownloads && (
+            <StatRow
+              label="Local"
+              value={localCount}
+              note="Local CBZ comics are managed separately from the source library"
+              muted
+            />
+          )}
         </Section>
 
-        <Section title="Chapters">
-          <StatRow label="Total" value={totalChapters} />
-          <StatRow label="Read" value={chaptersRead} />
-          <StatRow label="Unread" value={Math.max(0, totalChapters - chaptersRead)} />
-          <StatRow
-            label="Downloaded"
-            value={chaptersDownloaded}
-            note={
-              downloads
-                ? `${downloads.inProgress} in progress · ${downloads.failed} failed`
-                : undefined
-            }
-          />
+        <Section title={meta.units}>
+          <StatRow label="Total" value={totalUnits} />
+          <StatRow label={meta.pastVerb} value={unitsCompleted} />
+          <StatRow label={meta.unreadLabel} value={Math.max(0, totalUnits - unitsCompleted)} />
+          {meta.supportsChapterDownloads && (
+            <StatRow
+              label="Downloaded"
+              value={chaptersDownloaded}
+              note={
+                downloads
+                  ? `${downloads.inProgress} in progress · ${downloads.failed} failed`
+                  : undefined
+              }
+            />
+          )}
         </Section>
       </Panel>
 
-      <Panel title="Reading goal" subtitle="Chapters to read each week or month">
-        <Field label="Goal" hint="Shown on the library page while it's set">
-          <NumberSelect
-            settingKey={READING_GOAL_COUNT}
-            options={[...GOAL_COUNTS]}
-            defaultValue={0}
-            format={(n) => (n === 0 ? 'Off' : `${n} chapters`)}
-          />
-        </Field>
-        <Field label="Per" nested>
-          <Select
-            settingKey={READING_GOAL_PERIOD}
-            options={[...GOAL_PERIODS]}
-            defaultValue="Week"
-          />
-        </Field>
-        <ReadingGoalProgress history={history} />
-        <Link href="/year" className="inline-block text-xs text-primary hover:underline">
-          Your year in manga →
-        </Link>
-      </Panel>
+      {meta.hasReadingGoal ? (
+        <Panel
+          title="Reading goal"
+          subtitle={`${meta.units} to ${meta.verb.toLowerCase()} each week or month`}
+        >
+          <Field label="Goal" hint="Shown on the library page while it's set">
+            <NumberSelect
+              settingKey={READING_GOAL_COUNT}
+              options={[...GOAL_COUNTS]}
+              defaultValue={0}
+              format={(n) => (n === 0 ? 'Off' : `${n} ${unitsLower}`)}
+            />
+          </Field>
+          <Field label="Per" nested>
+            <Select
+              settingKey={READING_GOAL_PERIOD}
+              options={[...GOAL_PERIODS]}
+              defaultValue="Week"
+            />
+          </Field>
+          <ReadingGoalProgress history={history} />
+          <Link
+            href={`/year?kind=${encodeURIComponent(kind)}`}
+            className="inline-block text-xs text-primary hover:underline"
+          >
+            {meta.yearTitle} →
+          </Link>
+        </Panel>
+      ) : (
+        <Panel title="Year in review" subtitle={`A summary of your ${verbIngLower} history`}>
+          <Link
+            href={`/year?kind=${encodeURIComponent(kind)}`}
+            className="inline-block text-xs text-primary hover:underline"
+          >
+            {meta.yearTitle} →
+          </Link>
+        </Panel>
+      )}
 
       <Panel
-        title="Recent reading activity"
-        subtitle="History records grouped by their most recent reading date"
+        title={`Recent ${verbIngLower} activity`}
+        subtitle={`History records grouped by their most recent ${verbIngLower} date`}
       >
         <div className="flex gap-3">
           {([7, 30] as const).map((days) => (
@@ -337,11 +426,11 @@ export function StatisticsPanel() {
           ))}
         </div>
         <p className="text-xs text-muted-foreground">
-          History keeps one latest record per chapter. Pages recorded are cumulative for those
-          records; these bars do not reconstruct daily sessions or reading time. Chapters read
-          counts only records marked read.
+          {meta.progressMode === 'pages'
+            ? `History keeps one latest record per ${unitLower}. Pages recorded are cumulative for those records; these bars do not reconstruct daily sessions or ${verbIngLower} time. ${meta.units} ${pastVerbLower} counts only records marked ${pastVerbLower}.`
+            : `History keeps one latest record per ${unitLower}. Bars show ${unitsLower} opened or ${pastVerbLower} by their most recent ${verbIngLower} date.`}
         </p>
-        <ReadingActivity history={history} days={activityDays} />
+        <ActivityChart history={history} days={activityDays} meta={meta} />
       </Panel>
 
       <Panel title="Progress" subtitle="How far through your library you are">
@@ -349,13 +438,13 @@ export function StatisticsPanel() {
           <div className="flex items-baseline justify-between">
             <div className="text-sm font-medium text-foreground">Library progress</div>
             <div className="text-xs text-muted-foreground">
-              {chaptersRead} / {totalChapters} chapters · {pctRead}%
+              {unitsCompleted} / {totalUnits} {unitsLower} · {pctCompleted}%
             </div>
           </div>
           <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted">
             <div
               className="h-full rounded-full bg-gradient-primary"
-              style={{ width: `${pctRead}%` }}
+              style={{ width: `${pctCompleted}%` }}
             />
           </div>
         </div>
@@ -370,7 +459,7 @@ export function StatisticsPanel() {
                   <div
                     className="h-full rounded-full bg-primary/70"
                     style={{
-                      width: `${mangaLibrary.length ? (o.count / mangaLibrary.length) * 100 : 0}%`,
+                      width: `${scopedLibrary.length ? (o.count / scopedLibrary.length) * 100 : 0}%`,
                     }}
                   />
                 </div>
@@ -386,7 +475,20 @@ export function StatisticsPanel() {
   );
 }
 
-function ReadingActivity({ history, days }: { history: HistoryEntry[]; days: number }) {
+function ActivityChart({
+  history,
+  days,
+  meta,
+}: {
+  history: HistoryEntry[];
+  days: number;
+  meta: KindMeta;
+}) {
+  const showPages = meta.progressMode === 'pages';
+  const unitsLower = meta.units.toLowerCase();
+  const pastVerbLower = meta.pastVerb.toLowerCase();
+  const verbIngLower = meta.verbIng.toLowerCase();
+
   const dates = Array.from({ length: days }, (_, index) => {
     const date = new Date();
     date.setHours(0, 0, 0, 0);
@@ -400,23 +502,32 @@ function ReadingActivity({ history, days }: { history: HistoryEntry[]; days: num
       const timestamp = Date.parse(entry.last_read);
       return timestamp >= date.getTime() && timestamp < next.getTime();
     });
+    const pages = entries.reduce((sum, entry) => sum + Math.max(0, entry.pages_read || 0), 0);
+    const units = entries.filter((entry) => entry.is_read).length;
+    const metric = showPages ? pages : entries.length;
     return {
       date: date.toLocaleDateString(),
-      pages: entries.reduce((sum, entry) => sum + Math.max(0, entry.pages_read || 0), 0),
-      chapters: entries.filter((entry) => entry.is_read).length,
+      pages,
+      units,
+      active: entries.length,
+      metric,
       titles: new Set(entries.map((entry) => `${entry.source}:${entry.manga_slug}`)).size,
     };
   });
-  const max = Math.max(1, ...rows.map((row) => row.pages));
+  const max = Math.max(1, ...rows.map((row) => row.metric));
   return (
     <div>
       <div aria-hidden="true" className="flex h-32 items-end gap-1">
         {rows.map((row) => (
           <div
             key={row.date}
-            title={`${row.date}: ${row.pages} recorded pages`}
+            title={
+              showPages
+                ? `${row.date}: ${row.pages} recorded pages`
+                : `${row.date}: ${row.active} ${unitsLower}`
+            }
             className="min-w-0 flex-1 rounded-t bg-primary/70"
-            style={{ height: `${Math.max(row.pages > 0 ? 2 : 0, (row.pages / max) * 100)}%` }}
+            style={{ height: `${Math.max(row.metric > 0 ? 2 : 0, (row.metric / max) * 100)}%` }}
           />
         ))}
       </div>
@@ -425,13 +536,15 @@ function ReadingActivity({ history, days }: { history: HistoryEntry[]; days: num
         <div className="overflow-x-auto">
           <table className="mt-2 w-full text-left text-xs">
             <caption className="sr-only">
-              Recorded reading activity for the last {days} days
+              Recorded {verbIngLower} activity for the last {days} days
             </caption>
             <thead>
               <tr>
                 <th scope="col">Date</th>
-                <th scope="col">Pages recorded</th>
-                <th scope="col">Chapters read</th>
+                {showPages && <th scope="col">Pages recorded</th>}
+                <th scope="col">
+                  {meta.units} {pastVerbLower}
+                </th>
                 <th scope="col">Titles continued</th>
               </tr>
             </thead>
@@ -441,8 +554,8 @@ function ReadingActivity({ history, days }: { history: HistoryEntry[]; days: num
                   <th scope="row" className="py-1 font-normal">
                     {row.date}
                   </th>
-                  <td>{row.pages}</td>
-                  <td>{row.chapters}</td>
+                  {showPages && <td>{row.pages}</td>}
+                  <td>{row.units}</td>
                   <td>{row.titles}</td>
                 </tr>
               ))}

@@ -15,6 +15,27 @@ import { useUnreadUpdateTitles } from '@/lib/unread-updates';
 import { localArchiveBridge, localArchiveError } from '@/lib/local-archives';
 import { toast } from '@/hooks/use-toast';
 
+/** Only Library and Local Comics accept dropped comic archives; dragging page images
+ * elsewhere (Discover, previews, settings, etc.) must not trigger an archive import toast. */
+export function isArchiveDropAllowed(
+  pathname: string,
+  types?: readonly string[] | DOMStringList | null,
+): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  const onDropPage =
+    normalized === '/' ||
+    normalized === '/index.html' ||
+    normalized === '/local' ||
+    normalized.startsWith('/local/');
+  if (!onDropPage) return false;
+  if (!types) return false;
+  const list = Array.from(types);
+  if (!list.includes('Files')) return false;
+  // Dragging an image or link already rendered inside the app sets text/html or text/uri-list.
+  if (list.includes('text/html') || list.includes('text/uri-list')) return false;
+  return true;
+}
+
 /**
  * The desktop app's tray and application menu commands, and progress on the taskbar
  * button: a running library update's, otherwise the download queue's. Renders nothing,
@@ -54,10 +75,11 @@ export function DesktopIntegration() {
     // "Open with" on first launch queues before this page exists.
     void collectPending();
 
-    // A comic dropped anywhere on the window is imported and opened. Without this the
-    // browser would try to open the file itself.
+    // A comic dropped on Library or Local Comics is imported and opened. Ignored on other
+    // pages (and for in-page image drags) so dragging covers never shows an import error.
     const dropping = (event: DragEvent) =>
-      !!localArchiveBridge()?.importDropped && !!event.dataTransfer?.types.includes('Files');
+      !!localArchiveBridge()?.importDropped &&
+      isArchiveDropAllowed(window.location.pathname, event.dataTransfer?.types);
     const onDragOver = (event: DragEvent) => {
       if (!dropping(event)) return;
       event.preventDefault();

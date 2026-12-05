@@ -4,8 +4,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { NavSearch } from '@/components/nav/nav-search';
 
 describe('navigation search scope', () => {
-  it('shows the selected scope and submits source searches explicitly', () => {
-    const onScopeChange = vi.fn();
+  it('uses route-driven scope placeholders, submits source searches explicitly, and omits scope labels', () => {
     const onSubmitSourceSearch = vi.fn();
     render(
       <NavSearch
@@ -13,7 +12,6 @@ describe('navigation search scope', () => {
         search="target"
         onSearchChange={vi.fn()}
         scope="sources"
-        onScopeChange={onScopeChange}
         shortcutLabel="Ctrl+K"
         open={false}
         onOpenChange={vi.fn()}
@@ -23,11 +21,12 @@ describe('navigation search scope', () => {
       />,
     );
 
-    const input = screen.getByRole('textbox', { name: 'Search installed sources' });
+    const input = screen.getByRole('textbox', { name: 'Search sources' });
+    expect(input).toHaveAttribute('placeholder', expect.stringContaining('Search sources…'));
     expect(input).toHaveAttribute('placeholder', expect.stringContaining('Ctrl+K'));
+    expect(screen.queryByRole('button', { name: /Search scope:/ })).not.toBeInTheDocument();
+    expect(screen.queryByText('Sources')).not.toBeInTheDocument();
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(onSubmitSourceSearch).toHaveBeenCalledWith('target');
-    fireEvent.click(screen.getByRole('button', { name: /Search scope: sources/ }));
-    expect(onScopeChange).toHaveBeenCalledWith('library');
   });
 });

@@ -116,8 +116,21 @@ export async function sendOrKeep<T>(
   entry: Omit<PendingWrite, 'owner' | 'at'>,
   queued: T,
 ): Promise<T> {
+  // If a prior cumulative `time_read` write is queued for this key, fold its pending
+  // seconds into this online request so superseding the queue never loses offline watch/read time.
+  let body = entry.body;
+  if (store && typeof entry.body.time_read === 'number') {
+    const owner = store.owner();
+    const prior =
+      owner !== null
+        ? store.read().find((e) => e.key === entry.key && e.owner === owner)
+        : undefined;
+    if (prior && typeof prior.body.time_read === 'number' && prior.body.time_read > 0) {
+      body = { ...entry.body, time_read: entry.body.time_read + prior.body.time_read };
+    }
+  }
   try {
-    const result = await request<T>(entry.path, { method: 'POST', body: entry.body });
+    const result = await request<T>(entry.path, { method: 'POST', body });
     superseded(entry.key);
     return result;
   } catch (error) {
@@ -130,8 +143,8 @@ let flushing: Promise<{ sent: number; remaining: number }> | null = null;
 
 /**
  * Sends what was kept, oldest first, for the account signed in now. Stops at the first
- * write the server still can't be reached for; drops one it refuses outright (a chapter
- * removed meanwhile, say), since resending it would never succeed.
+ * write the server still can't be reached for or when the session expired (401); drops one
+ * the server refuses outright (4xx other than 401), since resending it would never succeed.
  */
 export function flushProgressOutbox(): Promise<{ sent: number; remaining: number }> {
   flushing ??= (async () => {
@@ -144,11 +157,20 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
         .filter((e) => e.owner === owner)
         .sort((a, b) => a.at - b.at);
       for (const entry of mine) {
+        // Re-check the live store right before sending: if a newer online write already
+        // superseded or updated this key while an earlier entry was flushing, skip it so
+        // stale progress can never overwrite newer server state.
+        const stillCurrent = store
+          .read()
+          .some((e) => e.key === entry.key && e.owner === owner && e.at === entry.at);
+        if (!stillCurrent) continue;
         try {
           await request(entry.path, { method: 'POST', body: entry.body });
           sent++;
         } catch (error) {
-          if (isUnreachable(error)) break;
+          if (isUnreachable(error) || (error instanceof ApiError && error.status === 401)) {
+            break;
+          }
         }
         // Sent or refused: either way it leaves, unless a newer write replaced it meanwhile.
         const now = store.read();

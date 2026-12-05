@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import type { ContentKind } from '@projekt-manga/types';
 import { ValidationError } from '../../utils/customErrors.js';
 import {
   decodeServerCredential,
@@ -147,19 +148,33 @@ const connectWithCredentials = async (credentials: TrackerCredentials): Promise<
   };
 };
 
+function assertMangaOnly(kind: ContentKind = 'manga'): void {
+  if (kind !== 'manga') {
+    throw new ValidationError(`${LABEL} only supports manga tracking`);
+  }
+}
+
 const searchMedia = async (
   accessToken: string,
   query: string,
-): Promise<TrackerMediaSearchResult[]> =>
-  mapKavitaSearch(
+  kind: ContentKind = 'manga',
+): Promise<TrackerMediaSearchResult[]> => {
+  assertMangaOnly(kind);
+  return mapKavitaSearch(
     await call<KavitaSearchResult>(accessToken, {
       method: 'get',
       path: '/api/Search/search',
       params: { queryString: query },
     }),
   );
+};
 
-const getProgress = async (accessToken: string, mediaId: string): Promise<TrackerProgress> => {
+const getProgress = async (
+  accessToken: string,
+  mediaId: string,
+  kind: ContentKind = 'manga',
+): Promise<TrackerProgress> => {
+  assertMangaOnly(kind);
   const id = seriesId(mediaId);
   const series = await call<KavitaSeries>(accessToken, {
     method: 'get',
@@ -173,7 +188,13 @@ const getProgress = async (accessToken: string, mediaId: string): Promise<Tracke
   return mapKavitaProgress(series, latest);
 };
 
-const updateProgress = async (accessToken: string, mediaId: string, progress: number) => {
+const updateProgress = async (
+  accessToken: string,
+  mediaId: string,
+  progress: number,
+  kind: ContentKind = 'manga',
+) => {
+  assertMangaOnly(kind);
   await call(accessToken, {
     method: 'post',
     path: '/api/Tachiyomi/mark-chapter-until-as-read',
@@ -184,13 +205,18 @@ const updateProgress = async (accessToken: string, mediaId: string, progress: nu
 const kavitaTracker: TrackerAdapter = {
   label: LABEL,
   authKind: 'api_key',
+  supportedKinds: ['manga'],
   isConfigured: () => true,
   connectWithCredentials,
   searchMedia,
   getProgress,
   updateProgress,
-  updateStatus: async () => {},
-  updateScore: async () => {},
+  updateStatus: async (_accessToken, _mediaId, _status, kind = 'manga') => {
+    assertMangaOnly(kind);
+  },
+  updateScore: async (_accessToken, _mediaId, _score, kind = 'manga') => {
+    assertMangaOnly(kind);
+  },
   mapToShelfStatus: (nativeStatus) => SELF_HOSTED_TO_SHELF[nativeStatus] ?? null,
   mapFromShelfStatus: (shelf) => SELF_HOSTED_FROM_SHELF[shelf],
 };

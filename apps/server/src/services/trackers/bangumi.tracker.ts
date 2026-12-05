@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ServiceUnavailableError, ValidationError } from '../../utils/customErrors.js';
 import { requestWithRetry, statusOf, toTrackerError } from './httpRetry.js';
 import type {
@@ -16,16 +16,21 @@ import type {
  * (BANGUMI_CLIENT_ID/SECRET/REDIRECT_URI). The v0 API asks every client to send a
  * descriptive User-Agent; BANGUMI_USER_AGENT overrides the default.
  *
- * Bangumi "subjects" of type 1 are books (manga included). A collection's `type` is the
- * reader's status: 1 wish, 2 done, 3 doing, 4 on hold, 5 dropped — the native status
- * string is that number. For books, `ep_status` is chapters read.
+ * Bangumi "subjects" of type 1 are books (manga included) and type 2 are anime. A
+ * collection's `type` is the user's status: 1 wish, 2 done, 3 doing, 4 on hold, 5 dropped
+ * — the native status string is that number. `ep_status` tracks chapters read for books
+ * and episodes watched for anime.
  */
 
 const AUTHORIZE_URL = 'https://bgm.tv/oauth/authorize';
 const TOKEN_URL = 'https://bgm.tv/oauth/access_token';
 const API_BASE = 'https://api.bgm.tv/v0';
 const SUBJECT_TYPE_BOOK = 1;
+const SUBJECT_TYPE_ANIME = 2;
 const COLLECTION_DOING = 3;
+
+const subjectTypeOf = (kind: ContentKind = 'manga'): number =>
+  kind === 'anime' ? SUBJECT_TYPE_ANIME : SUBJECT_TYPE_BOOK;
 
 export interface BangumiSubject {
   id: number;
@@ -225,15 +230,20 @@ const refreshTokens = async (refreshToken: string): Promise<TrackerRefreshResult
 const searchMedia = async (
   accessToken: string,
   query: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> =>
   mapBangumiSearch(
     await api<{ data: BangumiSubject[] }>('post', accessToken, '/search/subjects?limit=10', {
       keyword: query,
-      filter: { type: [SUBJECT_TYPE_BOOK] },
+      filter: { type: [subjectTypeOf(kind)] },
     }),
   );
 
-const getProgress = async (accessToken: string, mediaId: string): Promise<TrackerProgress | null> =>
+const getProgress = async (
+  accessToken: string,
+  mediaId: string,
+  _kind: ContentKind = 'manga',
+): Promise<TrackerProgress | null> =>
   mapBangumiCollection(await getCollection(accessToken, mediaId));
 
 const TO_SHELF: Record<string, ShelfStatus | undefined> = {
@@ -254,6 +264,7 @@ const FROM_SHELF: Record<ShelfStatus, string> = {
 const bangumiTracker: TrackerAdapter = {
   label: 'Bangumi',
   authKind: 'oauth',
+  supportedKinds: ['manga', 'anime'],
   isConfigured: () =>
     !!process.env.BANGUMI_CLIENT_ID &&
     !!process.env.BANGUMI_CLIENT_SECRET &&
@@ -263,14 +274,14 @@ const bangumiTracker: TrackerAdapter = {
   refreshTokens,
   searchMedia,
   getProgress,
-  updateProgress: (accessToken, mediaId, progress) =>
+  updateProgress: (accessToken, mediaId, progress, _kind) =>
     saveCollection(accessToken, mediaId, { ep_status: progress }),
-  updateStatus: async (accessToken, mediaId, status) => {
+  updateStatus: async (accessToken, mediaId, status, _kind) => {
     const type = Number(status);
     if (!Number.isInteger(type)) return;
     await saveCollection(accessToken, mediaId, { type });
   },
-  updateScore: (accessToken, mediaId, score) =>
+  updateScore: (accessToken, mediaId, score, _kind) =>
     saveCollection(accessToken, mediaId, { rate: Math.round(score / 10) }),
   mapToShelfStatus: (nativeStatus) => TO_SHELF[nativeStatus] ?? null,
   mapFromShelfStatus: (shelf) => FROM_SHELF[shelf],

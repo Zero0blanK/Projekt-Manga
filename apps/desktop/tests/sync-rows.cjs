@@ -46,6 +46,22 @@ test('keeps good rows and sets aside what the server would refuse', () => {
         updated_at: NOW,
       },
     ],
+    manga_category: [
+      {
+        manga_id: 'm1',
+        category_name: 'Favorites',
+        category_kind: 'anime',
+        deleted_at: null,
+        updated_at: NOW,
+      },
+      {
+        manga_id: 'm2',
+        category_name: 'Favorites',
+        category_kind: 'invalid-kind',
+        deleted_at: null,
+        updated_at: NOW,
+      },
+    ],
   };
 
   const { rows, rejected } = pushableRows(pending);
@@ -55,7 +71,11 @@ test('keeps good rows and sets aside what the server would refuse', () => {
     ['h1'],
   );
   assert.equal(rows.chapter_state.length, 0);
-  assert.equal(rejected, 4);
+  assert.deepEqual(
+    rows.manga_category.map((row) => [row.manga_id, row.category_kind]),
+    [['m1', 'anime']],
+  );
+  assert.equal(rejected, 5);
 });
 
 test('splits a large push within each domain’s limit', () => {

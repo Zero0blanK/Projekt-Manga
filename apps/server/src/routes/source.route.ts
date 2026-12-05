@@ -2,6 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { rateLimitBody } from '../utils/responseHandlers.js';
 import sourceController from '../controllers/source.controller.js';
+import animeMetadataController from '../controllers/animeMetadata.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
 import { requireAdmin } from '../middleware/admin.middleware.js';
 import {
@@ -16,6 +17,9 @@ import {
   sourceUrlKeysBodySchema,
   sourceEpisodeStreamsQuerySchema,
   mediaProxyQuerySchema,
+  animeMetadataQuerySchema,
+  titleMetadataSearchQuerySchema,
+  titleRelationsQuerySchema,
 } from '@projekt-manga/schemas';
 import { proxyMedia } from '../controllers/mediaProxy.controller.js';
 
@@ -65,11 +69,43 @@ const mediaProxyRateLimit = rateLimit({
   message: rateLimitBody('Too many video requests — please try again shortly.'),
 });
 
+router.head('/media-proxy', mediaProxyRateLimit, validateQuery(mediaProxyQuerySchema), proxyMedia);
 router.get('/media-proxy', mediaProxyRateLimit, validateQuery(mediaProxyQuerySchema), proxyMedia);
 
 router.get('/sources', sourceController.getSources);
 router.get('/health', sourceController.getSourceHealth);
 router.get('/capabilities', sourceController.getAllCapabilities);
+router.get(
+  '/anime-metadata',
+  validateQuery(animeMetadataQuerySchema),
+  animeMetadataController.getAnimeMetadata,
+);
+// Each call is one AniList search, made on a reader's click in the edit dialog.
+router.get(
+  '/title-metadata/search',
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitBody('Too many AniList searches — please try again shortly.'),
+  }),
+  validateQuery(titleMetadataSearchQuerySchema),
+  animeMetadataController.searchMetadata,
+);
+// One AniList call per uncached entry, made when a watch page opens; cached for a day.
+router.get(
+  '/title-metadata/relations',
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitBody('Too many AniList lookups — please try again shortly.'),
+  }),
+  validateQuery(titleRelationsQuerySchema),
+  animeMetadataController.getRelations,
+);
 /**
  * Deliberately not behind requireAuth: an account is optional, so anonymous visitors must
  * be able to update their library. Each sweep scrapes an upstream source per library

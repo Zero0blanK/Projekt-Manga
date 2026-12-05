@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import type { Manga } from '@/lib/manga-data';
 import { useAppState, useSetting, type ShelfStatus } from '@/lib/app-store';
+import { combinedCategoryMembers, parseShelfRuleKey } from '@/lib/category-preferences';
 
 /** Statuses that mean no further chapters are coming, so a library update has nothing to
  * find. Matches the values `Manga["status"]` can hold. */
@@ -59,7 +60,16 @@ export function useGlobalUpdateRules(): GlobalUpdateRules {
   const skipNotStarted = useSetting(UPDATE_SETTING.skipNotStarted, false) as boolean;
   const include = useSetting(UPDATE_SETTING.includeCategories, '');
   const exclude = useSetting(UPDATE_SETTING.excludeCategories, '');
-  const categoryMembers = useAppState((state) => state.categoryMembers);
+  const flatCategoryMembers = useAppState((state) => state.categoryMembers);
+  const categoryMembersByKind = useAppState((state) => state.categoryMembersByKind);
+  const categoryMembers = useMemo(
+    () =>
+      combinedCategoryMembers({
+        categoryMembers: flatCategoryMembers,
+        categoryMembersByKind,
+      }),
+    [flatCategoryMembers, categoryMembersByKind],
+  );
   return useMemo(
     () => ({
       skipCompleted,
@@ -73,8 +83,17 @@ export function useGlobalUpdateRules(): GlobalUpdateRules {
   );
 }
 
-const inAny = (mangaId: string, names: string[], members: Record<string, string[]>) =>
-  names.some((name) => members[name]?.includes(mangaId));
+const inAny = (
+  mangaId: string,
+  names: string[],
+  members: Record<string, string[]>,
+  shelf?: Partial<Record<string, ShelfStatus>>,
+) =>
+  names.some((name) => {
+    const shelfStatus = parseShelfRuleKey(name);
+    if (shelfStatus !== null) return shelf?.[mangaId] === shelfStatus;
+    return members[name]?.includes(mangaId);
+  });
 
 /** Whether the title has chapters it hasn't read. */
 export function hasUnread(manga: Manga): boolean {
@@ -92,8 +111,11 @@ export function isInGlobalUpdate(
   rules: GlobalUpdateRules,
 ): boolean {
   const { categoryMembers: members } = rules;
-  if (inAny(manga.id, rules.excludeCategories, members)) return false;
-  if (rules.includeCategories.length > 0 && !inAny(manga.id, rules.includeCategories, members))
+  if (inAny(manga.id, rules.excludeCategories, members, shelf)) return false;
+  if (
+    rules.includeCategories.length > 0 &&
+    !inAny(manga.id, rules.includeCategories, members, shelf)
+  )
     return false;
   if (
     rules.skipCompleted &&

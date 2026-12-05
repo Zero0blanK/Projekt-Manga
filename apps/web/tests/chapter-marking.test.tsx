@@ -141,6 +141,15 @@ describe('marking everything up to a chapter', () => {
     expect(toastWithUndo).toHaveBeenCalledWith('Marked 2 chapters as read', expect.any(Function));
   });
 
+  it('runs toward newer chapters in an oldest-first list', async () => {
+    const { marking, adapter, rows, read } = list();
+    await act(async () => marking.markPrevious(rows[0], true, 'newer'));
+    const sent = vi.mocked(adapter.markMany).mock.calls[0][0].map((row) => row.id);
+    expect(sent[0]).toBe('c1');
+    expect(sent.length).toBe(rows.length);
+    expect(readIds(read)).toEqual(rows.map((row) => row.id));
+  });
+
   it('says so and saves nothing when there is nothing to change', async () => {
     const { marking, adapter, rows } = list();
     await act(async () => marking.markPrevious(rows[2], false));

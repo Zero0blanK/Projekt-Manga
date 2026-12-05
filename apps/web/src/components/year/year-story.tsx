@@ -11,8 +11,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { ChevronLeft, ChevronRight, Download, Pause, Play, RotateCcw, X } from 'lucide-react';
+import type { ContentKind } from '@projekt-manga/types';
 import type { YearInManga } from '@/lib/reading-stats';
-import { hoursLabel, readerKindCopy, saveYearCard } from '@/lib/year-card';
+import { hoursLabel, readerKindCopy, saveYearCard, yearWords } from '@/lib/year-card';
+import { KIND_META } from '@/lib/content-kinds';
 import { SourceName } from '@/components/manga-detail/source-name';
 import { CoverFan, YearCover } from '@/components/year/year-cover';
 import { useCoverBlurCheck } from '@/components/discover/cover-privacy-provider';
@@ -73,11 +75,13 @@ function CountUp({ value, reduced }: { value: number; reduced: boolean }) {
 const hourLabel = (hour: number) =>
   new Date(2000, 0, 1, hour).toLocaleTimeString(undefined, { hour: 'numeric' });
 
-function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
+function buildSlides(stats: YearInManga, reduced: boolean, content: ContentKind): Slide[] {
+  const w = yearWords(content);
+  const units = (n: number) => (n === 1 ? w.unit : w.units);
   const big = 'font-display text-[clamp(4rem,18vw,11rem)] leading-[0.9]';
   const lead = 'text-sm font-semibold uppercase tracking-[0.2em]';
   const slides: Slide[] = [];
-  const kind = readerKindCopy(stats);
+  const kind = readerKindCopy(stats, content);
   const top = stats.topTitles[0];
   const biggestMonth = stats.months.indexOf(Math.max(...stats.months));
   const peakHour = stats.hoursOfDay.indexOf(Math.max(...stats.hoursOfDay));
@@ -90,35 +94,33 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
 
   slides.push({
     id: 'intro',
-    label: `Your ${stats.year} in manga`,
+    label: `Your ${stats.year} in ${w.name}`,
     palette: PALETTES.ember,
     body: (
       <>
         <p className={lead} style={{ color: PALETTES.ember.accent }}>
-          Your year in manga
+          Your year in {w.name}
         </p>
         <p className={`${big} mt-4`}>{stats.year}</p>
         <CoverFan titles={stats.covers.all.slice(0, 5)} size="lg" className="mt-8" />
-        <p className="mt-8 max-w-md text-xl">
-          Every chapter you turned, every late night. Let&apos;s look back.
-        </p>
+        <p className="mt-8 max-w-md text-xl">{w.intro} Let&apos;s look back.</p>
       </>
     ),
   });
 
   slides.push({
     id: 'chapters',
-    label: `${stats.chapters} chapters`,
+    label: `${stats.chapters} ${units(stats.chapters)}`,
     palette: PALETTES.navy,
     body: (
       <>
         <p className={lead} style={{ color: PALETTES.navy.accent }}>
-          This year you read
+          This year you {w.done}
         </p>
         <p className={`${big} mt-4`}>
           <CountUp value={stats.chapters} reduced={reduced} />
         </p>
-        <p className="mt-2 text-3xl">chapter{stats.chapters === 1 ? '' : 's'}</p>
+        <p className="mt-2 text-3xl">{units(stats.chapters)}</p>
         {/* A wall of the year's covers: what all those chapters were. */}
         {stats.covers.all.length > 1 && (
           <div aria-hidden className="mt-8 grid w-full max-w-lg grid-cols-6 gap-1.5">
@@ -143,19 +145,18 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
   if (top) {
     slides.push({
       id: 'top-title',
-      label: `Most read: ${top.title}`,
+      label: `Most ${w.done}: ${top.title}`,
       palette: PALETTES.plum,
       body: (
         <div className="flex w-full max-w-3xl flex-col items-center gap-8 text-center sm:flex-row sm:text-left">
           <YearCover title={top} className="aspect-[2/3] w-40 shrink-0 shadow-2xl sm:w-56" />
           <div className="min-w-0 flex-1">
             <p className={lead} style={{ color: PALETTES.plum.accent }}>
-              Your most read
+              Your most {w.done}
             </p>
             <p className="mt-3 font-display text-5xl leading-tight sm:text-6xl">{top.title}</p>
             <p className="mt-3 text-xl" style={{ color: PALETTES.plum.muted }}>
-              <CountUp value={top.chapters} reduced={reduced} /> chapter
-              {top.chapters === 1 ? '' : 's'}
+              <CountUp value={top.chapters} reduced={reduced} /> {units(top.chapters)}
             </p>
             {stats.topTitles.length > 1 && (
               <ol className="mt-6 space-y-2 text-left">
@@ -229,7 +230,7 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
           {MONTH_NAMES[biggestMonth]}
         </p>
         <p className="mt-3 text-xl" style={{ color: PALETTES.rust.muted }}>
-          {stats.months[biggestMonth]} chapter{stats.months[biggestMonth] === 1 ? '' : 's'}
+          {stats.months[biggestMonth]} {units(stats.months[biggestMonth])}
         </p>
         <CoverFan titles={stats.covers.biggestMonth.slice(0, 4)} size="sm" className="mt-6" />
         <div className="mt-8 flex h-32 w-full max-w-xl items-end gap-2" aria-hidden>
@@ -270,8 +271,8 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
           {busiest && stats.busiestDay && (
             <>
               <p className="mt-8 max-w-md text-lg" style={{ color: PALETTES.navy.muted }}>
-                Your busiest day was {busiest}: {stats.busiestDay.chapters} chapter
-                {stats.busiestDay.chapters === 1 ? '' : 's'}.
+                Your busiest day was {busiest}: {stats.busiestDay.chapters}{' '}
+                {units(stats.busiestDay.chapters)}.
               </p>
               <CoverFan titles={stats.covers.busiestDay.slice(0, 4)} size="sm" className="mt-6" />
             </>
@@ -292,8 +293,7 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
           </p>
           <p className="mt-4 font-display text-[clamp(3.5rem,12vw,8rem)] leading-none">{busiest}</p>
           <p className="mt-3 text-xl" style={{ color: PALETTES.navy.muted }}>
-            {stats.busiestDay.chapters} chapter{stats.busiestDay.chapters === 1 ? '' : 's'} in a
-            single day
+            {stats.busiestDay.chapters} {units(stats.busiestDay.chapters)} in a single day
           </p>
           <CoverFan titles={stats.covers.busiestDay} className="mt-8" />
         </>
@@ -303,12 +303,12 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
 
   slides.push({
     id: 'hour',
-    label: `Reading hour: ${hourLabel(peakHour)}`,
+    label: `${w.doing} hour: ${hourLabel(peakHour)}`,
     palette: PALETTES.night,
     body: (
       <>
         <p className={lead} style={{ color: PALETTES.night.accent }}>
-          Your reading hour
+          Your {w.doing.toLowerCase()} hour
         </p>
         <p className="mt-4 font-display text-[clamp(3.5rem,12vw,8rem)] leading-none">
           {hourLabel(peakHour)}
@@ -392,13 +392,13 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
       body: (
         <>
           <p className={lead} style={{ color: PALETTES.plum.accent }}>
-            Where you read most
+            Where you {w.done} most
           </p>
           <p className="mt-4 font-display text-[clamp(3rem,10vw,7rem)] leading-none">
             <SourceName sourceId={stats.topSources[0].source} />
           </p>
           <p className="mt-3 text-xl" style={{ color: PALETTES.plum.muted }}>
-            {stats.topSources[0].chapters} chapter{stats.topSources[0].chapters === 1 ? '' : 's'}
+            {stats.topSources[0].chapters} {units(stats.topSources[0].chapters)}
             {stats.topSources.length > 1 && ` · ${stats.topSources.length} sources in all`}
           </p>
           <CoverFan
@@ -414,24 +414,33 @@ function buildSlides(stats: YearInManga, reduced: boolean): Slide[] {
     id: 'summary',
     label: 'Your year, summed up',
     palette: PALETTES.ember,
-    body: <Summary stats={stats} kind={kind.name} />,
+    body: <Summary stats={stats} kind={kind.name} content={content} />,
   });
   return slides;
 }
 
-function Summary({ stats, kind }: { stats: YearInManga; kind: string }) {
+function Summary({
+  stats,
+  kind,
+  content,
+}: {
+  stats: YearInManga;
+  kind: string;
+  content: ContentKind;
+}) {
+  const w = yearWords(content);
   const [saving, setSaving] = useState(false);
   const isBlurred = useCoverBlurCheck();
   const p = PALETTES.ember;
   return (
     <div className="w-full max-w-2xl text-left">
       <p className="text-sm font-semibold uppercase tracking-[0.2em]" style={{ color: p.accent }}>
-        My {stats.year} in manga
+        My {stats.year} in {w.name}
       </p>
       <p className="mt-2 font-display text-5xl italic sm:text-6xl">{kind}</p>
       <dl className="mt-8 grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-4">
         {[
-          ['Chapters', stats.chapters.toLocaleString()],
+          [KIND_META[content].units, stats.chapters.toLocaleString()],
           ['Titles', stats.titles.toLocaleString()],
           ['Hours', hoursLabel(stats)],
           ['Best streak', `${stats.longestStreak}d`],
@@ -447,7 +456,7 @@ function Summary({ stats, kind }: { stats: YearInManga; kind: string }) {
       <div className="mt-8 grid gap-6 sm:grid-cols-2">
         <div>
           <p className="text-xs uppercase tracking-wider" style={{ color: p.muted }}>
-            Most read
+            Most {w.done}
           </p>
           <ol className="mt-2 grid grid-cols-5 gap-2">
             {stats.topTitles.map((entry, index) => (
@@ -484,7 +493,7 @@ function Summary({ stats, kind }: { stats: YearInManga; kind: string }) {
         onClick={(event) => {
           event.stopPropagation();
           setSaving(true);
-          void saveYearCard(stats, { isBlurred }).finally(() => setSaving(false));
+          void saveYearCard(stats, { isBlurred, content }).finally(() => setSaving(false));
         }}
         onPointerDown={(event) => event.stopPropagation()}
         className="relative z-10 mt-10 inline-flex items-center gap-2 rounded-full px-5 py-3 text-sm font-semibold disabled:opacity-60"
@@ -498,15 +507,18 @@ function Summary({ stats, kind }: { stats: YearInManga; kind: string }) {
 
 export function YearStory({
   stats,
+  content = 'manga',
   open,
   onOpenChange,
 }: {
   stats: YearInManga;
+  /** Manga or anime: the story's wording. */
+  content?: ContentKind;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
   const reduced = useReducedMotion();
-  const slides = useMemo(() => buildSlides(stats, reduced), [stats, reduced]);
+  const slides = useMemo(() => buildSlides(stats, reduced, content), [stats, reduced, content]);
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   const [held, setHeld] = useState(false);
@@ -588,7 +600,7 @@ export function YearStory({
           style={{ background: p.bg, color: p.fg }}
         >
           <DialogPrimitive.Title className="sr-only">
-            Your {stats.year} in manga
+            Your {stats.year} in {yearWords(content).name}
           </DialogPrimitive.Title>
           {/* The top title's cover, blurred, behind its slide. */}
           {slide.id === 'top-title' && stats.topTitles[0] && (

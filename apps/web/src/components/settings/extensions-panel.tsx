@@ -5,11 +5,15 @@ import Link from 'next/link';
 import { ApiError } from '@projekt-manga/api-client';
 import { Panel, Field, Toggle } from '@/components/settings/field-controls';
 import { HIDE_LIBRARY_IN_SOURCES } from '@/lib/library-titles';
+import {
+  GLOBAL_SEARCH_HIDE_EMPTY,
+  GLOBAL_SEARCH_RESULTS_FIRST,
+} from '@/components/discover/source-search-carousel';
 import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
 import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
-import { ExtensionEngine } from '@/components/settings/extension-engine';
-import { AnimeEngine } from '@/components/settings/anime-engine';
+import { EnginesPanel } from '@/components/settings/engines-panel';
+import { TorrentPanel } from '@/components/settings/torrent-panel';
 import { getExtensionEngine } from '@projekt-manga/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
@@ -87,6 +91,18 @@ export function ExtensionsPanel() {
           <Toggle settingKey={HIDE_LIBRARY_IN_SOURCES} />
         </Field>
         <Field
+          label="Show sources with results first"
+          hint="In a search across all sources, list the sources that found the most titles first"
+        >
+          <Toggle settingKey={GLOBAL_SEARCH_RESULTS_FIRST} defaultOn />
+        </Field>
+        <Field
+          label="Hide sources with no results"
+          hint="In a search across all sources, leave out sources that found nothing"
+        >
+          <Toggle settingKey={GLOBAL_SEARCH_HIDE_EMPTY} />
+        </Field>
+        <Field
           label="Pass browser checks automatically"
           hint="Desktop app: when a source asks for a Cloudflare check, pass it in the background, showing its window only if the check needs you"
         >
@@ -103,7 +119,7 @@ export function ExtensionsPanel() {
         title="Extension repositories"
         subtitle="Where the app may fetch manga sources from. Install sources under Discover."
       >
-        <div className="rounded-xl border border-border/60 bg-background/40 p-4 text-xs text-muted-foreground">
+        <div className="border-l-2 border-border pl-3.5 py-0.5 text-xs leading-relaxed text-muted-foreground">
           A repository can ship real code, which runs in its own restricted process — no access to
           your database, your files outside its own install folder, or your settings, and network
           access limited to the hosts it declares. Only add a repository whose maintainer you trust:
@@ -113,7 +129,7 @@ export function ExtensionsPanel() {
 
         <Field
           label="Add a repository"
-          hint="The URL of an index.json, or of a Mihon or Aniyomi index.min.json"
+          hint="The URL of an extension repository index (index.json or index.min.json)"
         >
           <AddRepositoryForm />
         </Field>
@@ -220,16 +236,16 @@ export function ExtensionsPanel() {
       </Panel>
       <SourceHealthPanel />
       <Panel
-        title="Extension engine"
-        subtitle="Run Suwayomi extensions, such as Keiyoushi's, built in or on your own server"
+        title="Extension engines"
+        subtitle="Run manga and anime extension packages built in or on your own server"
       >
-        <ExtensionEngine />
+        <EnginesPanel />
       </Panel>
       <Panel
-        title="Anime engine"
-        subtitle="Run Aniyomi anime extensions, such as those in an Aniyomi repository above"
+        title="Torrent sources"
+        subtitle="Browse your own Torznab or RSS indexers and stream via an optional TorrServer instance"
       >
-        <AnimeEngine />
+        <TorrentPanel />
       </Panel>
     </div>
   );
@@ -260,19 +276,19 @@ function ApkRepositoryNote({
   if (format === 'aniyomi') {
     return (
       <div className="mt-1 text-xs text-muted-foreground">
-        Aniyomi anime extensions ·{' '}
+        Anime extension repository ·{' '}
         <Link
-          href="/anime/discover?view=extensions"
+          href="/discover?kind=anime&view=extensions"
           className="underline underline-offset-2 hover:text-foreground"
         >
-          browse them in Discover anime
+          browse them in Discover
         </Link>
       </div>
     );
   }
   return (
     <div className="mt-1 text-xs text-muted-foreground">
-      Mihon extensions ·{' '}
+      Manga extension repository ·{' '}
       {engine.data?.state === 'running' ? (
         <Link href="/discover" className="underline underline-offset-2 hover:text-foreground">
           install from Discover

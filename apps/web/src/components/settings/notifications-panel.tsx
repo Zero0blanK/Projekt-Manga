@@ -72,7 +72,7 @@ export function NotificationsPanel() {
     if (
       !showWindowNotification({
         title: 'Projekt Manga test',
-        body: 'Notifications are ready. New chapter alerts will open your notification inbox.',
+        body: 'Notifications are ready. New release alerts will open your notification inbox.',
         tag: 'test',
         destination: '/notifications',
       })
@@ -88,7 +88,7 @@ export function NotificationsPanel() {
   return (
     <div className="space-y-6">
       <Panel title="Notifications" subtitle="What the app tells you about">
-        <Field label="New chapter alerts" hint="Bell dot and list of new chapters">
+        <Field label="New chapter alerts" hint="Bell dot and list of new chapters and episodes">
           <Toggle settingKey="notifyNewChapter" defaultOn />
         </Field>
         <Field label="Update errors" hint="Sources that failed during an update">
@@ -113,7 +113,7 @@ export function NotificationsPanel() {
           label="Show desktop notifications"
           hint={
             granted
-              ? 'Used for chapters found by a library update'
+              ? 'Used for new releases found by a library update'
               : 'Needs browser permission first'
           }
           disabled={!granted}
@@ -130,7 +130,7 @@ export function NotificationsPanel() {
         <Group label="Quiet hours" />
         <Field
           label="Pause desktop alerts during quiet hours"
-          hint="New chapters remain in your notification inbox"
+          hint="New releases remain in your notification inbox"
         >
           <Toggle settingKey="quietHoursEnabled" />
         </Field>
@@ -144,7 +144,7 @@ export function NotificationsPanel() {
 
       <Panel
         title="Outside the app"
-        subtitle="New-chapter alerts to your phone or chat: ntfy, Discord, Telegram or a webhook"
+        subtitle="New-release alerts to your phone or chat: ntfy, Discord, Telegram or a webhook"
       >
         <AlertChannels />
       </Panel>

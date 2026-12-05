@@ -105,7 +105,7 @@ describe('source language editions', () => {
     await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
     expect(screen.getByRole('link', { name: 'Popular' })).toHaveAttribute(
       'href',
-      '/discover/popular?source=mangadex',
+      '/discover/popular?source=mangadex&kind=manga',
     );
     expect(mocks.toast).toHaveBeenCalledWith({ description: 'MangaDex — ja installed.' });
   });

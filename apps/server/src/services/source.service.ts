@@ -7,6 +7,7 @@ import verifiedSource, {
 import { announceLibraryChange, EVERYONE } from '../utils/libraryChanges.js';
 import { getSuwayomiSourceSummaries } from './suwayomi/registry.js';
 import { getAnimeEngineSourceSummaries } from './animeEngine/registry.js';
+import { getTorrentSourceSummaries } from './torrent/registry.js';
 import chapterService from './chapter.service.js';
 import type { AddedChapter } from '../repositories/chapter.repository.js';
 import mangaRepository from '../repositories/manga.repository.js';
@@ -20,10 +21,11 @@ import { recordSourceAttempt, recordSourceOperation } from './sourceHealth.servi
 const { getMangaDetails, getMangaThumbnail } = verifiedSource;
 
 const getSources = async () => {
-  const [installed, suwayomi, anime] = await Promise.all([
+  const [installed, suwayomi, anime, torrents] = await Promise.all([
     getInstalledSandboxedSources(),
     getSuwayomiSourceSummaries(),
     getAnimeEngineSourceSummaries(),
+    getTorrentSourceSummaries(),
   ]);
   return [
     ...installed.map((source) => ({
@@ -36,6 +38,7 @@ const getSources = async () => {
     })),
     ...suwayomi,
     ...anime,
+    ...torrents,
   ];
 };
 

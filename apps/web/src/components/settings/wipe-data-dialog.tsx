@@ -118,6 +118,10 @@ export function WipeDataDialog() {
         toast({ description: 'Wipe could not finish. Some data may have been removed.' });
       })
       .finally(() => {
+        if (wipeAll || selectedData.library) {
+          void import('@/lib/offline-library').then((m) => m.forgetSavedLibraries());
+          void import('@/lib/service-worker').then((m) => m.clearOfflineDataCaches());
+        }
         if (wipeAll) {
           clearStaticDataCache();
           clearAllBrowseSnapshots();

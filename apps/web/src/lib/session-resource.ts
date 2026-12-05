@@ -59,14 +59,15 @@ export function useCurrentUser() {
 
 function setSessionUser(user: PublicUser | null) {
   cancelLibraryUpdate();
-  // Another account now: the offline copies of the last one's library go with it.
+  // Another account now: wipe every cached query (categories, per-manga details, trackers,
+  // translation settings, library, history, downloads) and offline copies so nothing bleeds
+  // across accounts.
   void forgetSavedLibraries();
   void clearOfflineDataCaches();
+  queryClient.removeQueries();
   queryClient.setQueryData(queryKeys.session, user);
   queryClient.setQueryData(queryKeys.mangaLibrary, []);
   queryClient.setQueryData(queryKeys.libraryState, []);
-  queryClient.removeQueries({ queryKey: queryKeys.history });
-  queryClient.removeQueries({ queryKey: queryKeys.downloads });
   void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
   void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
 }
@@ -115,13 +116,13 @@ export const sessionActions = {
   async register(payload: RegisterPayload) {
     const { user } = await apiRegister(payload);
     setSessionUser(user);
-    void activateDesktopAccount(user);
+    await activateDesktopAccount(user);
     return user;
   },
   async login(payload: LoginPayload) {
     const { user } = await apiLogin(payload);
     setSessionUser(user);
-    void activateDesktopAccount(user);
+    await activateDesktopAccount(user);
     return user;
   },
   async logout() {

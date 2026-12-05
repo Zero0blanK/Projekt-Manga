@@ -3,16 +3,7 @@
 import { useEffect, useState } from 'react';
 import { Field, Group, Panel, Select, Toggle } from '@/components/settings/field-controls';
 import { KeyBindingsEditor } from '@/components/settings/key-bindings-editor';
-import { useSetting } from '@/lib/app-store';
-import {
-  READER_ACTIONS,
-  READER_DOUBLE_CLICK_ZOOM,
-  READER_KEY_BINDINGS,
-  READER_WHEEL_ACTION,
-  WHEEL_ACTIONS,
-  keyLabel,
-  parseKeyBindings,
-} from '@/lib/reader-keys';
+import { READER_DOUBLE_CLICK_ZOOM, READER_WHEEL_ACTION, WHEEL_ACTIONS } from '@/lib/reader-keys';
 
 /**
  * Every shortcut the app actually binds. Grouped by where it works, since a reader-only
@@ -60,18 +51,6 @@ const GROUPS: Array<{ title: string; note?: string; rows: Array<[string, string[
   },
 ];
 
-/** The reader's keys as they are bound now: change them in Settings › Reader. */
-function useReaderGroup() {
-  const bindings = parseKeyBindings(useSetting(READER_KEY_BINDINGS, ''));
-  return {
-    title: 'Reader',
-    note: 'Change these under Mouse and keyboard, above',
-    rows: READER_ACTIONS.flatMap(({ id, label }) =>
-      bindings[id].map((key): [string, string[]] => [label, [keyLabel(key)]]),
-    ),
-  };
-}
-
 function Keys({ keys }: { keys: string[] }) {
   return (
     <span className="flex items-center gap-1">
@@ -91,7 +70,6 @@ export function ShortcutsPanel() {
   // ⌘ on Apple platforms, Ctrl everywhere else. Resolved after mount so the server and
   // first client render agree.
   const [modifier, setModifier] = useState('Ctrl');
-  const readerGroup = useReaderGroup();
   useEffect(() => {
     if (/Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent)) setModifier('⌘');
   }, []);
@@ -117,7 +95,7 @@ export function ShortcutsPanel() {
         <KeyBindingsEditor />
       </Panel>
 
-      {[...GROUPS, readerGroup].map((group) => (
+      {GROUPS.map((group) => (
         <Panel key={group.title} title={group.title} subtitle={group.note ?? 'Fly through the app'}>
           <div className="divide-y divide-border/50">
             {group.rows.map(([label, keys], i) => (

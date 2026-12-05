@@ -1,14 +1,17 @@
 'use client';
 
 import Link from 'next/link';
+import type { ContentKind } from '@projekt-manga/types';
 import { Cover } from '@/components/cover';
+import { kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import { formatRelative } from '@/lib/manga-data';
 import { useMangaLibrary } from '@/lib/library-store';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ChevronRight } from 'lucide-react';
 
-export function RecentlyUpdatedRail() {
-  const { manga, loading } = useMangaLibrary();
+export function RecentlyUpdatedRail({ kind }: { kind?: ContentKind } = {}) {
+  const { manga: wholeLibrary, loading } = useMangaLibrary();
+  const manga = kind ? wholeLibrary.filter((m) => kindOf(m) === kind) : wholeLibrary;
   const recentlyUpdated = [...manga]
     .sort((a, b) => +new Date(b.updatedAt) - +new Date(a.updatedAt))
     .slice(0, 8);
@@ -43,7 +46,7 @@ export function RecentlyUpdatedRail() {
             : recentlyUpdated.map((m) => (
                 <li key={m.id}>
                   <Link
-                    href={`/manga/${m.id}`}
+                    href={titleHref(m)}
                     className="group flex items-center gap-3 rounded-xl p-2 transition hover:bg-accent"
                   >
                     <Cover
@@ -57,7 +60,7 @@ export function RecentlyUpdatedRail() {
                         {m.title}
                       </div>
                       <div className="mt-0.5 text-xs text-muted-foreground">
-                        Chapter {m.latestChapterNum}
+                        {metaOf(m).unit} {m.latestChapterNum}
                       </div>
                     </div>
                     <div className="text-xs text-muted-foreground">

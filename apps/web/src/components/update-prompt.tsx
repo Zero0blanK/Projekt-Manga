@@ -18,6 +18,12 @@ const POLL_MS = 2000;
 /** While nothing is happening: the desktop app keeps checking, so a release can turn up later. */
 const IDLE_POLL_MS = 60_000;
 
+function formatCompactSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
 /**
  * Desktop only: when the update check finds a new version, shows its changelog and asks whether
  * to update now, later (asked again next launch) or never for this version. Nothing downloads
@@ -141,6 +147,11 @@ export function UpdatePrompt() {
           >
             <Download className="h-3.5 w-3.5" />
             Update now
+            {state.updateMode === 'patch' &&
+            typeof state.downloadBytes === 'number' &&
+            state.downloadBytes > 0
+              ? ` (${formatCompactSize(state.downloadBytes)})`
+              : ''}
           </button>
         </div>
       </DialogContent>

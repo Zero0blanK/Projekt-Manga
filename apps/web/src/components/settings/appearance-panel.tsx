@@ -42,6 +42,15 @@ import {
   DOWNLOAD_BADGE_SETTING,
 } from '@/lib/cover-badges';
 import { Check } from 'lucide-react';
+import { TITLE_LAYOUT_SETTING } from '@/components/manga-detail/detail-layout';
+import { WATCH_LAYOUT_SETTING } from '@/components/player/watch-helpers';
+import {
+  LayoutPicker,
+  TitleClassicPreview,
+  TitlePanelsPreview,
+  WatchClassicPreview,
+  WatchPanelsPreview,
+} from './layout-picker';
 
 /** A miniature of the theme — page background, a raised card, and a line of text — so the
  * choice can be made by eye instead of by guessing what "Dim" means. */
@@ -308,12 +317,58 @@ export function AppearancePanel() {
       </Panel>
 
       <Panel title="Library page" subtitle="What sits above your titles">
-        <Field label="Continue reading" hint="The card for the title you were last reading">
+        <Field
+          label="Continue reading & watching"
+          hint="The card for the title you were last reading or watching"
+        >
           <Toggle settingKey="showContinueReading" defaultOn />
         </Field>
         <Field label="Library counts" hint="Titles, in progress and bookmarked, under the heading">
           <Toggle settingKey="showLibraryStats" defaultOn />
         </Field>
+      </Panel>
+
+      <Panel title="Page layouts" subtitle="How title pages and the player are arranged">
+        <LayoutPicker
+          settingKey={TITLE_LAYOUT_SETTING}
+          label="Title page"
+          hint="Manga and anime pages, in the library and in sources"
+          defaultValue="Classic"
+          options={[
+            {
+              value: 'Classic',
+              label: 'Classic',
+              hint: 'Cover and details over the backdrop, chapters below',
+              preview: <TitleClassicPreview />,
+            },
+            {
+              value: 'Panels',
+              label: 'Panels',
+              hint: 'Cover and stats in a side card, details and chapters in panels beside it',
+              preview: <TitlePanelsPreview />,
+            },
+          ]}
+        />
+        <LayoutPicker
+          settingKey={WATCH_LAYOUT_SETTING}
+          label="Watch page"
+          hint="Where the player, episodes and show details sit while watching"
+          defaultValue="Panels"
+          options={[
+            {
+              value: 'Panels',
+              label: 'Panels',
+              hint: 'Player with a control strip, episode and show cards under it, episodes beside',
+              preview: <WatchPanelsPreview />,
+            },
+            {
+              value: 'Classic',
+              label: 'Classic',
+              hint: 'Title above the player, a toolbar of buttons, a short show card',
+              preview: <WatchClassicPreview />,
+            },
+          ]}
+        />
       </Panel>
 
       <Panel title="Layout" subtitle="How much fits on screen">
@@ -354,13 +409,19 @@ export function AppearancePanel() {
             defaultValue={DEFAULT_COVER_BADGE_STYLE}
           />
         </Field>
-        <Field label="Unread count on covers" hint="Chapters not read yet, in the accent colour">
+        <Field
+          label="Unread count on covers"
+          hint="Chapters or episodes not finished yet, in the accent colour"
+        >
           <Toggle settingKey="showUnreadBadge" defaultOn />
         </Field>
         <Field label="Download count on covers" hint="Chapters downloaded for offline reading">
           <Toggle settingKey={DOWNLOAD_BADGE_SETTING} />
         </Field>
-        <Field label="Chapter count on covers" hint="How many chapters the title has">
+        <Field
+          label="Chapter & episode count on covers"
+          hint="How many chapters or episodes the title has"
+        >
           <Toggle settingKey="showChapterBadge" defaultOn />
         </Field>
       </Panel>

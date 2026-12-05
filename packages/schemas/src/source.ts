@@ -54,9 +54,13 @@ export const sourceEpisodeStreamsQuerySchema = z.object({
 });
 export type SourceEpisodeStreamsQuery = z.infer<typeof sourceEpisodeStreamsQuerySchema>;
 
-/** `t` is a ticket the server signed (apps/server mediaProxy.service.ts); nothing else is read. */
+/**
+ * `t` is a ticket the server signed (apps/server mediaProxy.service.ts).
+ * Optional `audio=compat` transcodes AAC audio to Electron/MSE-compatible MP3/Opus.
+ */
 export const mediaProxyQuerySchema = z.object({
   t: z.string().min(1, 't query param is required').max(16384),
+  audio: z.enum(['compat']).optional(),
 });
 export type MediaProxyQuery = z.infer<typeof mediaProxyQuerySchema>;
 

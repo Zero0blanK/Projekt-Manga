@@ -8,6 +8,7 @@ import {
   type SourceSummary,
 } from '@projekt-manga/api-client';
 import type { ContentKind, MangaDetails as SourceMangaDetails } from '@projekt-manga/types';
+import { toContentKind } from './content-kinds';
 import { repairSourceName } from './source-language';
 
 /** A source annotated with a cosmetic accent color, for the discover UI. */
@@ -177,7 +178,7 @@ export function fromMangaListItem(item: MangaListItem): Manga {
   const readCount = Math.max(0, item.chapter_count - item.unread_count);
   return {
     id: item.id,
-    kind: item.kind === 'anime' ? 'anime' : 'manga',
+    kind: toContentKind(item.kind),
     slug: item.slug,
     title: item.title,
     authors: credit(item.author),
@@ -248,7 +249,7 @@ export function fromMangaDetails(item: MangaWithDetails): Manga {
       item.override,
     ),
     inLibrary: item.in_library ?? true,
-    kind: item.kind === 'anime' ? 'anime' : 'manga',
+    kind: toContentKind(item.kind),
     editable: {
       title: item.title,
       author: item.author,

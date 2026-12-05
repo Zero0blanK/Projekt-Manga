@@ -4,12 +4,15 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   cancelAnimeEngineInstall,
+  checkAnimeEngineUpdates,
   getAnimeEngine,
   installAnimeEngine,
   removeAnimeEngine,
+  setAnimeEngineAutoUpdate,
   setAnimeEngineStartWithServer,
   startAnimeEngine,
   stopAnimeEngine,
+  updateAnimeEngine,
   type AnimeEngineStatus,
 } from '@projekt-manga/api-client';
 import { queryClient, queryKeys } from '@/lib/query-client';
@@ -28,11 +31,17 @@ const STATE_LABELS: Record<AnimeEngineStatus['state'], string> = {
 
 const STEP_LABELS = {
   engine: 'Downloading the engine',
+  libs: 'Downloading runtime libraries',
   runtime: 'Downloading Java',
   unpack: 'Unpacking Java',
 } as const;
 
 const megabytes = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
+const compactSize = (bytes: number) => {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+};
 
 const button =
   'rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50';
@@ -56,12 +65,21 @@ export function AnimeEngine() {
     queryClient,
   );
   const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
   const [keepData, setKeepData] = useState(true);
 
-  const act = async (run: () => Promise<AnimeEngineStatus>, failed: string) => {
+  const act = async (
+    run: () => Promise<AnimeEngineStatus>,
+    failed: string,
+    done?: string | ((next: AnimeEngineStatus) => string | undefined),
+  ) => {
     setBusy(true);
+    setMessage('');
     try {
-      queryClient.setQueryData(ANIME_ENGINE_KEY, await run());
+      const next = await run();
+      queryClient.setQueryData(ANIME_ENGINE_KEY, next);
+      const text = typeof done === 'function' ? done(next) : done;
+      if (text) setMessage(text);
     } catch (error) {
       reportError(error, failed);
     } finally {
@@ -108,8 +126,8 @@ export function AnimeEngine() {
       {status.state === 'not-installed' && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            Runs Aniyomi anime extensions on this computer, out of sight. It downloads the engine
-            and a Java runtime, about 230 MB; nothing updates on its own.{' '}
+            Runs anime extension packages on this computer, out of sight. It downloads the engine
+            and a Java runtime, about 230 MB, unmodified from their publishers.{' '}
             <a
               href={`https://github.com/${status.repository}`}
               target="_blank"
@@ -188,28 +206,59 @@ export function AnimeEngine() {
               <span className="font-medium">{STATE_LABELS[status.state]}</span>
               <span className="text-xs text-muted-foreground">
                 {' '}
-                · {status.version} · {megabytes(status.diskBytes)} on disk
+                · engine {status.version}
+                {status.runtime ? ` · Java ${status.runtime}` : ''} · {megabytes(status.diskBytes)}{' '}
+                on disk
               </span>
             </p>
-            {status.state === 'running' || status.state === 'starting' ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void act(stopAnimeEngine, "Couldn't stop the anime engine.")}
-                className={button}
-              >
-                Stop
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void act(startAnimeEngine, "Couldn't start the anime engine.")}
-                className={button}
-              >
-                Start
-              </button>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {status.state === 'running' || status.state === 'starting' ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(stopAnimeEngine, "Couldn't stop the anime engine.")}
+                  className={button}
+                >
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(startAnimeEngine, "Couldn't start the anime engine.")}
+                  className={button}
+                >
+                  Start
+                </button>
+              )}
+              {status.update ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void act(updateAnimeEngine, "Couldn't start the update.")}
+                  className={button}
+                >
+                  Update to {status.update.version}
+                  {typeof status.update.downloadBytes === 'number' &&
+                  status.update.downloadBytes > 0
+                    ? ` (${compactSize(status.update.downloadBytes)})`
+                    : ''}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void act(checkAnimeEngineUpdates, "Couldn't check for updates.", (next) =>
+                      next.update ? undefined : 'You have the latest versions.',
+                    )
+                  }
+                  className={button}
+                >
+                  Check for updates
+                </button>
+              )}
+            </div>
           </div>
           {status.state === 'error' && (
             <div role="alert" className="space-y-1">
@@ -233,6 +282,18 @@ export function AnimeEngine() {
             />
             Start with the server
           </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={status.autoUpdate !== false}
+              disabled={busy}
+              onChange={(event) => {
+                const next = event.target.checked;
+                void act(() => setAnimeEngineAutoUpdate(next), "Couldn't save that.");
+              }}
+            />
+            Update automatically when there’s a new version
+          </label>
           <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-3">
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
@@ -246,14 +307,19 @@ export function AnimeEngine() {
               type="button"
               disabled={busy}
               onClick={() =>
-                void act(() => removeAnimeEngine(keepData), "Couldn't remove the anime engine.")
+                void act(() => removeAnimeEngine(keepData), "Couldn't uninstall the anime engine.")
               }
               className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive disabled:opacity-50"
             >
-              Remove
+              Uninstall
             </button>
           </div>
         </div>
+      )}
+      {message && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {message}
+        </p>
       )}
     </div>
   );

@@ -109,6 +109,8 @@ model chapter {
 model category {
   id             String           @id @default(cuid())
   user_id        String?
+  /// What media kind this category holds: one of ContentKind (packages/types) — `manga` or `anime`.
+  kind           String           @default("manga")
   name           String
   key            String
   created_at     DateTime         @default(now())
@@ -117,7 +119,7 @@ model category {
   manga_category manga_category[]
   user_manga_category user_manga_category[]
 
-  @@unique([user_id, key])
+  @@unique([user_id, kind, key])
   @@map("categories")
 }
 
@@ -219,6 +221,8 @@ model manga_override {
   status      String?
   /// `/cache-assets/<key>` under the server's thumbnails folder, like caches.thumbnail_url.
   cover_path  String?
+  /// The AniList entry this reader picked; 0 means "don't use AniList", null finds it itself.
+  anilist_id  Int?
   updated_at  DateTime @updatedAt
   manga       manga    @relation(fields: [manga_id], references: [id], onDelete: Cascade)
   user        user?    @relation(fields: [user_id], references: [id], onDelete: Cascade)

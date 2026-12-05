@@ -1,4 +1,4 @@
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 /**
  * The contract every tracker service (AniList, MyAnimeList, Kitsu, ...) implements — keeping this
  * tracker-agnostic means adding a tracker is a new file behind this interface, not a
@@ -69,6 +69,8 @@ export interface TrackerAdapter {
   /** Display name, used in the settings UI and in error messages. */
   label: string;
   authKind: TrackerAuthKind;
+  /** Media kinds this tracker can search and sync (e.g. ['manga', 'anime'] or ['manga']). */
+  supportedKinds: readonly ContentKind[];
   /** False when the server is missing configuration this tracker needs (OAuth client
    * id/secret/redirect URI) — the UI shows it as unavailable instead of offering a
    * Connect button that can only fail. Must not throw. */
@@ -86,17 +88,40 @@ export interface TrackerAdapter {
    * no refresh grant at all) — tracker.service.ts falls back to asking the user to
    * reconnect once such a token expires, rather than calling a method that doesn't exist. */
   refreshTokens?(refreshToken: string): Promise<TrackerRefreshResult>;
-  searchMedia(accessToken: string, query: string): Promise<TrackerMediaSearchResult[]>;
-  getProgress(accessToken: string, mediaId: string): Promise<TrackerProgress | null>;
-  updateProgress(accessToken: string, mediaId: string, progress: number): Promise<void>;
-  updateStatus(accessToken: string, mediaId: string, status: string): Promise<void>;
+  searchMedia(
+    accessToken: string,
+    query: string,
+    kind?: ContentKind,
+  ): Promise<TrackerMediaSearchResult[]>;
+  getProgress(
+    accessToken: string,
+    mediaId: string,
+    kind?: ContentKind,
+  ): Promise<TrackerProgress | null>;
+  updateProgress(
+    accessToken: string,
+    mediaId: string,
+    progress: number,
+    kind?: ContentKind,
+  ): Promise<void>;
+  updateStatus(
+    accessToken: string,
+    mediaId: string,
+    status: string,
+    kind?: ContentKind,
+  ): Promise<void>;
   /** `score` is this app's normalized 0-100 scale — the adapter converts to whatever
    * native scale the tracker actually uses before sending it. */
-  updateScore(accessToken: string, mediaId: string, score: number): Promise<void>;
+  updateScore(
+    accessToken: string,
+    mediaId: string,
+    score: number,
+    kind?: ContentKind,
+  ): Promise<void>;
   /** Normalizes this tracker's native status string to this app's shared ShelfStatus —
    * null for a native value with no reasonable local equivalent (e.g. AniList's
    * REPEATING has no "rereading" concept locally, so it's mapped to READING instead of
    * null, but an unrecognized/future value should return null rather than guess). */
-  mapToShelfStatus(nativeStatus: string): ShelfStatus | null;
-  mapFromShelfStatus(shelf: ShelfStatus): string;
+  mapToShelfStatus(nativeStatus: string, kind?: ContentKind): ShelfStatus | null;
+  mapFromShelfStatus(shelf: ShelfStatus, kind?: ContentKind): string;
 }

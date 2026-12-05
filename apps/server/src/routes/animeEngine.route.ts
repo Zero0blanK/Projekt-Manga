@@ -4,15 +4,23 @@ import { suwayomiEngineRemoveQuerySchema } from '@projekt-manga/schemas';
 import { requireAdmin } from '../middleware/admin.middleware.js';
 import { validateBody, validateQuery } from '../middleware/validate.middleware.js';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
-import { DuplicateResourceError, UpstreamError } from '../utils/customErrors.js';
+import {
+  DuplicateResourceError,
+  ServiceUnavailableError,
+  UpstreamError,
+  ValidationError,
+} from '../utils/customErrors.js';
+import { EngineDownloadError } from '../services/suwayomi/engine/download.js';
 import {
   animeEngineStatus,
   cancelAnimeEngineInstall,
+  checkAnimeEngineUpdates,
   installAnimeEngine,
   removeAnimeEngine,
-  setAnimeEngineStartWithServer,
+  setAnimeEngineSettings,
   startAnimeEngine,
   stopAnimeEngine,
+  updateAnimeEngine,
 } from '../services/animeEngine/managed.js';
 
 /**
@@ -23,7 +31,12 @@ import {
 const router = express.Router();
 router.use(requireAdmin);
 
-const settingsSchema = z.object({ start_with_server: z.boolean() }).strict();
+const settingsSchema = z
+  .object({ start_with_server: z.boolean().optional(), auto_update: z.boolean().optional() })
+  .strict()
+  .refine((body) => body.start_with_server !== undefined || body.auto_update !== undefined, {
+    message: 'Nothing to change',
+  });
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const handle =
@@ -50,7 +63,14 @@ router.post(
     if (!status.supported) {
       throw new DuplicateResourceError('The anime engine is not available on this platform');
     }
-    installAnimeEngine();
+    try {
+      installAnimeEngine();
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new DuplicateResourceError(error.message);
+      }
+      throw error;
+    }
     return sendStatus(res, 202, 'Downloading the anime engine');
   }),
 );
@@ -60,6 +80,43 @@ router.post(
   handle(async (_req, res) => {
     cancelAnimeEngineInstall();
     return sendStatus(res, 200, 'Download cancelled');
+  }),
+);
+
+router.post(
+  '/check-updates',
+  handle(async (_req, res) => {
+    try {
+      await checkAnimeEngineUpdates();
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new ServiceUnavailableError(error.message);
+      }
+      throw error;
+    }
+    return sendStatus(res, 200, 'Checked for anime engine updates');
+  }),
+);
+
+router.post(
+  '/update',
+  handle(async (_req, res) => {
+    const status = await animeEngineStatus();
+    if (status.external) {
+      throw new DuplicateResourceError('An anime engine is configured by ANIME_ENGINE_URL');
+    }
+    try {
+      updateAnimeEngine();
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new DuplicateResourceError(error.message);
+      }
+      if (error instanceof Error && /Check for updates first/.test(error.message)) {
+        throw new ValidationError(error.message);
+      }
+      throw error;
+    }
+    return sendStatus(res, 202, 'Updating the anime engine');
   }),
 );
 
@@ -87,8 +144,11 @@ router.put(
   '/settings',
   validateBody(settingsSchema),
   handle(async (req, res) => {
-    const { start_with_server } = req.validated as z.infer<typeof settingsSchema>;
-    await setAnimeEngineStartWithServer(start_with_server);
+    const body = req.validated as z.infer<typeof settingsSchema>;
+    await setAnimeEngineSettings({
+      startWithServer: body.start_with_server,
+      autoUpdate: body.auto_update,
+    });
     return sendStatus(res, 200, 'Anime engine settings saved');
   }),
 );

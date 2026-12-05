@@ -1,15 +1,21 @@
 import type {
   AnimeSource,
   Chapters,
+  EpisodeAudioTrack,
+  EpisodeStream,
   EpisodeStreams,
   EpisodeSubtitle,
+  FilterValue,
   MangaDetails,
+  MangaFilter,
   Mangas,
   SourceCapabilities,
   SourceCataloguePage,
   SourcePageRequest,
 } from '@projekt-manga/types';
-import { ANIME_ENGINE_PREFIX, animeEngineRequest } from './client.js';
+import { recoverDemuxedHlsAudioTracks } from '../hlsAudioRecovery.service.js';
+import { ANIME_ENGINE_PREFIX, AnimeEngineError, animeEngineRequest } from './client.js';
+import { toAnimeFilterChanges, toAnimeMangaFilters, type AnimeEngineFilterDto } from './filters.js';
 
 /** A source as the engine lists it (apps/anime-engine Api.kt SourceDto), plus its extension's
  * content warning. Ids are strings: Aniyomi's are 64-bit and would lose digits as numbers. */
@@ -49,7 +55,11 @@ interface VideoDto {
   quality: string;
   headers: Record<string, string>;
   subtitles: Array<{ url: string; lang: string }>;
+  audioTracks?: Array<{ url: string; lang: string }>;
+  audios?: Array<{ url: string; lang: string }>;
 }
+
+const FILTERS_TTL_MS = 10 * 60_000;
 
 /**
  * Aniyomi names a title and an episode by a site path ("/anime/x-y", "?id=3"). This app puts
@@ -108,13 +118,79 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
     };
   };
 
-  const browse = (category: string | undefined, request?: SourcePageRequest) =>
-    page(
+  // An engine installed before v0.2.0 has no GET /sources/{id}/filters (answers 404); later
+  // releases that do expose Aniyomi's AnimeFilterList are picked up automatically here.
+  let filterCache: { at: number; filters: AnimeEngineFilterDto[] } | null = null;
+  const sourceFilters = async (): Promise<AnimeEngineFilterDto[]> => {
+    if (filterCache && Date.now() - filterCache.at < FILTERS_TTL_MS) {
+      return filterCache.filters;
+    }
+    try {
+      const list = await animeEngineRequest<AnimeEngineFilterDto[]>(`${base}/filters`);
+      const normalized = Array.isArray(list) ? list : [];
+      filterCache = { at: Date.now(), filters: normalized };
+      return normalized;
+    } catch (error) {
+      if (error instanceof AnimeEngineError && error.code === 'NOT_FOUND') {
+        filterCache = { at: Date.now(), filters: [] };
+        return [];
+      }
+      return filterCache?.filters ?? [];
+    }
+  };
+
+  const pageWithBody = async (
+    path: string,
+    body: unknown,
+    cursor?: string,
+  ): Promise<SourceCataloguePage> => {
+    const current = pageOf(cursor);
+    const separator = path.includes('?') ? '&' : '?';
+    const result = await animeEngineRequest<PageDto>(`${path}${separator}page=${current}`, {
+      method: 'POST',
+      body,
+    });
+    return {
+      items: result.animes.slice(0, 200).map(toMangas),
+      hasMore: result.hasNextPage && result.animes.length > 0,
+      ...(result.hasNextPage && result.animes.length > 0
+        ? { nextCursor: String(current + 1) }
+        : {}),
+    };
+  };
+
+  const search = async (
+    query: string | undefined,
+    request?: SourcePageRequest,
+    filters?: Record<string, FilterValue>,
+  ): Promise<SourceCataloguePage> => {
+    const hasFilters = Boolean(filters && Object.keys(filters).length > 0);
+    if (hasFilters) {
+      const changes = toAnimeFilterChanges(await sourceFilters(), filters);
+      if (changes.length > 0) {
+        return pageWithBody(
+          `${base}/search`,
+          { query: query?.trim() ?? '', filters: changes },
+          request?.cursor,
+        );
+      }
+    }
+    return page(`${base}/search?q=${encodeURIComponent(query ?? '')}`, request?.cursor);
+  };
+
+  const browse = async (
+    category: string | undefined,
+    request?: SourcePageRequest,
+    filters?: Record<string, FilterValue>,
+  ): Promise<SourceCataloguePage> => {
+    if (filters && Object.keys(filters).length > 0) {
+      return search('', request, filters);
+    }
+    return page(
       `${base}/${category === 'latest' && info.supportsLatest ? 'latest' : 'popular'}`,
       request?.cursor,
     );
-  const search = (query: string | undefined, request?: SourcePageRequest) =>
-    page(`${base}/search?q=${encodeURIComponent(query ?? '')}`, request?.cursor);
+  };
 
   const episodes = async (slug: string): Promise<Chapters[]> => {
     const list = await animeEngineRequest<EpisodeDto[]>(`${base}/episodes`, {
@@ -143,20 +219,23 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
     kind: 'anime',
 
     async getCapabilities(): Promise<SourceCapabilities> {
+      const filters = toAnimeMangaFilters(await sourceFilters());
       return {
         latest: info.supportsLatest,
         search: true,
-        filters: false,
+        filters: filters.length > 0,
         languageFilter: false,
         urlSearch: false,
         nativePagination: true,
       };
     },
-    fetchMangaPage: (category, request) => browse(category, request),
-    searchMangaPage: (query, request) => search(query, request),
+    fetchMangaPage: (category, request, filters) => browse(category, request, filters),
+    searchMangaPage: (query, request, filters) => search(query, request, filters),
     // The offset-paged calls read the engine's pages from the start; only a first page is asked for.
-    fetchManga: async (category) => (await browse(category)).items,
-    searchManga: async (query) => (await search(query)).items,
+    fetchManga: async (category, _pagination, filters) =>
+      (await browse(category, undefined, filters)).items,
+    searchManga: async (query, _pagination, filters) =>
+      (await search(query, undefined, filters)).items,
 
     async fetchMangaDetails(slug: string): Promise<MangaDetails> {
       const url = decodeKey(slug);
@@ -179,7 +258,9 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
     },
     fetchChapters: episodes,
     fetchMangaUpdates: episodes,
-    getFilters: async () => [],
+    async getFilters(): Promise<MangaFilter[]> {
+      return toAnimeMangaFilters(await sourceFilters());
+    },
 
     async fetchEpisodeStreams(episodeId: string): Promise<EpisodeStreams> {
       const videos = await animeEngineRequest<VideoDto[]>(`${base}/videos`, {
@@ -189,23 +270,41 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
         timeoutMs: 120_000,
       });
       const subtitles = new Map<string, EpisodeSubtitle>();
+      const rawStreams: EpisodeStream[] = [];
       for (const video of videos) {
-        for (const track of video.subtitles) {
+        const videoHeaders =
+          video.headers && Object.keys(video.headers).length > 0 ? video.headers : undefined;
+        for (const track of video.subtitles ?? []) {
           if (subtitles.has(track.url)) continue;
           subtitles.set(track.url, {
             url: track.url,
             lang: track.lang,
             format: /\.srt(\?|$)/i.test(track.url) ? 'srt' : 'vtt',
+            ...(videoHeaders ? { headers: videoHeaders } : {}),
           });
         }
-      }
-      return {
-        streams: videos.map((video) => ({
+        const rawAudios = video.audioTracks ?? video.audios ?? [];
+        const audioTracks: EpisodeAudioTrack[] = rawAudios
+          .filter((track) => Boolean(track?.url))
+          .map((track) => ({
+            url: track.url,
+            lang: track.lang || 'Audio',
+            ...(videoHeaders ? { headers: videoHeaders } : {}),
+          }));
+        rawStreams.push({
           url: video.url,
-          type: /\.m3u8(\?|$)/i.test(video.url) ? 'hls' : 'mp4',
+          type:
+            /\.m3u8(\?|$)/i.test(video.url) || video.url.toLowerCase().includes('.m3u8')
+              ? 'hls'
+              : 'mp4',
           quality: video.quality || undefined,
           headers: video.headers,
-        })),
+          ...(audioTracks.length > 0 ? { audioTracks } : {}),
+        });
+      }
+      const streams = await recoverDemuxedHlsAudioTracks(id, rawStreams);
+      return {
+        streams,
         subtitles: [...subtitles.values()],
       };
     },

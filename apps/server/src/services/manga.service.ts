@@ -14,7 +14,7 @@ import {
 import thumbnailQueue from '../workers/thumbnailSync.js';
 import cacheRepository from '../repositories/cache.repository.js';
 import storage from '../utils/storage.js';
-import type { GetMangaOptions, AddMangaPayload } from '@projekt-manga/types';
+import { isContentKind, type GetMangaOptions, type AddMangaPayload } from '@projekt-manga/types';
 import verifiedSource from './verifiedSource.service.js';
 
 const getManga = async (options: GetMangaOptions, user_id?: string) => {
@@ -123,18 +123,26 @@ const deleteManga = async (manga_id: string, user_id?: string) => {
 };
 
 const assertOwnCategory = async (category_id: string, user_id?: string) => {
-  if (!(await categoryRepository.getCategoryById(category_id, user_id ?? null))) {
+  const category = await categoryRepository.getCategoryById(category_id, user_id ?? null);
+  if (!category) {
     throw new NotFoundError('Category not found');
   }
+  return category;
 };
 
 const addMangaToCategory = async (manga_slug: string, category_id: string, user_id?: string) => {
   try {
-    await assertOwnCategory(category_id, user_id);
+    const category = await assertOwnCategory(category_id, user_id);
     const manga = await mangaRepository.getMangaIdBySlug(manga_slug);
 
     if (!manga) {
       throw new MangaNotFoundError('Manga not found');
+    }
+
+    const mangaKind = isContentKind(manga.kind) ? manga.kind : 'manga';
+    const categoryKind = isContentKind(category.kind) ? category.kind : 'manga';
+    if (mangaKind !== categoryKind) {
+      throw new ValidationError(`Cannot assign a ${mangaKind} title to a ${categoryKind} category`);
     }
 
     const mangaCategory = user_id

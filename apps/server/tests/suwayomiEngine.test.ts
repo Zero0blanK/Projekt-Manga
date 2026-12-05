@@ -31,9 +31,11 @@ import {
 import {
   enginePaths,
   readRecord,
+  renameWithRetry,
   setEngineRootForTests,
 } from '../src/services/suwayomi/engine/layout.js';
 import {
+  flareSolverrRelease as publishedFlareSolverr,
   runtimePlatform,
   type FlareSolverrRelease,
   type ServerRelease,
@@ -49,7 +51,12 @@ import {
 import { isSafeEntryName } from '../src/services/suwayomi/engine/unpack.js';
 import { suwayomiGraphql } from '../src/services/suwayomi/client.js';
 // Registers the running engine as the built-in connection, as server.ts does at start.
-import '../src/services/suwayomi/engine/index.js';
+import {
+  checkEngineUpdates,
+  engineStatus,
+  updateBuiltInEngine,
+  updateEngineSettings,
+} from '../src/services/suwayomi/engine/index.js';
 import {
   readSuwayomiConnection,
   saveSuwayomiSettings,
@@ -127,7 +134,7 @@ afterEach(async () => {
   setSuwayomiSettingsFileForTests(null);
   if (originalKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
   else process.env.TOKEN_ENCRYPTION_KEY = originalKey;
-  await fsp.rm(root, { recursive: true, force: true });
+  await fsp.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 /** The system tar (bsdtar in System32 on Windows), for building a test runtime archive. */
@@ -179,6 +186,27 @@ function useMirrorForGithub() {
     allowHttp: true,
   });
 }
+
+describe('moving downloads into place', () => {
+  const busy = (code: string) => Object.assign(new Error(code), { code });
+
+  it('retries a rename Windows reports busy, and gives up at once on anything else', async () => {
+    const rename = vi
+      .spyOn(fsp, 'rename')
+      .mockRejectedValueOnce(busy('EPERM'))
+      .mockRejectedValueOnce(busy('EBUSY'))
+      .mockResolvedValueOnce(undefined);
+    try {
+      await renameWithRetry('from', 'to');
+      expect(rename).toHaveBeenCalledTimes(3);
+      rename.mockClear().mockRejectedValueOnce(busy('ENOENT'));
+      await expect(renameWithRetry('from', 'to')).rejects.toThrow('ENOENT');
+      expect(rename).toHaveBeenCalledTimes(1);
+    } finally {
+      rename.mockRestore();
+    }
+  });
+});
 
 describe('engine config', () => {
   const config = { port: 4321, username: 'u', password: 'p"w' };
@@ -295,6 +323,186 @@ describe('installing the engine', () => {
   );
 
   it.skipIf(!runtimePlatform())(
+    'updates itself when a check finds a newer engine, unless that is turned off',
+    { timeout: 30_000 },
+    async () => {
+      const runtime = await runtimeRelease('21.0.1');
+      const v2 = serverRelease('v2');
+      const answer = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      setEngineDownloadsForTests({
+        hosts: ['127.0.0.1', 'github.com', 'api.github.com', 'api.adoptium.net'],
+        allowHttp: true,
+        fetch: async (url, init) => {
+          if (url.hostname === 'api.github.com') {
+            return answer({
+              tag_name: 'v2',
+              assets: [{ name: v2.asset, size: v2.size, digest: `sha256:${v2.sha256}` }],
+            });
+          }
+          if (url.hostname === 'api.adoptium.net') {
+            return answer([
+              {
+                release_name: '21.0.1',
+                binary: {
+                  package: {
+                    name: 'jre.tar.gz',
+                    link: 'https://github.com/runtime-21.0.1.tar.gz',
+                    checksum: runtime.sha256,
+                    size: runtime.size,
+                  },
+                },
+              },
+            ]);
+          }
+          const local = new URL(url.pathname + url.search, mirrorUrl);
+          return fetch(url.hostname === 'github.com' ? local : url, init);
+        },
+      });
+      await installEngine({ server: serverRelease('v1'), runtime });
+      expect((await engineStatus()).autoUpdate).toBe(true);
+
+      // Off: the check only offers v2.
+      await updateEngineSettings({ autoUpdate: false });
+      expect(await checkEngineUpdates()).toEqual({
+        server: 'v2',
+        runtime: '21.0.1',
+        flareSolverr: null,
+      });
+      expect((await engineStatus()).state).not.toBe('downloading');
+      expect(readRecord()?.active.server).toBe('v1');
+
+      // On (the default): the check installs it.
+      await updateEngineSettings({ autoUpdate: true });
+      await checkEngineUpdates();
+      await vi.waitFor(
+        async () => {
+          expect((await engineStatus()).state).not.toBe('downloading');
+          expect(readRecord()?.active.server).toBe('v2');
+        },
+        { timeout: 20_000, interval: 25 },
+      );
+      expect(readRecord()?.active.server).toBe('v2');
+      const status = await engineStatus();
+      expect(status.update).toBeNull();
+      expect(status.error).toBeNull();
+      expect(status.autoUpdate).toBe(true);
+    },
+  );
+
+  it.skipIf(!runtimePlatform() || !publishedFlareSolverr())(
+    'offers a newer FlareSolverr with the engine updates, installs it and removes the old one',
+    { timeout: 30_000 },
+    async () => {
+      const runtime = await runtimeRelease('21.0.1');
+      // The engine itself stays on v1 at first; only FlareSolverr has a newer release.
+      const v1 = serverRelease('v1');
+      let latestServer = v1;
+      const asset = publishedFlareSolverr()!.asset;
+      let newer = await flareSolverrRelease('v9.0.0', asset);
+      const answer = (body: unknown) =>
+        new Response(JSON.stringify(body), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      setEngineDownloadsForTests({
+        hosts: ['127.0.0.1', 'github.com', 'api.github.com', 'api.adoptium.net'],
+        allowHttp: true,
+        fetch: async (url, init) => {
+          if (url.hostname === 'api.github.com') {
+            return url.pathname.includes('FlareSolverr')
+              ? answer({
+                  tag_name: newer.version,
+                  assets: [{ name: asset, size: newer.size, digest: `sha256:${newer.sha256}` }],
+                })
+              : answer({
+                  tag_name: latestServer.version,
+                  assets: [
+                    {
+                      name: latestServer.asset,
+                      size: latestServer.size,
+                      digest: `sha256:${latestServer.sha256}`,
+                    },
+                  ],
+                });
+          }
+          if (url.hostname === 'api.adoptium.net') {
+            return answer([
+              {
+                release_name: '21.0.1',
+                binary: {
+                  package: {
+                    name: 'jre.tar.gz',
+                    link: 'https://github.com/runtime-21.0.1.tar.gz',
+                    checksum: runtime.sha256,
+                    size: runtime.size,
+                  },
+                },
+              },
+            ]);
+          }
+          const local = new URL(url.pathname + url.search, mirrorUrl);
+          return fetch(url.hostname === 'github.com' ? local : url, init);
+        },
+      });
+      await installEngine({ server: v1, runtime });
+      // Without FlareSolverr installed, its releases aren't looked at.
+      await updateEngineSettings({ autoUpdate: false, flareSolverrAutoUpdate: false });
+      expect(await checkEngineUpdates()).toBeNull();
+
+      await installFlareSolverr({ release: await flareSolverrRelease('v3.5.2', asset) });
+      expect(await checkEngineUpdates()).toEqual({
+        server: 'v1',
+        runtime: '21.0.1',
+        flareSolverr: 'v9.0.0',
+      });
+      expect((await engineStatus()).update?.flareSolverr).toBe('v9.0.0');
+
+      // Its own "Update automatically" is off, so the check only offered it.
+      expect(readRecord()?.flareSolverr).toBe('v3.5.2');
+
+      updateBuiltInEngine();
+      await vi.waitFor(
+        async () => {
+          expect((await engineStatus()).state).not.toBe('downloading');
+          expect(fs.existsSync(enginePaths.flareSolverrDir('v3.5.2'))).toBe(false);
+        },
+        { timeout: 20_000, interval: 25 },
+      );
+      expect(readRecord()?.flareSolverr).toBe('v9.0.0');
+      expect(readRecord()?.active.server).toBe('v1');
+      expect(fs.existsSync(enginePaths.flareSolverrExe('v9.0.0'))).toBe(true);
+      const status = await engineStatus();
+      expect(status.update).toBeNull();
+      expect(status.error).toBeNull();
+
+      // FlareSolverr's own setting on, the engine's off: a check installs FlareSolverr only,
+      // and the newer engine stays on offer.
+      await updateEngineSettings({ flareSolverrAutoUpdate: true });
+      expect((await engineStatus()).cloudflareBypass.autoUpdate).toBe(true);
+      newer = await flareSolverrRelease('v9.1.0', asset);
+      latestServer = serverRelease('v2');
+      await checkEngineUpdates();
+      await vi.waitFor(
+        async () => {
+          expect((await engineStatus()).state).not.toBe('downloading');
+          expect(readRecord()?.flareSolverr).toBe('v9.1.0');
+        },
+        { timeout: 20_000, interval: 25 },
+      );
+      expect(readRecord()?.active.server).toBe('v1');
+      expect((await engineStatus()).update).toEqual({
+        server: 'v2',
+        runtime: '21.0.1',
+        flareSolverr: null,
+      });
+    },
+  );
+
+  it.skipIf(!runtimePlatform())(
     'removes the engine, keeping its data only when asked',
     async () => {
       useMirrorForGithub();
@@ -310,7 +518,10 @@ describe('installing the engine', () => {
 });
 
 /** A FlareSolverr archive like the published one: its program in a flaresolverr/ folder. */
-async function flareSolverrRelease(version: string): Promise<FlareSolverrRelease> {
+async function flareSolverrRelease(
+  version: string,
+  asset = `flaresolverr-${version}.tar.gz`,
+): Promise<FlareSolverrRelease> {
   const build = path.join(root, `flare-${version}`);
   await fsp.mkdir(path.join(build, 'flaresolverr'), { recursive: true });
   await fsp.writeFile(
@@ -321,8 +532,7 @@ async function flareSolverrRelease(version: string): Promise<FlareSolverrRelease
     ),
     'flaresolverr',
   );
-  const asset = `flaresolverr-${version}.tar.gz`;
-  const archive = path.join(root, asset);
+  const archive = path.join(root, `flare-${version}.tar.gz`);
   tar(['-czf', archive, '-C', build, 'flaresolverr']);
   const body = await fsp.readFile(archive);
   files.set(`/FlareSolverr/FlareSolverr/releases/download/${version}/${asset}`, body);
@@ -382,7 +592,7 @@ describe('the Cloudflare bypass', () => {
   );
 
   it.skipIf(!runtimePlatform())(
-    'installs FlareSolverr beside the engine, and removes it when turned off',
+    'installs FlareSolverr beside the engine, and uninstalls it',
     async () => {
       useMirrorForGithub();
       await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
@@ -391,9 +601,51 @@ describe('the Cloudflare bypass', () => {
       expect(readRecord()?.flareSolverr).toBe('v3.5.2');
       expect(fs.existsSync(enginePaths.flareSolverrExe('v3.5.2'))).toBe(true);
       expect(fs.existsSync(enginePaths.stagingDir())).toBe(false);
+      await updateEngineSettings({ flareSolverrAutoUpdate: false, cloudflareBypass: false });
       await removeFlareSolverr();
-      expect(readRecord()?.flareSolverr).toBeNull();
+      // Gone, and a later install starts on the defaults again.
+      expect(readRecord()).toMatchObject({
+        flareSolverr: null,
+        flareSolverrOff: false,
+        flareSolverrAutoUpdate: true,
+      });
       expect(fs.existsSync(enginePaths.flareSolverrDir('v3.5.2'))).toBe(false);
+    },
+  );
+
+  it.skipIf(!runtimePlatform())(
+    'turns an installed FlareSolverr off and on without removing it',
+    { timeout: 30_000 },
+    async () => {
+      useMirrorForGithub();
+      await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
+      await expect(updateEngineSettings({ cloudflareBypass: true })).rejects.toThrow(
+        'FlareSolverr is not installed',
+      );
+      await installFlareSolverr({ release: await flareSolverrRelease('v3.5.2') });
+      expect((await engineStatus()).cloudflareBypass.enabled).toBe(true);
+
+      await updateEngineSettings({ cloudflareBypass: false });
+      expect((await engineStatus()).cloudflareBypass).toMatchObject({
+        installed: 'v3.5.2',
+        enabled: false,
+      });
+      expect(fs.existsSync(enginePaths.flareSolverrExe('v3.5.2'))).toBe(true);
+      setFlareSolverrLauncherForTests({
+        launcher: () => ({ command: process.execPath, args: [fakeFlareSolverr] }),
+        readyTimeoutMs: 15_000,
+      });
+      try {
+        // Off: the engine starts on the app's own browser check instead.
+        await engineProcess.start();
+        expect(engineProcess.status().flareSolverr.running).toBe(false);
+        await engineProcess.stop();
+      } finally {
+        setFlareSolverrLauncherForTests();
+      }
+
+      await updateEngineSettings({ cloudflareBypass: true });
+      expect((await engineStatus()).cloudflareBypass.enabled).toBe(true);
     },
   );
 

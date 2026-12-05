@@ -92,7 +92,7 @@ export async function applyExternalImportExtras(
     }))
     .filter(({ ids }) => ids.length > 0);
   if (members.length > 0) {
-    actions.mergeCategories(members);
+    actions.mergeCategories(members, 'manga');
     applied.categories = members.length;
   }
 

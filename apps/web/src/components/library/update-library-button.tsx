@@ -1,8 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { useAppState, useSetting } from '@/lib/app-store';
+import { combinedCategoryMembers } from '@/lib/category-preferences';
 import { sendChapterAlert } from '@projekt-manga/api-client';
 import { isQuietHours } from '@/lib/notification-preferences';
 import {
@@ -34,7 +36,16 @@ export function useUpdateLibrary() {
   const quietHoursEnd = useSetting('quietHoursEnd', '07:00') as string;
   const mutedCategories = useSetting(CATEGORY_UPDATE_SETTING.mutedCategories, '') as string;
   const settings = useAppState((state) => state.settings);
-  const categoryMembers = useAppState((state) => state.categoryMembers);
+  const flatCategoryMembers = useAppState((state) => state.categoryMembers);
+  const categoryMembersByKind = useAppState((state) => state.categoryMembersByKind);
+  const categoryMembers = useMemo(
+    () =>
+      combinedCategoryMembers({
+        categoryMembers: flatCategoryMembers,
+        categoryMembersByKind,
+      }),
+    [flatCategoryMembers, categoryMembersByKind],
+  );
   const manga = entriesInGlobalUpdate(library, shelf, updateRules);
   const running = progress !== null;
 
@@ -65,6 +76,7 @@ export function useUpdateLibrary() {
           sourceNotifies: (source) => settings[`notifySource:${source}`] !== false,
           mutedCategories: parseMutedCategories(mutedCategories),
           categoryMembers,
+          shelf,
         },
       );
       if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);

@@ -86,14 +86,25 @@ test('upgrading the legacy slug constraint preserves child records', () => {
         id TEXT PRIMARY KEY, source TEXT NOT NULL, manga_slug TEXT NOT NULL, chapter_id TEXT,
         last_read TEXT NOT NULL DEFAULT ''
       );
-      -- As version 1 created it; later migrations (6: anime_kind) alter it.
+      -- As version 1 created it; later migrations (6: anime_kind, 7: category_kind) alter/rebuild them.
       CREATE TABLE chapter_state (
         chapter_id TEXT PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
         is_read INTEGER NOT NULL DEFAULT 0, is_bookmark INTEGER NOT NULL DEFAULT 0,
         last_page_read INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL
       );
+      CREATE TABLE category (
+        id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, updated_at TEXT NOT NULL
+      );
+      CREATE TABLE manga_category (
+        manga_id TEXT NOT NULL REFERENCES manga(id) ON DELETE CASCADE,
+        category_id TEXT NOT NULL REFERENCES category(id) ON DELETE CASCADE,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (manga_id, category_id)
+      );
       INSERT INTO manga (id, slug, title, source, updated_at) VALUES ('a', '42', 'Title A', 'source-a', '2026-01-01');
       INSERT INTO chapter (id, manga_id) VALUES ('chapter-a', 'a');
+      INSERT INTO category (id, name, updated_at) VALUES ('cat-1', 'Favorites', '2026-01-01');
+      INSERT INTO manga_category (manga_id, category_id, updated_at) VALUES ('a', 'cat-1', '2026-01-01');
     `);
     runMigrations(db);
     assert.deepEqual(
@@ -108,6 +119,23 @@ test('upgrading the legacy slug constraint preserves child records', () => {
     assert.deepEqual(
       { ...db.prepare('SELECT source, manga_slug, source_chapter_key FROM chapter').get() },
       { source: 'source-a', manga_slug: '42', source_chapter_key: 'chapter-a' },
+    );
+    // Version 7: existing categories default to 'manga', keep their links, and allow the
+    // same name for another kind.
+    assert.deepEqual(
+      { ...db.prepare('SELECT id, kind, name FROM category WHERE id = ?').get('cat-1') },
+      { id: 'cat-1', kind: 'manga', name: 'Favorites' },
+    );
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS count FROM manga_category WHERE category_id = ?').get('cat-1')
+        .count,
+      1,
+    );
+    db.prepare('INSERT INTO category (id, kind, name, updated_at) VALUES (?, ?, ?, ?)').run(
+      'cat-2',
+      'anime',
+      'Favorites',
+      new Date().toISOString(),
     );
     db.prepare(
       'INSERT INTO manga (id, slug, title, source, updated_at) VALUES (?, ?, ?, ?, ?)',

@@ -1,16 +1,21 @@
 import express from 'express';
 import categoryController from '../controllers/category.controller.js';
-import { validateBody } from '../middleware/validate.middleware.js';
-import { categoryImportBodySchema, categoryNameBodySchema } from '@projekt-manga/schemas';
+import { validateBody, validateQuery } from '../middleware/validate.middleware.js';
+import {
+  categoryCreateBodySchema,
+  categoryImportBodySchema,
+  categoryNameBodySchema,
+  categoryQuerySchema,
+} from '@projekt-manga/schemas';
 
 const router = express.Router();
 
-router.get('/', categoryController.getCategory);
+router.get('/', validateQuery(categoryQuerySchema), categoryController.getCategory);
 // Fixed paths, ordered before `/:category_id` so "state" is never read as an id.
-router.get('/state', categoryController.getCategoryState);
+router.get('/state', validateQuery(categoryQuerySchema), categoryController.getCategoryState);
 router.post('/import', validateBody(categoryImportBodySchema), categoryController.importCategories);
 router.get('/:category_id', categoryController.getCategoryById);
-router.post('/add', validateBody(categoryNameBodySchema), categoryController.addCategory);
+router.post('/add', validateBody(categoryCreateBodySchema), categoryController.addCategory);
 router.put(
   '/update/:category_id',
   validateBody(categoryNameBodySchema),

@@ -103,6 +103,9 @@ export const putEngineSettings = handle(async (req, res) => {
   await updateEngineSettings({
     memoryMb: body.memory_mb,
     startWithServer: body.start_with_server,
+    autoUpdate: body.auto_update,
+    cloudflareBypass: body.cloudflare_bypass,
+    flareSolverrAutoUpdate: body.flaresolverr_auto_update,
   });
   await sendStatus(res);
 });

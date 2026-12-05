@@ -1,3 +1,6 @@
+import type { ShelfStatus } from '@/lib/app-store';
+import { parseShelfRuleKey } from '@/lib/category-preferences';
+
 /** Settings › Library › Library updates, per category. Both are JSON strings,
  * because settings hold primitives only. */
 export const CATEGORY_UPDATE_SETTING = {
@@ -49,6 +52,18 @@ export function parseMutedCategories(raw: unknown): string[] {
 }
 
 type Members = Readonly<Record<string, readonly string[] | undefined>> | undefined;
+type ShelfMap = Partial<Record<string, ShelfStatus>> | undefined;
+
+function matchesRuleCategory(
+  mangaId: string,
+  name: string,
+  categoryMembers: Members,
+  shelf?: ShelfMap,
+): boolean {
+  const shelfStatus = parseShelfRuleKey(name);
+  if (shelfStatus !== null) return shelf?.[mangaId] === shelfStatus;
+  return categoryMembers?.[name]?.includes(mangaId) ?? false;
+}
 
 /**
  * How often a title is checked. A title in categories that set an interval uses the
@@ -62,13 +77,18 @@ export function resolveUpdateIntervalHours(
     sourceMinimumHours?: number | null;
     categoryIntervals: Readonly<Record<string, number>>;
     categoryMembers: Members;
+    shelf?: ShelfMap;
   },
 ): number {
   const globalHours = clampIntervalHours(options.globalHours) ?? 12;
   let categoryHours: number | null = null;
   for (const [name, hours] of Object.entries(options.categoryIntervals)) {
     const clamped = clampIntervalHours(hours);
-    if (clamped === null || !options.categoryMembers?.[name]?.includes(mangaId)) continue;
+    if (
+      clamped === null ||
+      !matchesRuleCategory(mangaId, name, options.categoryMembers, options.shelf)
+    )
+      continue;
     categoryHours = categoryHours === null ? clamped : Math.min(categoryHours, clamped);
   }
   const minimum = clampIntervalHours(options.sourceMinimumHours) ?? MIN_UPDATE_INTERVAL_HOURS;
@@ -80,8 +100,9 @@ export function isNotificationMuted(
   mangaId: string,
   mutedCategories: readonly string[],
   categoryMembers: Members,
+  shelf?: ShelfMap,
 ): boolean {
-  return mutedCategories.some((name) => categoryMembers?.[name]?.includes(mangaId));
+  return mutedCategories.some((name) => matchesRuleCategory(mangaId, name, categoryMembers, shelf));
 }
 
 export type UpdateBucket<T> = { source: string; intervalHours: number; entries: T[] };
@@ -98,6 +119,7 @@ export function updateBuckets<T extends { id: string; source: string }>(
     sourceMinimumHours: (source: string) => number | null;
     categoryIntervals: Readonly<Record<string, number>>;
     categoryMembers: Members;
+    shelf?: ShelfMap;
   },
 ): Map<string, UpdateBucket<T>> {
   const buckets = new Map<string, UpdateBucket<T>>();
@@ -109,6 +131,7 @@ export function updateBuckets<T extends { id: string; source: string }>(
       sourceMinimumHours,
       categoryIntervals: {},
       categoryMembers: undefined,
+      shelf: undefined,
     });
     const key = intervalHours === defaultHours ? entry.source : `${entry.source}@${intervalHours}h`;
     const bucket = buckets.get(key);
@@ -127,13 +150,19 @@ export function notifiableTitles(
     sourceNotifies: (source: string) => boolean;
     mutedCategories: readonly string[];
     categoryMembers: Members;
+    shelf?: ShelfMap;
   },
 ): Array<[mangaId: string, count: number]> {
   return Object.entries(foundByManga).filter(([mangaId, count]) => {
     if (count <= 0) return false;
     const source = options.sourceOf(mangaId);
     if (source !== undefined && !options.sourceNotifies(source)) return false;
-    return !isNotificationMuted(mangaId, options.mutedCategories, options.categoryMembers);
+    return !isNotificationMuted(
+      mangaId,
+      options.mutedCategories,
+      options.categoryMembers,
+      options.shelf,
+    );
   });
 }
 
@@ -145,13 +174,17 @@ export function notifiableNewChapters(
     sourceNotifies: (source: string) => boolean;
     mutedCategories: readonly string[];
     categoryMembers: Members;
+    shelf?: ShelfMap;
   },
 ): number {
   let total = 0;
   for (const [mangaId, count] of Object.entries(foundByManga)) {
     const source = options.sourceOf(mangaId);
     if (source !== undefined && !options.sourceNotifies(source)) continue;
-    if (isNotificationMuted(mangaId, options.mutedCategories, options.categoryMembers)) continue;
+    if (
+      isNotificationMuted(mangaId, options.mutedCategories, options.categoryMembers, options.shelf)
+    )
+      continue;
     total += count;
   }
   return total;

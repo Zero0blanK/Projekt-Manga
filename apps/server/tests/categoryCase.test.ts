@@ -139,12 +139,25 @@ describe('category ownership', () => {
     ).rejects.toThrow();
   });
 
-  it('refuses a duplicate in the anonymous list', async () => {
-    await prisma.category.create({ data: { key: 'comedy', name: 'Comedy' } });
+  it('refuses a duplicate in the anonymous list within the same kind', async () => {
+    await prisma.category.create({ data: { key: 'comedy', name: 'Comedy', kind: 'manga' } });
 
     await expect(
-      prisma.category.create({ data: { key: 'comedy', name: 'COMEDY' } }),
+      prisma.category.create({ data: { key: 'comedy', name: 'COMEDY', kind: 'manga' } }),
     ).rejects.toThrow();
+  });
+
+  it('allows the same key across different kinds for both accounts and anonymous', async () => {
+    await prisma.category.create({
+      data: { user_id: 'ann', key: 'favorites', name: 'Favorites', kind: 'manga' },
+    });
+    await prisma.category.create({
+      data: { user_id: 'ann', key: 'favorites', name: 'Favorites', kind: 'anime' },
+    });
+    await prisma.category.create({ data: { key: 'favorites', name: 'Favorites', kind: 'manga' } });
+    await prisma.category.create({ data: { key: 'favorites', name: 'Favorites', kind: 'anime' } });
+
+    expect(await prisma.category.count({ where: { key: 'favorites' } })).toBe(4);
   });
 
   it('removes an account’s categories with the account', async () => {

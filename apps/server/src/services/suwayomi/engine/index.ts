@@ -4,12 +4,19 @@ import {
   notifySuwayomiConnectionChange,
   setBuiltInConnectionProvider,
 } from '../settings.js';
-import { latestRuntime, latestServerRelease, type RuntimeRelease } from './download.js';
+import {
+  latestFlareSolverrRelease,
+  latestRuntime,
+  latestServerRelease,
+  type RuntimeRelease,
+} from './download.js';
 import {
   installEngine,
   installFlareSolverr,
+  pruneFlareSolverr,
   removeEngine,
   removeFlareSolverr,
+  type InstallOptions,
   type InstallProgress,
 } from './install.js';
 import {
@@ -28,6 +35,7 @@ import {
   PINNED_SERVER,
   flareSolverrRelease,
   runtimePlatform,
+  type FlareSolverrRelease,
   type ServerRelease,
 } from './manifest.js';
 import { engineProcess, stopFlareSolverrLeftovers } from './process.js';
@@ -45,6 +53,8 @@ export type EngineStatusState =
 export interface EngineUpdateOffer {
   server: string;
   runtime: string;
+  /** A newer FlareSolverr, when it is installed and one is out. */
+  flareSolverr: string | null;
 }
 
 export interface EngineStatus {
@@ -60,13 +70,18 @@ export interface EngineStatus {
   diskBytes: number;
   memoryMb: number | null;
   startWithServer: boolean | null;
+  autoUpdate: boolean | null;
   licenses: typeof LICENSES;
   /** FlareSolverr, which passes Cloudflare checks for the engine's sources. */
   cloudflareBypass: {
     /** Whether FlareSolverr publishes a build for this computer. */
     supported: boolean;
-    /** Its installed version; set means the bypass is on. */
+    /** Its installed version, or null when it isn't installed. */
     installed: string | null;
+    /** Installed and turned on, so it runs with the engine. */
+    enabled: boolean;
+    /** Whether a newer FlareSolverr installs by itself; null without the engine. */
+    autoUpdate: boolean | null;
     running: boolean;
     error: string | null;
     downloadBytes: number | null;
@@ -76,7 +91,11 @@ export interface EngineStatus {
 
 let download: { controller: AbortController; progress: InstallProgress | null } | null = null;
 let downloadError: string | null = null;
-let offer: { server: ServerRelease; runtime: RuntimeRelease } | null = null;
+let offer: {
+  server: ServerRelease;
+  runtime: RuntimeRelease;
+  flareSolverr: FlareSolverrRelease | null;
+} | null = null;
 
 const listeners = new Set<() => void>();
 
@@ -121,16 +140,25 @@ export async function engineStatus(): Promise<EngineStatus> {
     installed: record?.active ?? null,
     download: download?.progress ?? null,
     update:
-      offer && record ? { server: offer.server.version, runtime: offer.runtime.version } : null,
+      offer && record
+        ? {
+            server: offer.server.version,
+            runtime: offer.runtime.version,
+            flareSolverr: offer.flareSolverr?.version ?? null,
+          }
+        : null,
     error: downloadError ?? runtime.error,
     lastLines: runtime.state === 'error' ? runtime.lastLines : [],
     diskBytes: await folderSize(engineRoot()),
     memoryMb: record?.memoryMb ?? null,
     startWithServer: record?.startWithServer ?? null,
+    autoUpdate: record?.autoUpdate ?? null,
     licenses: LICENSES,
     cloudflareBypass: {
       supported: flareSolverrRelease() !== null,
       installed: record?.flareSolverr ?? null,
+      enabled: Boolean(record?.flareSolverr) && !record?.flareSolverrOff,
+      autoUpdate: record ? record.flareSolverrAutoUpdate !== false : null,
       running: runtime.flareSolverr.running,
       error: runtime.flareSolverr.error,
       downloadBytes: flareSolverrRelease()?.size ?? null,
@@ -150,7 +178,7 @@ export class EngineBusyError extends Error {
 function runDownload(
   options: { server?: ServerRelease; runtime?: RuntimeRelease },
   afterwards: () => Promise<void>,
-  work: typeof installEngine | typeof installFlareSolverr = installEngine,
+  work: (options: InstallOptions) => Promise<unknown> = installEngine,
 ): void {
   if (download) throw new EngineBusyError();
   const controller = new AbortController();
@@ -186,16 +214,36 @@ export function installBuiltInEngine(): void {
   });
 }
 
-/** Installs the versions "Check for updates" offered, then restarts on them. */
-export function updateBuiltInEngine(): void {
+/**
+ * Installs the versions "Check for updates" offered, then restarts on them: all of them, or
+ * only the parts asked for, as an automatic update does. What isn't installed stays offered.
+ */
+export function updateBuiltInEngine(parts = { engine: true, flareSolverr: true }): void {
   if (!offer) throw new Error('Check for updates first');
   const { server, runtime } = offer;
-  runDownload({ server, runtime }, async () => {
-    if (engineProcess.status().state !== 'stopped') {
-      await engineProcess.stop();
-      await engineProcess.start();
-    }
-  });
+  const record = readRecord();
+  const engineChanged =
+    !record || server.version !== record.active.server || runtime.version !== record.active.runtime;
+  const installEngineNow = engineChanged && parts.engine;
+  const flareSolverr = parts.flareSolverr ? offer.flareSolverr : null;
+  const left = offer.flareSolverr && !parts.flareSolverr ? offer.flareSolverr : null;
+  const rest =
+    (engineChanged && !parts.engine) || left ? { server, runtime, flareSolverr: left } : null;
+  runDownload(
+    { server, runtime },
+    async () => {
+      // The FlareSolverr it replaced is removed while nothing runs from it.
+      const wasRunning = engineProcess.status().state !== 'stopped';
+      if (wasRunning) await engineProcess.stop();
+      if (flareSolverr) await pruneFlareSolverr();
+      if (wasRunning) await engineProcess.start();
+    },
+    async (options) => {
+      if (installEngineNow) await installEngine(options);
+      if (flareSolverr) await installFlareSolverr({ ...options, release: flareSolverr });
+      offer = rest;
+    },
+  );
 }
 
 /** Restarts a running engine, so a change to what runs beside it takes effect. */
@@ -212,7 +260,7 @@ export function enableCloudflareBypass(): void {
   runDownload({}, restartIfRunning, installFlareSolverr);
 }
 
-/** Turns the Cloudflare bypass off, removes FlareSolverr and restarts without it. */
+/** Uninstalls FlareSolverr (the bypass goes off) and restarts without it. */
 export async function disableCloudflareBypass(): Promise<void> {
   if (!readRecord()) throw new Error('The extension engine is not installed');
   // Stopped first: Windows can't delete the files of a program that is running.
@@ -230,18 +278,41 @@ export function cancelEngineDownload(): boolean {
   return true;
 }
 
-/** Compares the installed versions with the latest releases. Never installs anything. */
+/** Compares the installed versions with the latest releases, and installs newer ones when
+ * the reader left "Update automatically" on. */
 export async function checkEngineUpdates(): Promise<EngineUpdateOffer | null> {
+  if (download) return null;
   const record = readRecord();
   const platform = runtimePlatform();
   if (!record || !platform) return null;
-  const [server, runtime] = await Promise.all([latestServerRelease(), latestRuntime(platform)]);
-  offer =
-    server.version !== record.active.server || runtime.version !== record.active.runtime
-      ? { server, runtime }
+  const installedFlareSolverr = record.flareSolverr ? flareSolverrRelease() : null;
+  const [server, runtime, latestFlareSolverr] = await Promise.all([
+    latestServerRelease(),
+    latestRuntime(platform),
+    installedFlareSolverr ? latestFlareSolverrRelease(installedFlareSolverr) : null,
+  ]);
+  const flareSolverr =
+    latestFlareSolverr && latestFlareSolverr.version !== record.flareSolverr
+      ? latestFlareSolverr
       : null;
-  changed();
-  return offer ? { server: server.version, runtime: runtime.version } : null;
+  const engineChanged =
+    server.version !== record.active.server || runtime.version !== record.active.runtime;
+  offer = engineChanged || flareSolverr ? { server, runtime, flareSolverr } : null;
+  const found = offer
+    ? {
+        server: server.version,
+        runtime: runtime.version,
+        flareSolverr: flareSolverr?.version ?? null,
+      }
+    : null;
+  // Each part updates by itself only when its own "Update automatically" is on.
+  const auto = {
+    engine: engineChanged && record.autoUpdate,
+    flareSolverr: Boolean(flareSolverr) && record.flareSolverrAutoUpdate !== false,
+  };
+  if ((auto.engine || auto.flareSolverr) && !download) updateBuiltInEngine(auto);
+  else changed();
+  return found;
 }
 
 export async function startBuiltInEngine(): Promise<void> {
@@ -266,6 +337,10 @@ export async function removeBuiltInEngine(options: { keepData: boolean }): Promi
 export async function updateEngineSettings(settings: {
   memoryMb?: number;
   startWithServer?: boolean;
+  autoUpdate?: boolean;
+  /** Turns an installed FlareSolverr on or off, keeping its files. */
+  cloudflareBypass?: boolean;
+  flareSolverrAutoUpdate?: boolean;
 }): Promise<void> {
   const record = readRecord();
   if (!record) throw new Error('The extension engine is not installed');
@@ -273,12 +348,22 @@ export async function updateEngineSettings(settings: {
   if (!Number.isInteger(memoryMb) || memoryMb < MIN_MEMORY_MB || memoryMb > MAX_MEMORY_MB) {
     throw new Error(`The memory limit must be ${MIN_MEMORY_MB}-${MAX_MEMORY_MB} MB`);
   }
+  if (settings.cloudflareBypass !== undefined && !record.flareSolverr) {
+    throw new Error('FlareSolverr is not installed');
+  }
+  const flareSolverrOff =
+    settings.cloudflareBypass === undefined ? record.flareSolverrOff : !settings.cloudflareBypass;
   await writeRecord({
     ...record,
     memoryMb,
     startWithServer: settings.startWithServer ?? record.startWithServer,
+    autoUpdate: settings.autoUpdate ?? record.autoUpdate,
+    flareSolverrOff,
+    flareSolverrAutoUpdate: settings.flareSolverrAutoUpdate ?? record.flareSolverrAutoUpdate,
   });
   changed();
+  // FlareSolverr starts and stops with the engine.
+  if (Boolean(flareSolverrOff) !== Boolean(record.flareSolverrOff)) await restartIfRunning();
 }
 
 /** At server start: runs the engine when it is chosen, installed and set to start. */

@@ -196,7 +196,7 @@ export function AlertChannels() {
       {adding ? (
         <form
           aria-label="Add an alert channel"
-          className="space-y-2 rounded-xl border border-border/60 bg-background/40 p-4"
+          className="space-y-3 border-t border-border/50 pt-4"
           onSubmit={(event) => {
             event.preventDefault();
             void add();

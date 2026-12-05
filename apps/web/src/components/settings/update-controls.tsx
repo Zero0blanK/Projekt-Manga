@@ -25,11 +25,24 @@ import {
 
 const POLL_MS = 2000;
 
+function formatCompactSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
 function statusLine(state: UpdateState): string {
   switch (state.status) {
     case 'checking':
       return 'Checking for updates…';
     case 'available':
+      if (
+        state.updateMode === 'patch' &&
+        typeof state.downloadBytes === 'number' &&
+        state.downloadBytes > 0
+      ) {
+        return `Version ${state.availableVersion} is available (${formatCompactSize(state.downloadBytes)} quick update).`;
+      }
       return `Version ${state.availableVersion} is available.`;
     case 'downloading':
       return state.downloadPercent === null

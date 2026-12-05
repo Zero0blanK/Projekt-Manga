@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FilterValue, Mangas } from '@projekt-manga/types';
 import { searchSourceMangaPage } from '@projekt-manga/api-client';
 import type { DisplaySource } from '@/lib/manga-data';
+import { sourceKindOf } from '@/lib/content-kinds';
 import { SourceResultCard } from '@/components/discover/popular-section';
 import { useVisibleSourceResults } from '@/lib/library-titles';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
@@ -13,6 +14,41 @@ import { scheduleSourceSearch } from '@/lib/source-search-queue';
 import { appendSourcePage } from '@/lib/source-pagination';
 import { useSourceFilters, useSourceCapabilities } from '@/lib/library-store';
 import { sourceLanguageValues, useSourceDisplayLanguage } from '@/lib/source-display-language';
+
+/** Settings for the global search across every source. */
+export const GLOBAL_SEARCH_RESULTS_FIRST = 'globalSearchResultsFirst';
+export const GLOBAL_SEARCH_HIDE_EMPTY = 'globalSearchHideEmpty';
+
+export type SearchOutcome = number | 'failed' | null;
+
+/**
+ * The order a global search shows its sources in. With `resultsFirst`, sources that found
+ * something come first (most results first), then those still searching, then the empty
+ * ones, then the failures; ties keep the user's source order. `hideEmpty` drops sources that
+ * finished with nothing, but keeps failures so they can be retried.
+ */
+export function orderSearchSources<T extends { id: string }>(
+  sources: readonly T[],
+  outcomes: Readonly<Record<string, SearchOutcome>>,
+  { resultsFirst, hideEmpty }: { resultsFirst: boolean; hideEmpty: boolean },
+): T[] {
+  const shown = hideEmpty ? sources.filter((source) => outcomes[source.id] !== 0) : [...sources];
+  if (!resultsFirst) return shown;
+  const rank = (outcome: SearchOutcome | undefined) =>
+    typeof outcome === 'number' && outcome > 0
+      ? 0
+      : outcome === null || outcome === undefined
+        ? 1
+        : outcome === 0
+          ? 2
+          : 3;
+  const count = (outcome: SearchOutcome | undefined) => (typeof outcome === 'number' ? outcome : 0);
+  return shown.sort((a, b) => {
+    const left = outcomes[a.id];
+    const right = outcomes[b.id];
+    return rank(left) - rank(right) || count(right) - count(left);
+  });
+}
 
 /** One request's worth of results. Kept small because every page is a live scrape. */
 const PAGE_SIZE = 10;
@@ -25,7 +61,17 @@ const PREFETCH_MARGIN = 1;
  * paginates independently: sources are separate sites with their own latency and result
  * counts, so one slow or exhausted extension never holds up the others.
  */
-export function SourceSearchCarousel({ source, query }: { source: DisplaySource; query: string }) {
+export function SourceSearchCarousel({
+  source,
+  query,
+  onSettled,
+}: {
+  source: DisplaySource;
+  query: string;
+  /** Told how the first page went — a result count, or `'failed'` — once it has loaded,
+   * and `null` while it is (re)loading, so a global search can order and hide sources. */
+  onSettled?: (sourceId: string, outcome: number | 'failed' | null) => void;
+}) {
   const {
     capabilities,
     error: capabilitiesError,
@@ -54,6 +100,20 @@ export function SourceSearchCarousel({ source, query }: { source: DisplaySource;
   const [loadMoreError, setLoadMoreError] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
+
+  // Counts what the reader would see, so a page of only hidden library titles is "empty".
+  const unsearchable = !!capabilities && !capabilities.search;
+  const outcome =
+    failed || capabilitiesError
+      ? 'failed'
+      : unsearchable
+        ? 0
+        : loading
+          ? null
+          : visibleItems.length;
+  useEffect(() => {
+    onSettled?.(source.id, outcome);
+  }, [onSettled, source.id, outcome]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const scrollBehavior = useScrollBehavior();
@@ -281,7 +341,7 @@ export function SourceSearchCarousel({ source, query }: { source: DisplaySource;
                 ))
               : visibleItems.map((m) => (
                   <div key={`${m.source}-${m.id}`} className="w-36 shrink-0">
-                    <SourceResultCard sourceId={source.id} item={m} />
+                    <SourceResultCard sourceId={source.id} item={m} kind={sourceKindOf(source)} />
                   </div>
                 ))}
             {loadingMore && (

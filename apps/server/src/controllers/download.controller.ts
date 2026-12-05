@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import { promises as fsp } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse, HTTPErrorResponse } from '../utils/responseHandlers.js';
 import downloadService from '../services/download.service.js';
@@ -5,6 +8,11 @@ import {
   restoreDownloads as restoreFoundDownloads,
   scanForDownloadsToRestore,
 } from '../services/downloadRestore.service.js';
+import {
+  rewritePlaylistCodecsForCompat,
+  transcodeFileAudioToMp4Opus,
+  transcodeTsSegmentAudioToMp3,
+} from '../services/audioTranscode.service.js';
 import { NotFoundError } from '../utils/customErrors.js';
 import { writeStoredZip } from '../utils/storedZip.js';
 import type {
@@ -222,6 +230,203 @@ const getDownloadedPageFile = async (req: Request, res: Response, next: NextFunc
   }
 };
 
+/**
+ * Returns the offline playback manifest for a downloaded episode, or `null` when the
+ * episode is not downloaded (so `/watch` checks quietly without triggering browser 404s).
+ */
+const getDownloadedEpisodeMedia = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { chapterId } = req.params as { chapterId: string };
+    const media = await downloadService.getDownloadedEpisodeMedia(chapterId);
+    return HTTPSuccessResponse(res, 200, 'Downloaded episode media retrieved', media);
+  } catch (error) {
+    if (error instanceof NotFoundError) {
+      return HTTPSuccessResponse(res, 200, 'Episode is not downloaded', null);
+    }
+    next(error);
+  }
+};
+
+function parseSingleByteRange(header: string, size: number): { start: number; end: number } | null {
+  if (size <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match || (!match[1] && !match[2])) return null;
+
+  let start: number;
+  let end: number;
+
+  if (!match[1]) {
+    const suffix = Number.parseInt(match[2], 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number.parseInt(match[1], 10);
+    end = match[2] ? Math.min(Number.parseInt(match[2], 10), size - 1) : size - 1;
+  }
+
+  if (
+    !Number.isFinite(start) ||
+    !Number.isFinite(end) ||
+    start < 0 ||
+    start >= size ||
+    end < start
+  ) {
+    return null;
+  }
+  return { start, end };
+}
+
+function appendCompatAudioQuery(uri: string): string {
+  const trimmed = uri.trim();
+  if (!trimmed || /[?&]audio=compat(?:&|$)/.test(trimmed)) return trimmed;
+  return trimmed.includes('?') ? `${trimmed}&audio=compat` : `${trimmed}?audio=compat`;
+}
+
+function rewriteOfflinePlaylistForCompat(playlistText: string): string {
+  const withCompatUris = playlistText
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(
+          /URI="([^"]*)"/g,
+          (_match, uri: string) => `URI="${appendCompatAudioQuery(uri)}"`,
+        );
+      }
+      return appendCompatAudioQuery(trimmed);
+    })
+    .join('\n');
+  return rewritePlaylistCodecsForCompat(withCompatUris);
+}
+
+/**
+ * Streams one file belonging to a downloaded episode (`episode.mp4`, `playlist.m3u8`,
+ * `seg_*.ts`, `seg_*.m4s`, `init.mp4`, `sub_*.vtt`) with HTTP `Range` (206 Partial Content)
+ * support for seeking, plus optional `?audio=compat` transcoding for Electron playback.
+ */
+const getDownloadedMediaFile = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { chapterId, filename } = req.params as { chapterId: string; filename: string };
+    const file = await downloadService.getDownloadedMediaFile(chapterId, filename);
+    const audioCompat = req.query.audio === 'compat' && req.method !== 'HEAD';
+    const lowerName = filename.toLowerCase();
+
+    if (audioCompat && lowerName.endsWith('.m3u8')) {
+      const raw = await fsp.readFile(file.filePath, 'utf8');
+      const rewritten = rewriteOfflinePlaylistForCompat(raw);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Type', file.contentType);
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Length', String(Buffer.byteLength(rewritten)));
+      return res.status(200).send(rewritten);
+    }
+
+    if (audioCompat && lowerName.endsWith('.ts')) {
+      const abortController = new AbortController();
+      const onClose = () => {
+        if (!res.writableFinished) abortController.abort();
+      };
+      res.once('close', onClose);
+      try {
+        const input = await fsp.readFile(file.filePath);
+        const transcoded = await transcodeTsSegmentAudioToMp3(input, abortController.signal);
+        if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
+        if (transcoded !== null) {
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Type', 'video/mp2t');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          res.setHeader('Content-Length', String(transcoded.length));
+          return res.status(200).send(transcoded);
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+    }
+
+    if (audioCompat && lowerName.endsWith('.mp4') && !lowerName.startsWith('init.')) {
+      const abortController = new AbortController();
+      let cleanupTranscode: (() => void) | null = null;
+      const onClose = () => {
+        if (!res.writableFinished) {
+          abortController.abort();
+          cleanupTranscode?.();
+        }
+      };
+      res.once('close', onClose);
+      try {
+        const transcoded = await transcodeFileAudioToMp4Opus(file.filePath, abortController.signal);
+        if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
+          transcoded?.cleanup();
+          return;
+        }
+        if (transcoded) {
+          cleanupTranscode = transcoded.cleanup;
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Type', 'video/mp4');
+          res.setHeader('Cache-Control', 'private, max-age=86400');
+          res.status(200);
+          try {
+            await pipeline(transcoded.stream, res);
+          } catch {
+            transcoded.cleanup();
+          } finally {
+            transcoded.cleanup();
+          }
+          return;
+        }
+      } finally {
+        res.off('close', onClose);
+      }
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+
+    const rangeHeader = req.get('range');
+    let streamOptions: { start?: number; end?: number } | undefined;
+
+    if (rangeHeader) {
+      const parsed = parseSingleByteRange(rangeHeader, file.size);
+      if (!parsed) {
+        res.setHeader('Content-Range', `bytes */${file.size}`);
+        return res.status(416).end();
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${parsed.start}-${parsed.end}/${file.size}`);
+      res.setHeader('Content-Length', String(parsed.end - parsed.start + 1));
+      streamOptions = parsed;
+    } else {
+      res.status(200);
+      res.setHeader('Content-Length', String(file.size));
+    }
+
+    if (req.method === 'HEAD') {
+      return res.end();
+    }
+
+    const stream = fs.createReadStream(file.filePath, streamOptions);
+    const cleanup = () => {
+      if (!stream.destroyed) stream.destroy();
+    };
+    res.once('close', cleanup);
+    stream.on('error', () => {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(500).end();
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
+    stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+};
+
 /** A file name safe on every desktop OS, for the Content-Disposition header. */
 function safeFileName(name: string): string {
   const cleaned = name
@@ -282,6 +487,8 @@ const downloadController = {
   isChapterDownloaded,
   getDownloadedChapterPages,
   getDownloadedPageFile,
+  getDownloadedEpisodeMedia,
+  getDownloadedMediaFile,
   getDownloadedChapterCbz,
 };
 

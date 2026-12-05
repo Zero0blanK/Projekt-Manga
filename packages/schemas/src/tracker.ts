@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 
 // Duplicated from TRACKER_SERVICE_VALUES in @projekt-manga/types's enums.ts — this package
 // has no dependency on packages/types (see package.json), so the two arrays have to be
@@ -22,6 +23,7 @@ export type TrackerCallbackQuery = z.infer<typeof trackerCallbackQuerySchema>;
 
 export const trackerSearchQuerySchema = z.object({
   query: z.string().trim().min(1).max(255),
+  kind: z.enum(CONTENT_KIND_VALUES).optional(),
 });
 export type TrackerSearchQuery = z.infer<typeof trackerSearchQuerySchema>;
 

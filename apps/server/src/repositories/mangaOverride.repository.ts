@@ -9,6 +9,7 @@ export type MangaOverrideFields = {
   description?: string | null;
   status?: string | null;
   cover_path?: string | null;
+  anilist_id?: number | null;
 };
 
 type OverrideClient = Prisma.TransactionClient | typeof prisma;
@@ -18,7 +19,8 @@ const isEmpty = (row: MangaOverrideFields) =>
   row.author == null &&
   row.description == null &&
   row.status == null &&
-  row.cover_path == null;
+  row.cover_path == null &&
+  row.anilist_id == null;
 
 /** `user_id: null` is the anonymous identity. Prisma reads a null filter as IS NULL. */
 const find = (manga_id: string, user_id: string | null, client: OverrideClient = prisma) =>

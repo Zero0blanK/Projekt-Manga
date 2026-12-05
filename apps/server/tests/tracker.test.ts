@@ -323,6 +323,88 @@ describe('POST /api/manga/:manga_id/tracker-link', () => {
   });
 });
 
+describe('GET /api/manga/:manga_id/tracker-entries', () => {
+  it('requires authentication', async () => {
+    const res = await request(app).get('/api/manga/m-1/tracker-entries');
+    expect(res.status).toBe(401);
+  });
+
+  it("returns each connected tracker with the linked one's live entry", async () => {
+    mockLoggedInSession();
+    prismaMock.tracker_account.findMany.mockResolvedValueOnce([
+      {
+        id: 'ta-1',
+        user_id: 'user-1',
+        tracker: 'ANILIST',
+        access_token: encryptToken('tok'),
+        expires_at: null,
+      },
+    ]);
+    prismaMock.tracker_link.findMany.mockResolvedValueOnce([
+      {
+        id: 'link-1',
+        user_id: 'user-1',
+        manga_id: 'm-1',
+        tracker: 'ANILIST',
+        tracker_media_id: '777',
+      },
+    ]);
+    prismaMock.manga.findMany.mockResolvedValueOnce([{ id: 'm-1', kind: 'manga' }]);
+    vi.mocked(axios.post).mockResolvedValueOnce({
+      data: { data: { Media: { mediaListEntry: { status: 'CURRENT', progress: 5, score: 80 } } } },
+    });
+
+    const res = await request(app)
+      .get('/api/manga/m-1/tracker-entries')
+      .set('Cookie', ['pm_session=sess-1']);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data).toEqual([
+      expect.objectContaining({
+        tracker: 'ANILIST',
+        label: 'AniList',
+        linked: true,
+        tracker_media_id: '777',
+        shelf_status: 'READING',
+        progress: 5,
+        error: null,
+      }),
+    ]);
+  });
+
+  it('reports a tracker that fails instead of failing the request', async () => {
+    mockLoggedInSession();
+    prismaMock.tracker_account.findMany.mockResolvedValueOnce([
+      {
+        id: 'ta-1',
+        user_id: 'user-1',
+        tracker: 'ANILIST',
+        access_token: encryptToken('tok'),
+        expires_at: null,
+      },
+    ]);
+    prismaMock.tracker_link.findMany.mockResolvedValueOnce([
+      {
+        id: 'link-1',
+        user_id: 'user-1',
+        manga_id: 'm-1',
+        tracker: 'ANILIST',
+        tracker_media_id: '777',
+      },
+    ]);
+    prismaMock.manga.findMany.mockResolvedValueOnce([{ id: 'm-1', kind: 'manga' }]);
+    vi.mocked(axios.post).mockRejectedValueOnce(new Error('AniList is down'));
+
+    const res = await request(app)
+      .get('/api/manga/m-1/tracker-entries')
+      .set('Cookie', ['pm_session=sess-1']);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0]).toMatchObject({ linked: true, progress: null });
+    expect(res.body.data[0].error).toEqual(expect.any(String));
+  });
+});
+
 describe('trackerService.pollExternalChanges', () => {
   it('advances local progress when the tracker is ahead, and pushes local progress up when it is behind', async () => {
     prismaMock.tracker_link.findMany.mockResolvedValueOnce([

@@ -3,6 +3,8 @@
  * Electron imports so tests can exercise them directly.
  */
 
+import crypto from 'node:crypto';
+
 /** Source keys are short slugs; anything else is refused before it reaches a URL or a
  * partition name. */
 const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -32,14 +34,20 @@ export function isChallengeTitle(title: string): boolean {
 }
 
 /** One persistent partition per source, so a login on one source never shows up in
- * another's window and none of them touch the app's own session. */
+ * another's window and none of them touch the app's own session. A short hash suffix
+ * prevents collisions between IDs that differ only by punctuation (e.g. foo.bar vs foo-bar). */
 export function partitionFor(sourceId: string): string {
-  return `persist:source-browser-${sourceId.toLowerCase().replace(/[^a-z0-9-]/g, '-')}`;
+  const slug = sourceId.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  const suffix = crypto.createHash('sha256').update(sourceId).digest('hex').slice(0, 8);
+  return `persist:source-browser-${slug}-${suffix}`;
 }
 
 export function isHostAllowed(hostname: string, allowedHosts: readonly string[]): boolean {
   const host = hostname.toLowerCase();
-  return allowedHosts.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+  return allowedHosts.some((raw) => {
+    const allowed = raw.toLowerCase();
+    return host === allowed || host.endsWith(`.${allowed}`);
+  });
 }
 
 /** Whether the API is on this machine. Cloudflare ties its clearance to the IP that

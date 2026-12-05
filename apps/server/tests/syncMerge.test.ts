@@ -210,28 +210,36 @@ describe('concurrent edit before either device has synced', () => {
   });
 });
 
-describe('category find-or-create (resolves a synced category by name, per account)', () => {
+describe('category find-or-create (resolves a synced category by name and kind, per account)', () => {
   it('reuses an existing category rather than creating a duplicate', async () => {
-    prismaMock.category.findFirst.mockResolvedValueOnce({ id: 'action', name: 'Action' });
+    prismaMock.category.findFirst.mockResolvedValueOnce({
+      id: 'action',
+      name: 'Action',
+      kind: 'manga',
+    });
 
-    const result = await categoryRepository.findOrCreateByName('Action', 'user-1');
+    const result = await categoryRepository.findOrCreateByName('Action', 'user-1', 'manga');
 
-    expect(result).toEqual({ id: 'action', name: 'Action' });
+    expect(result).toEqual({ id: 'action', name: 'Action', kind: 'manga' });
     expect(prismaMock.category.findFirst).toHaveBeenCalledWith({
-      where: { user_id: 'user-1', key: 'action' },
+      where: { user_id: 'user-1', kind: 'manga', key: 'action' },
     });
     expect(prismaMock.category.create).not.toHaveBeenCalled();
   });
 
-  it('creates the category when no device has ever pushed that name before', async () => {
+  it('creates the category scoped to its kind when no device has ever pushed that name before', async () => {
     prismaMock.category.findFirst.mockResolvedValueOnce(null);
-    prismaMock.category.create.mockResolvedValueOnce({ id: 'c1', name: 'Sci-Fi' });
+    prismaMock.category.create.mockResolvedValueOnce({
+      id: 'c1',
+      name: 'Sci-Fi',
+      kind: 'anime',
+    });
 
-    const result = await categoryRepository.findOrCreateByName('Sci-Fi', 'user-1');
+    const result = await categoryRepository.findOrCreateByName('Sci-Fi', 'user-1', 'anime');
 
-    expect(result).toEqual({ id: 'c1', name: 'Sci-Fi' });
+    expect(result).toEqual({ id: 'c1', name: 'Sci-Fi', kind: 'anime' });
     expect(prismaMock.category.create).toHaveBeenCalledWith({
-      data: { user_id: 'user-1', key: 'sci-fi', name: 'Sci-Fi' },
+      data: { user_id: 'user-1', kind: 'anime', key: 'sci-fi', name: 'Sci-Fi' },
     });
   });
 });

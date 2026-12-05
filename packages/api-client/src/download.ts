@@ -8,6 +8,7 @@ import type {
   DownloadStats,
   OrphanedDownloadFolder,
   DownloadedPage,
+  DownloadedEpisodeMedia,
   DownloadWorkerStatus,
   DownloadProgressEvent,
   DownloadRestoreScan,
@@ -22,6 +23,7 @@ export type {
   DownloadStats,
   OrphanedDownloadFolder,
   DownloadedPage,
+  DownloadedEpisodeMedia,
   DownloadWorkerStatus,
   DownloadProgressEvent,
   DownloadRestoreScan,
@@ -104,6 +106,37 @@ export const getDownloadedChapterPages = (chapterId: string, signal?: AbortSigna
  * list, matching `DownloadedPage.index`. */
 export const buildDownloadedPageUrl = (chapterId: string, index: number) =>
   buildApiUrl(`/downloads/chapter/${encodeURIComponent(chapterId)}/page/${index}`);
+
+/** URL for one file of a downloaded episode (`episode.mp4`, `playlist.m3u8`, `seg_*.ts`,
+ * `sub_*.vtt`) — consumed directly by `<video>`, `hls.js`, or `<track>`. */
+export const buildDownloadedMediaFileUrl = (chapterId: string, filename: string) =>
+  buildApiUrl(
+    `/downloads/chapter/${encodeURIComponent(chapterId)}/file/${encodeURIComponent(filename)}`,
+  );
+
+/** Offline playback manifest for a downloaded anime episode, or `null` when not downloaded.
+ * Relative `/api/...` paths returned by the server are resolved through `buildApiUrl` so
+ * `<video>` and `hls.js` can load them regardless of origin. */
+export const getDownloadedEpisodeMedia = async (
+  chapterId: string,
+  signal?: AbortSignal,
+): Promise<DownloadedEpisodeMedia | null> => {
+  const media = await request<DownloadedEpisodeMedia | null>(
+    `/downloads/chapter/${encodeURIComponent(chapterId)}/media`,
+    { signal },
+  );
+  if (!media) return null;
+  const resolveUrl = (url: string) => {
+    if (url.startsWith('/api/')) return buildApiUrl(url.slice('/api'.length));
+    if (url.startsWith('/downloads/')) return buildApiUrl(url);
+    return url;
+  };
+  return {
+    ...media,
+    streams: media.streams.map((stream) => ({ ...stream, url: resolveUrl(stream.url) })),
+    subtitles: media.subtitles.map((sub) => ({ ...sub, url: resolveUrl(sub.url) })),
+  };
+};
 
 /** URL of a downloaded chapter as a CBZ file, for a download link (not fetched through
  * request(): the body is the archive itself). */

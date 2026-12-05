@@ -18,6 +18,7 @@ import {
   guardedHttpsAgent,
   UnsafeUrlError,
 } from '../utils/ssrfGuard.js';
+import { guardedFetch } from '../utils/guardedFetch.js';
 import {
   extensionRepositoryIndexSchema,
   apkRepositoryIndexSchema,
@@ -583,6 +584,7 @@ async function smokeTestBundle(
       {
         bundlePath,
         allowedNetHosts: entry.allowed_hosts,
+        fetchImpl: guardedFetch,
         validateOutboundUrl: async (url: URL) => {
           try {
             await assertPublicHttpUrl(url.href);
@@ -635,10 +637,12 @@ const installExtension = async (
     );
   }
 
-  // Reserved for the connected Suwayomi server's sources (services/suwayomi), which are
-  // looked up by that prefix first; an extension using it would never load.
-  if (source_key.toLowerCase().startsWith(SUWAYOMI_PREFIX)) {
-    throw new ValidationError(`Source keys starting "${SUWAYOMI_PREFIX}" are reserved`);
+  // Reserved for built-in/engine-backed source namespaces (Suwayomi, Aniyomi, Torrent, Local).
+  const lowerKey = source_key.toLowerCase();
+  const reservedPrefixes = [SUWAYOMI_PREFIX, 'aniyomi-', 'torrent-', 'local-'];
+  const matchedReserved = reservedPrefixes.find((prefix) => lowerKey.startsWith(prefix));
+  if (matchedReserved) {
+    throw new ValidationError(`Source keys starting "${matchedReserved}" are reserved`);
   }
 
   const existing = await extensionRepositoryRepository.getInstalledExtensionByKey(
@@ -810,7 +814,9 @@ const updateExtension = async (id: string) => {
     return { installed, changed: false };
   }
 
-  const stagedPath = path.join(dir, 'bundle.next.js');
+  const runId = crypto.randomBytes(6).toString('hex');
+  const stagedPath = path.join(dir, `bundle.next.${runId}.js`);
+  const uniqueBackupPath = path.join(dir, `bundle.prev.${runId}.js`);
 
   /**
    * Staged promotion rather than an in-place overwrite: the new bundle is written beside
@@ -835,7 +841,7 @@ const updateExtension = async (id: string) => {
   let keepBackup = false;
   let updated;
   try {
-    await fs.copyFile(livePath, backupPath);
+    await fs.copyFile(livePath, uniqueBackupPath);
     await fs.rename(stagedPath, livePath);
     promoted = true;
     updated = await extensionRepositoryRepository.updateInstalledExtension(id, {
@@ -851,7 +857,7 @@ const updateExtension = async (id: string) => {
   } catch (error) {
     if (promoted) {
       try {
-        await fs.copyFile(backupPath, livePath);
+        await fs.copyFile(uniqueBackupPath, livePath);
       } catch (rollbackError) {
         keepBackup = true;
         throw new Error(
@@ -863,7 +869,7 @@ const updateExtension = async (id: string) => {
     throw error;
   } finally {
     await fs.rm(stagedPath, { force: true });
-    if (!keepBackup) await fs.rm(backupPath, { force: true });
+    if (!keepBackup) await fs.rm(uniqueBackupPath, { force: true });
   }
   failedUpdateVersions.delete(id);
   if (entry.icon_url && entry.icon_url !== installed.icon_url) {

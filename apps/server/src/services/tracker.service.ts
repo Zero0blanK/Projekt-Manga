@@ -1,12 +1,16 @@
 import crypto from 'crypto';
 import {
+  isContentKind,
   isTrackerService,
+  type ContentKind,
   type ShelfStatus,
+  type TrackerEntry,
   type TrackerService as TrackerServiceEnum,
 } from '@projekt-manga/types';
 import trackerAccountRepository from '../repositories/trackerAccount.repository.js';
 import trackerLinkRepository from '../repositories/trackerLink.repository.js';
 import chapterRepository from '../repositories/chapter.repository.js';
+import mangaRepository from '../repositories/manga.repository.js';
 import userChapterStateRepository from '../repositories/userChapterState.repository.js';
 import userMangaStateRepository from '../repositories/userMangaState.repository.js';
 import { getTrackerAdapter, listTrackerAvailability } from './trackers/index.js';
@@ -41,9 +45,10 @@ import {
 // (MyAnimeList requires it; AniList ignores it) — generated for every tracker
 // so the adapter interface needs no per-tracker flag.
 const PENDING_STATE_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_STATES = 1000;
 const pendingStates = new Map<
   string,
-  { user_id: string; code_verifier: string; expires_at: number }
+  { user_id: string; tracker: TrackerServiceEnum; code_verifier: string; expires_at: number }
 >();
 
 /** Abandoned flows are never consumed, so each new one clears out the expired. */
@@ -54,22 +59,36 @@ function sweepExpiredStates() {
   }
 }
 
-function issueState(user_id: string): { state: string; code_verifier: string } {
+function issueState(
+  user_id: string,
+  tracker: TrackerServiceEnum,
+): { state: string; code_verifier: string } {
   sweepExpiredStates();
+  while (pendingStates.size >= MAX_PENDING_STATES) {
+    const oldestKey = pendingStates.keys().next().value;
+    if (oldestKey === undefined) break;
+    pendingStates.delete(oldestKey);
+  }
   const state = crypto.randomBytes(24).toString('base64url');
   const code_verifier = crypto.randomBytes(48).toString('base64url'); // 64 chars, within PKCE's 43-128 range
   pendingStates.set(state, {
     user_id,
+    tracker,
     code_verifier,
     expires_at: Date.now() + PENDING_STATE_TTL_MS,
   });
   return { state, code_verifier };
 }
 
-function consumeState(state: string, user_id: string): string | null {
+function consumeState(state: string, user_id: string, tracker: TrackerServiceEnum): string | null {
   const entry = pendingStates.get(state);
   pendingStates.delete(state);
-  if (!entry || entry.expires_at < Date.now() || entry.user_id !== user_id) {
+  if (
+    !entry ||
+    entry.expires_at < Date.now() ||
+    entry.user_id !== user_id ||
+    entry.tracker !== tracker
+  ) {
     return null;
   }
   return entry.code_verifier;
@@ -90,7 +109,7 @@ const getAuthUrl = (user_id: string, tracker: TrackerServiceEnum): string => {
   if (!adapter.getAuthUrl) {
     throw new ValidationError(`${adapter.label} connects with credentials, not a redirect`);
   }
-  const { state, code_verifier } = issueState(user_id);
+  const { state, code_verifier } = issueState(user_id, tracker);
   return adapter.getAuthUrl(state, code_verifier);
 };
 
@@ -136,7 +155,7 @@ const handleCallback = async (
   code: string,
   state: string,
 ) => {
-  const code_verifier = consumeState(state, user_id);
+  const code_verifier = consumeState(state, user_id, tracker);
   if (code_verifier === null) {
     throw new UnauthorizedError('Invalid or expired OAuth state');
   }
@@ -230,14 +249,31 @@ async function getValidAccessToken(
   }
 }
 
-const searchMedia = async (user_id: string, tracker: TrackerServiceEnum, query: string) => {
+function assertSupportsKind(adapter: TrackerAdapter, kind: ContentKind): void {
+  if (!adapter.supportedKinds.includes(kind)) {
+    throw new ValidationError(`${adapter.label} does not support tracking ${kind}`);
+  }
+}
+
+async function resolveMangaKind(manga_id: string): Promise<ContentKind> {
+  const kinds = await mangaRepository.getKindsByIds([manga_id]);
+  return kinds.get(manga_id) ?? 'manga';
+}
+
+const searchMedia = async (
+  user_id: string,
+  tracker: TrackerServiceEnum,
+  query: string,
+  kind: ContentKind = 'manga',
+) => {
   const account = await trackerAccountRepository.getByUserAndTracker(user_id, tracker);
   if (!account) {
     throw new UnauthorizedError("This tracker isn't connected");
   }
   const adapter = getTrackerAdapter(tracker);
+  assertSupportsKind(adapter, kind);
   const accessToken = await getValidAccessToken(user_id, tracker, account);
-  return await adapter.searchMedia(accessToken, query);
+  return await adapter.searchMedia(accessToken, query, kind);
 };
 
 /** The current furthest-read chapter number for this manga, computed fresh from
@@ -294,6 +330,7 @@ async function applyRemoteEntryIfNewer(
   manga_id: string,
   tracker: TrackerServiceEnum,
   remote: TrackerProgress,
+  kind: ContentKind = 'manga',
 ): Promise<boolean> {
   if (!remote.updated_at) {
     return false;
@@ -305,7 +342,7 @@ async function applyRemoteEntryIfNewer(
 
   const adapter = getTrackerAdapter(tracker);
   const patch: { shelf_status?: ShelfStatus; score?: number } = {};
-  const mappedStatus = adapter.mapToShelfStatus(remote.status);
+  const mappedStatus = adapter.mapToShelfStatus(remote.status, kind);
   if (mappedStatus) {
     patch.shelf_status = mappedStatus;
   }
@@ -330,9 +367,11 @@ const linkManga = async (
     throw new UnauthorizedError("This tracker isn't connected");
   }
   const adapter = getTrackerAdapter(tracker);
+  const kind = await resolveMangaKind(manga_id);
+  assertSupportsKind(adapter, kind);
   const accessToken = await getValidAccessToken(user_id, tracker, account);
 
-  const remote = await adapter.getProgress(accessToken, tracker_media_id);
+  const remote = await adapter.getProgress(accessToken, tracker_media_id, kind);
 
   const link = await trackerLinkRepository.upsert(user_id, manga_id, tracker, {
     tracker_media_id,
@@ -347,7 +386,7 @@ const linkManga = async (
     if (remote.progress > local) {
       await applyRemoteProgressLocally(user_id, manga_id, remote.progress);
     }
-    await applyRemoteEntryIfNewer(user_id, manga_id, tracker, remote);
+    await applyRemoteEntryIfNewer(user_id, manga_id, tracker, remote, kind);
   }
 
   return link;
@@ -355,6 +394,58 @@ const linkManga = async (
 
 const getLinksForManga = async (user_id: string, manga_id: string) => {
   return await trackerLinkRepository.getForUserAndManga(user_id, manga_id);
+};
+
+/**
+ * Every tracker the reader has connected that can track this title, each with its own
+ * list entry for the title when it's linked. Trackers are asked in parallel, and one that
+ * fails reports its error instead of failing the rest.
+ */
+const getEntriesForManga = async (user_id: string, manga_id: string): Promise<TrackerEntry[]> => {
+  const [accounts, links, kind] = await Promise.all([
+    trackerAccountRepository.getAllForUser(user_id),
+    trackerLinkRepository.getForUserAndManga(user_id, manga_id),
+    resolveMangaKind(manga_id),
+  ]);
+  const linkFor = new Map(links.map((link) => [link.tracker, link]));
+  const entries = accounts.flatMap((account) => {
+    const tracker = account.tracker as TrackerServiceEnum;
+    let adapter: TrackerAdapter;
+    try {
+      adapter = getTrackerAdapter(tracker);
+    } catch {
+      return [];
+    }
+    if (!adapter.supportedKinds.includes(kind)) return [];
+    return [{ account, tracker, adapter, link: linkFor.get(tracker) ?? null }];
+  });
+  return Promise.all(
+    entries.map(async ({ account, tracker, adapter, link }): Promise<TrackerEntry> => {
+      const entry: TrackerEntry = {
+        tracker,
+        label: adapter.label,
+        linked: !!link,
+        tracker_media_id: link?.tracker_media_id ?? null,
+        shelf_status: null,
+        progress: null,
+        score: null,
+        error: null,
+      };
+      if (!link) return entry;
+      try {
+        const accessToken = await getValidAccessToken(user_id, tracker, account);
+        const remote = await adapter.getProgress(accessToken, link.tracker_media_id, kind);
+        if (remote) {
+          entry.shelf_status = adapter.mapToShelfStatus(remote.status, kind);
+          entry.progress = remote.progress;
+          entry.score = remote.score;
+        }
+      } catch (error) {
+        entry.error = error instanceof Error ? error.message : `${adapter.label} is unreachable`;
+      }
+      return entry;
+    }),
+  );
 };
 
 const unlinkManga = async (user_id: string, manga_id: string, tracker: TrackerServiceEnum) => {
@@ -376,6 +467,7 @@ type RawEnabledLinks = Awaited<ReturnType<typeof trackerLinkRepository.getEnable
 type EnabledLinks = (Omit<RawEnabledLinks[number], 'tracker'> & {
   tracker: TrackerServiceEnum;
 })[];
+type LinkWithOptionalManga = EnabledLinks[number] & { manga?: { kind?: string | null } | null };
 
 /**
  * Narrows repository rows to the `tracker` union, dropping anything unrecognised.
@@ -397,6 +489,27 @@ function narrowLinks(rows: RawEnabledLinks): EnabledLinks {
   return out;
 }
 
+/** Resolves each linked title's ContentKind in one batched lookup (or reads an already-included
+ * `manga.kind` relation if present), defaulting missing/legacy rows to `'manga'`. */
+async function resolveLinkKinds(links: EnabledLinks): Promise<Map<string, ContentKind>> {
+  const kinds = new Map<string, ContentKind>();
+  const missingIds: string[] = [];
+  for (const link of links as LinkWithOptionalManga[]) {
+    if (link.manga && isContentKind(link.manga.kind)) {
+      kinds.set(link.manga_id, link.manga.kind);
+    } else if (!kinds.has(link.manga_id)) {
+      missingIds.push(link.manga_id);
+    }
+  }
+  if (missingIds.length > 0) {
+    const fetched = await mangaRepository.getKindsByIds([...new Set(missingIds)]);
+    for (const [id, kind] of fetched) {
+      kinds.set(id, kind);
+    }
+  }
+  return kinds;
+}
+
 /** Shared by every pushXIfLinked below: resolves each link's account/adapter/token,
  * applies the caller's update, and touches last_synced_at — best-effort per link, so one
  * tracker being slow or down never blocks the others or fails the local write that
@@ -405,18 +518,27 @@ async function pushToLinks(
   links: EnabledLinks,
   user_id: string,
   manga_id: string,
+  kind: ContentKind,
   label: string,
-  apply: (adapter: TrackerAdapter, accessToken: string, tracker_media_id: string) => Promise<void>,
+  apply: (
+    adapter: TrackerAdapter,
+    accessToken: string,
+    tracker_media_id: string,
+    kind: ContentKind,
+  ) => Promise<void>,
 ): Promise<void> {
   for (const link of links) {
     try {
+      const adapter = getTrackerAdapter(link.tracker);
+      if (!adapter.supportedKinds.includes(kind)) {
+        continue;
+      }
       const account = await trackerAccountRepository.getByUserAndTracker(user_id, link.tracker);
       if (!account) {
         continue;
       }
-      const adapter = getTrackerAdapter(link.tracker);
       const accessToken = await getValidAccessToken(user_id, link.tracker, account);
-      await apply(adapter, accessToken, link.tracker_media_id);
+      await apply(adapter, accessToken, link.tracker_media_id, kind);
       await trackerLinkRepository.touchSyncedAt(link.id);
     } catch (error) {
       console.error(
@@ -435,9 +557,16 @@ const pushProgressIfLinked = async (user_id: string, manga_id: string): Promise<
   if (links.length === 0) {
     return;
   }
+  const kinds = await resolveLinkKinds(links);
+  const kind = kinds.get(manga_id) ?? 'manga';
   const progress = await computeLocalProgress(user_id, manga_id);
-  await pushToLinks(links, user_id, manga_id, 'progress', (adapter, accessToken, mediaId) =>
-    adapter.updateProgress(accessToken, mediaId, progress),
+  await pushToLinks(
+    links,
+    user_id,
+    manga_id,
+    kind,
+    'progress',
+    (adapter, accessToken, mediaId, k) => adapter.updateProgress(accessToken, mediaId, progress, k),
   );
 };
 
@@ -458,8 +587,10 @@ const pushStatusIfLinked = async (
   if (links.length === 0) {
     return;
   }
-  await pushToLinks(links, user_id, manga_id, 'status', (adapter, accessToken, mediaId) =>
-    adapter.updateStatus(accessToken, mediaId, adapter.mapFromShelfStatus(shelf_status)),
+  const kinds = await resolveLinkKinds(links);
+  const kind = kinds.get(manga_id) ?? 'manga';
+  await pushToLinks(links, user_id, manga_id, kind, 'status', (adapter, accessToken, mediaId, k) =>
+    adapter.updateStatus(accessToken, mediaId, adapter.mapFromShelfStatus(shelf_status, k), k),
   );
 };
 
@@ -480,8 +611,10 @@ const pushScoreIfLinked = async (
   if (links.length === 0) {
     return;
   }
-  await pushToLinks(links, user_id, manga_id, 'score', (adapter, accessToken, mediaId) =>
-    adapter.updateScore(accessToken, mediaId, score),
+  const kinds = await resolveLinkKinds(links);
+  const kind = kinds.get(manga_id) ?? 'manga';
+  await pushToLinks(links, user_id, manga_id, kind, 'score', (adapter, accessToken, mediaId, k) =>
+    adapter.updateScore(accessToken, mediaId, score, k),
   );
 };
 
@@ -495,7 +628,10 @@ const pushScoreIfLinked = async (
  * seeding only runs once. Status and score follow the same
  * last-write-wins rule as everywhere else (see applyRemoteEntryIfNewer).
  */
-async function reconcileLink(link: EnabledLinks[number]): Promise<boolean> {
+async function reconcileLink(
+  link: EnabledLinks[number],
+  kind: ContentKind = 'manga',
+): Promise<boolean> {
   const account = await trackerAccountRepository.getByUserAndTracker(link.user_id, link.tracker);
   if (!account) {
     // Shouldn't happen — disconnecting deletes a tracker's links along with it — but a
@@ -507,8 +643,15 @@ async function reconcileLink(link: EnabledLinks[number]): Promise<boolean> {
     return false;
   }
   const adapter = getTrackerAdapter(link.tracker);
+  if (!adapter.supportedKinds.includes(kind)) {
+    console.warn(
+      `[tracker] Link ${link.id} targets ${kind}, unsupported by ${link.tracker} — skipping`,
+    );
+    await trackerLinkRepository.touchSyncedAt(link.id);
+    return false;
+  }
   const accessToken = await getValidAccessToken(link.user_id, link.tracker, account);
-  const remote = await adapter.getProgress(accessToken, link.tracker_media_id);
+  const remote = await adapter.getProgress(accessToken, link.tracker_media_id, kind);
 
   let changed = false;
   const local = await computeLocalProgress(link.user_id, link.manga_id);
@@ -518,7 +661,7 @@ async function reconcileLink(link: EnabledLinks[number]): Promise<boolean> {
     // still belongs up there. This is the state right after linking media the reader
     // has never opened on the tracker itself.
     if (local > 0) {
-      await adapter.updateProgress(accessToken, link.tracker_media_id, local);
+      await adapter.updateProgress(accessToken, link.tracker_media_id, local, kind);
       changed = true;
     }
     await trackerLinkRepository.touchSyncedAt(link.id);
@@ -529,11 +672,11 @@ async function reconcileLink(link: EnabledLinks[number]): Promise<boolean> {
     await applyRemoteProgressLocally(link.user_id, link.manga_id, remote.progress);
     changed = true;
   } else if (local > remote.progress) {
-    await adapter.updateProgress(accessToken, link.tracker_media_id, local);
+    await adapter.updateProgress(accessToken, link.tracker_media_id, local, kind);
     changed = true;
   }
 
-  if (await applyRemoteEntryIfNewer(link.user_id, link.manga_id, link.tracker, remote)) {
+  if (await applyRemoteEntryIfNewer(link.user_id, link.manga_id, link.tracker, remote, kind)) {
     changed = true;
   }
 
@@ -584,6 +727,7 @@ async function runSyncBatch(links: EnabledLinks): Promise<{ checked: number; upd
   let checked = 0;
   let updated = 0;
   const spacing = linkSpacingMs();
+  const kinds = links.length > 0 ? await resolveLinkKinds(links) : new Map<string, ContentKind>();
 
   for (const link of links) {
     if (checked > 0 && spacing > 0) {
@@ -591,7 +735,7 @@ async function runSyncBatch(links: EnabledLinks): Promise<{ checked: number; upd
     }
     checked += 1;
     try {
-      if (await reconcileLink(link)) {
+      if (await reconcileLink(link, kinds.get(link.manga_id) ?? 'manga')) {
         updated += 1;
       }
     } catch (error) {
@@ -690,6 +834,7 @@ const trackerService = {
   disconnect,
   searchMedia,
   getLinksForManga,
+  getEntriesForManga,
   linkManga,
   unlinkManga,
   pushProgressIfLinked,

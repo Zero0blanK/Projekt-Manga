@@ -3,9 +3,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import { guardedFetch } from '../../../utils/guardedFetch.js';
 import {
+  FLARESOLVERR_REPOSITORY,
   PINNED_SERVER,
   SERVER_REPOSITORY,
   runtimeAssetsUrl,
+  type FlareSolverrRelease,
   type RuntimePlatform,
   type ServerRelease,
 } from './manifest.js';
@@ -46,6 +48,32 @@ export function setEngineDownloadsForTests(
   fetchImpl = options?.fetch ?? guardedFetch;
   allowedHosts = options ? new Set(options.hosts) : DEFAULT_HOSTS;
   allowHttp = options?.allowHttp ?? false;
+  jsonCache.clear();
+}
+
+/**
+ * The last good answer per address. GitHub allows 60 requests an hour per address without
+ * a token, shared by every check (both engines, every app start); when it refuses one for
+ * that, the last answer stands in.
+ */
+const jsonCache = new Map<string, unknown>();
+
+/** GitHub's "rate limit used up" answer, told apart from a real refusal. */
+function rateLimitMessage(response: Response): string | null {
+  const used = response.headers.get('x-ratelimit-remaining') === '0';
+  if (response.status !== 429 && !(response.status === 403 && used)) return null;
+  const reset = Number(response.headers.get('x-ratelimit-reset'));
+  const retryAfter = Number(response.headers.get('retry-after'));
+  const waitMs =
+    Number.isFinite(reset) && reset > 0
+      ? reset * 1000 - Date.now()
+      : Number.isFinite(retryAfter) && retryAfter > 0
+        ? retryAfter * 1000
+        : null;
+  const minutes = waitMs !== null ? Math.max(1, Math.ceil(waitMs / 60_000)) : null;
+  return `GitHub's limit for update checks is used up for now${
+    minutes ? `. Try again in about ${minutes} minute${minutes === 1 ? '' : 's'}` : ''
+  }.`;
 }
 
 export class EngineDownloadError extends Error {
@@ -54,6 +82,8 @@ export class EngineDownloadError extends Error {
     this.name = 'EngineDownloadError';
   }
 }
+
+class RateLimitedError extends EngineDownloadError {}
 
 function checkUrl(url: URL): void {
   if (url.protocol !== 'https:' && !(allowHttp && url.protocol === 'http:')) {
@@ -79,6 +109,8 @@ async function fetchChecked(url: URL, init: RequestInit): Promise<Response> {
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
+      const limited = rateLimitMessage(response);
+      if (limited) throw new RateLimitedError(limited);
       throw new EngineDownloadError(`The download server answered ${response.status}`);
     }
     return response;
@@ -87,12 +119,21 @@ async function fetchChecked(url: URL, init: RequestInit): Promise<Response> {
 }
 
 export async function fetchJson<T>(url: URL, signal?: AbortSignal): Promise<T> {
+  const key = url.href;
   const timeout = AbortSignal.timeout(METADATA_TIMEOUT_MS);
-  const response = await fetchChecked(url, {
-    headers: { Accept: 'application/json', 'User-Agent': 'ProjektManga' },
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-  });
-  return (await response.json()) as T;
+  try {
+    const response = await fetchChecked(url, {
+      headers: { Accept: 'application/json', 'User-Agent': 'ProjektManga' },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    const value = (await response.json()) as T;
+    jsonCache.set(key, value);
+    return value;
+  } catch (error) {
+    // Rate-limited: an older answer beats none (a newer release shows up on a later check).
+    if (error instanceof RateLimitedError && jsonCache.has(key)) return jsonCache.get(key) as T;
+    throw error;
+  }
 }
 
 export interface DownloadProgress {
@@ -127,6 +168,7 @@ export async function downloadVerified(
       out.on('finish', resolve);
       out.on('error', reject);
     });
+    let streamError: unknown = null;
     try {
       const reader = response.body.getReader();
       for (;;) {
@@ -138,13 +180,24 @@ export async function downloadVerified(
           throw new EngineDownloadError('The download is larger than expected');
         }
         hash.update(value);
-        if (!out.write(value))
-          await new Promise<void>((resolve) => out.once('drain', () => resolve()));
+        if (!out.write(value)) {
+          await Promise.race([
+            new Promise<void>((resolve) => out.once('drain', () => resolve())),
+            done,
+          ]);
+        }
         options.onProgress?.({ received, total });
       }
+    } catch (err) {
+      streamError = err;
+      throw err;
     } finally {
       out.end();
-      await done.catch(() => undefined);
+      if (streamError) {
+        await done.catch(() => undefined);
+      } else {
+        await done;
+      }
     }
     if (options.size !== undefined && received !== options.size) {
       throw new EngineDownloadError('The download is not the expected size');
@@ -172,6 +225,25 @@ export async function latestServerRelease(signal?: AbortSignal): Promise<ServerR
     throw new EngineDownloadError('The latest engine release has no verifiable jar');
   }
   return { version, asset: asset.name, sha256: digest.toLowerCase(), size: asset.size };
+}
+
+/**
+ * FlareSolverr's latest release of the same build as `current` (the asset for this
+ * computer), or null when GitHub lists no checksum for it, since it can't be verified.
+ */
+export async function latestFlareSolverrRelease(
+  current: FlareSolverrRelease,
+  signal?: AbortSignal,
+): Promise<FlareSolverrRelease | null> {
+  const release = await fetchJson<{
+    tag_name?: string;
+    assets?: Array<{ name?: string; size?: number; digest?: string }>;
+  }>(new URL(`https://api.github.com/repos/${FLARESOLVERR_REPOSITORY}/releases/latest`), signal);
+  const version = release.tag_name ?? '';
+  const asset = release.assets?.find((item) => item.name === current.asset);
+  const digest = asset?.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1];
+  if (!/^v?\d+(\.\d+)*$/.test(version) || !asset?.size || !digest) return null;
+  return { version, asset: current.asset, sha256: digest.toLowerCase(), size: asset.size };
 }
 
 /** Where a server release's jar is downloaded from. */

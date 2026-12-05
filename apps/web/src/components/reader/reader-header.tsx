@@ -83,13 +83,14 @@ export function ReaderHeader({
           onClick={() => setChapterListOpen((v) => !v)}
           aria-expanded={chapterListOpen}
           aria-label="Chapter list"
+          title="Chapter list"
           className={`grid h-9 w-9 place-items-center rounded-lg transition ${
             chapterListOpen
               ? 'bg-white/10 text-white'
               : 'text-white/70 hover:bg-white/5 hover:text-white'
           }`}
         >
-          <List className="h-4 w-4" />
+          <List aria-hidden="true" className="h-4 w-4" />
         </button>
         {onToggleBookmark && (
           <button
@@ -111,9 +112,10 @@ export function ReaderHeader({
             onClick={onZoomOut}
             disabled={zoom <= zoomMin}
             aria-label="Zoom out"
+            title="Zoom out"
             className="grid h-8 w-8 place-items-center pointer-coarse:size-11 rounded-md text-white/70 transition hover:bg-white/5 hover:text-white disabled:pointer-events-none disabled:opacity-30"
           >
-            <ZoomOut className="h-4 w-4" />
+            <ZoomOut aria-hidden="true" className="h-4 w-4" />
           </button>
           <button
             type="button"

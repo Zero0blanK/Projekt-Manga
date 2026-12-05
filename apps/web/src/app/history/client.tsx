@@ -1,7 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
+import { KIND_META, kindOf, sourceKindOf } from '@/lib/content-kinds';
+import { formatPlaybackTime } from '@/lib/watch';
+import { useMangaLibrary, useSources } from '@/lib/library-store';
+import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
 import { toast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
 import { formatRelative, formatDuration } from '@/lib/manga-data';
@@ -29,13 +34,16 @@ import { Cover } from '@/components/cover';
 import { PageShell, PageHeader, EmptyState, RowList } from '@/components/page-shell';
 import { RowListSkeleton } from '@/components/skeletons';
 import { Clock3, Play, Trash2, X, ChevronDown } from 'lucide-react';
-import { historyResumeHref, historyTitleHref } from '@/lib/history-navigation';
+import { historyEntryKind, historyResumeHref, historyTitleHref } from '@/lib/history-navigation';
 import { invalidateHistory, useHistory } from '@/lib/shared-queries';
+
+type KindFilter = 'all' | ContentKind;
 
 type JoinedEntry = {
   source: string;
   id: string;
   mangaId: string;
+  kind: ContentKind;
   titleHref: string;
   resumeHref: string;
   title: string;
@@ -45,32 +53,72 @@ type JoinedEntry = {
   readAt: string;
   progress: number;
   progressLabel: string;
-  /** Milliseconds actually spent reading this chapter, from the reader's own clock —
-   * accumulates server-side, so this is the real figure, not an estimate. */
+  /** Milliseconds actually spent reading or watching this unit, from the viewer's own clock. */
   timeReadMs: number;
 };
 
-function toJoined(e: ApiHistoryEntry): JoinedEntry {
+function formatEntryProgress(
+  e: ApiHistoryEntry,
+  kind: ContentKind,
+): { progress: number; progressLabel: string } {
+  const meta = KIND_META[kind];
+  if (meta.progressMode === 'playback') {
+    if (e.is_read) {
+      return { progress: 1, progressLabel: meta.pastVerb };
+    }
+    const pos = e.last_position_sec ?? 0;
+    const dur = e.duration_sec ?? 0;
+    if (pos > 0) {
+      if (dur > 0) {
+        return {
+          progress: Math.min(1, pos / dur),
+          progressLabel: `${formatPlaybackTime(pos)} / ${formatPlaybackTime(dur)}`,
+        };
+      }
+      return { progress: 0.25, progressLabel: formatPlaybackTime(pos) };
+    }
+    return { progress: 0, progressLabel: meta.unreadLabel };
+  }
+
+  if (e.page_count > 0) {
+    const ratio = Math.min(1, e.last_page_read / e.page_count);
+    return { progress: ratio, progressLabel: `${Math.round(ratio * 100)}%` };
+  }
+  if (e.last_page_read > 0) {
+    return { progress: 0, progressLabel: `Page ${e.last_page_read}` };
+  }
+  if (e.is_read) {
+    return { progress: 1, progressLabel: meta.pastVerb };
+  }
+  return { progress: 0, progressLabel: '0%' };
+}
+
+function toJoined(
+  e: ApiHistoryEntry,
+  libraryKinds: ReadonlyMap<string, ContentKind>,
+  sourceKinds: ReadonlyMap<string, ContentKind>,
+): JoinedEntry {
+  const fallbackKind =
+    (e.manga_id ? libraryKinds.get(e.manga_id) : undefined) ?? sourceKinds.get(e.source);
+  const kind = historyEntryKind(e, fallbackKind);
+  const meta = KIND_META[kind];
   const mangaId = e.manga_id ?? `${e.source}\0${e.manga_slug}`;
+  const { progress, progressLabel } = formatEntryProgress(e, kind);
   return {
     source: e.source,
     id: e.id,
     mangaId,
-    titleHref: historyTitleHref(e),
-    resumeHref: historyResumeHref(e),
+    kind,
+    titleHref: historyTitleHref(e, kind),
+    resumeHref: historyResumeHref(e, kind),
     title: e.title ?? e.manga_slug,
     // The API already returns the source thumbnail; route it through the image proxy.
     thumbnailUrl: historyThumbnailUrl(e.thumbnail_url, e.source, e.manga_id, e.manga_slug),
     chapter: e.chapter_number ?? 0,
-    chapterTitle: e.name ?? (e.chapter_number ? `Chapter ${e.chapter_number}` : ''),
+    chapterTitle: e.name ?? (e.chapter_number ? `${meta.unit} ${e.chapter_number}` : ''),
     readAt: e.last_read || e.read_at,
-    progress: e.page_count > 0 ? Math.min(1, e.last_page_read / e.page_count) : 0,
-    progressLabel:
-      e.page_count > 0
-        ? `${Math.round(Math.min(1, e.last_page_read / e.page_count) * 100)}%`
-        : e.last_page_read > 0
-          ? `Page ${e.last_page_read}`
-          : '0%',
+    progress,
+    progressLabel,
     timeReadMs: e.time_read ?? 0,
   };
 }
@@ -81,7 +129,20 @@ const REMOVE_GRACE_MS = 5000;
 
 function useHistoryEntries() {
   const { data, isPending: loading, error, refetch } = useHistory();
-  const entries = useMemo(() => (data ?? []).map(toJoined), [data]);
+  const { manga: library } = useMangaLibrary();
+  const { sources } = useSources();
+  const libraryKinds = useMemo(
+    () => new Map(library.map((item) => [item.id, kindOf(item)] as const)),
+    [library],
+  );
+  const sourceKinds = useMemo(
+    () => new Map(sources.map((source) => [source.id, sourceKindOf(source)] as const)),
+    [sources],
+  );
+  const entries = useMemo(
+    () => (data ?? []).map((entry) => toJoined(entry, libraryKinds, sourceKinds)),
+    [data, libraryKinds, sourceKinds],
+  );
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
   const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
@@ -182,7 +243,7 @@ function dayLabel(day: string): string {
   });
 }
 
-/** Consecutive-preserving grouping — entries already come newest-first per manga. */
+/** Consecutive-preserving grouping — entries already come newest-first per title. */
 function groupByManga(entries: JoinedEntry[]) {
   const order: string[] = [];
   const byManga = new Map<string, JoinedEntry[]>();
@@ -210,7 +271,14 @@ function ProgressRow({ entry }: { entry: JoinedEntry }) {
   );
 }
 
-/** A single, ungrouped history row — used when a manga has only one entry in view. */
+/** "Chapter 3 · The Duel" or "Episode 3 · The Duel", omitting duplicate titles. */
+function unitLine(unit: string, number: number | string, title: string) {
+  const name = title.trim();
+  const prefix = `${unit} ${number}`;
+  return name && name !== prefix ? `${prefix} · ${name}` : prefix;
+}
+
+/** A single, ungrouped history row — used when a title has only one entry in view. */
 function SingleRow({
   e,
   onRemove,
@@ -218,6 +286,7 @@ function SingleRow({
   e: JoinedEntry;
   onRemove: (entries: JoinedEntry[]) => void;
 }) {
+  const meta = KIND_META[e.kind];
   return (
     <li className="group flex items-center gap-4 p-4 transition hover:bg-accent/40">
       <Cover
@@ -234,7 +303,7 @@ function SingleRow({
           {e.title}
         </Link>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {chapterLine(e.chapter, e.chapterTitle)}
+          {unitLine(meta.unit, e.chapter, e.chapterTitle)}
         </p>
         <ProgressRow entry={e} />
       </div>
@@ -259,8 +328,8 @@ function SingleRow({
   );
 }
 
-/** Multiple chapters read for the same manga — collapsed behind a chapters dropdown so
- * one series read many times in a session doesn't flood the list with repeat rows. */
+/** Multiple units opened for the same title — collapsed behind a dropdown so one series
+ * opened many times in a session doesn't flood the list with repeat rows. */
 function GroupedRow({
   entries,
   onRemove,
@@ -269,6 +338,9 @@ function GroupedRow({
   onRemove: (entries: JoinedEntry[]) => void;
 }) {
   const latest = entries[0];
+  const meta = KIND_META[latest.kind];
+  const unitsLower = meta.units.toLowerCase();
+  const pastVerbLower = meta.pastVerb.toLowerCase();
   return (
     <li className="group flex items-center gap-4 p-4 transition hover:bg-accent/40">
       <Cover
@@ -285,7 +357,7 @@ function GroupedRow({
           {latest.title}
         </Link>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {entries.length} chapters read · latest Chapter {latest.chapter}
+          {entries.length} {unitsLower} {pastVerbLower} · latest {meta.unit} {latest.chapter}
         </p>
         <ProgressRow entry={latest} />
       </div>
@@ -295,18 +367,18 @@ function GroupedRow({
 
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger className="flex shrink-0 items-center gap-1 rounded-full border border-border/60 px-3 py-1.5 text-[11px] font-medium text-foreground transition hover:bg-accent">
-          {entries.length} chapters <ChevronDown className="h-3 w-3 opacity-60" />
+          {entries.length} {unitsLower} <ChevronDown className="h-3 w-3 opacity-60" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-auto">
           {entries.map((e) => (
             <div key={e.id}>
               <DropdownMenuItem asChild>
                 <Link href={e.resumeHref} className="min-w-0 truncate text-xs">
-                  {chapterLine(e.chapter, e.chapterTitle)} · {formatRelative(e.readAt)}
+                  {unitLine(meta.unit, e.chapter, e.chapterTitle)} · {formatRelative(e.readAt)}
                 </Link>
               </DropdownMenuItem>
               <DropdownMenuItem onSelect={() => onRemove([e])} className="text-xs text-destructive">
-                <X className="h-3 w-3" /> Remove Chapter {e.chapter}
+                <X className="h-3 w-3" /> Remove {meta.unit} {e.chapter}
               </DropdownMenuItem>
             </div>
           ))}
@@ -331,26 +403,54 @@ function GroupedRow({
   );
 }
 
-/** "Chapter 3 · The Duel", or just "Chapter 3" when the name only repeats the number. */
-function chapterLine(chapter: number | string, title: string) {
-  const name = title.trim();
-  return name && name !== `Chapter ${chapter}`
-    ? `Chapter ${chapter} · ${name}`
-    : `Chapter ${chapter}`;
-}
-
 export function HistoryPageClient() {
   const { entries: history, loading, error, retry, scheduleRemove, undo } = useHistoryEntries();
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
   const [filterRange, setFilterRange] = useState<RangeFilter>('All time');
   const [clearOpen, setClearOpen] = useState(false);
   const [selectedDays, setSelectedDays] = useState<Set<string>>(new Set());
+
+  const presentKinds = useMemo(
+    () => CONTENT_KIND_VALUES.filter((k) => history.some((entry) => entry.kind === k)),
+    [history],
+  );
+  const showKindTabs = presentKinds.length > 1;
+  const effectiveKind: KindFilter = showKindTabs ? kindFilter : 'all';
+
+  const kindTabs = useMemo<SegmentedTabOption<KindFilter>[]>(
+    () => [
+      { value: 'all', label: 'All', count: history.length },
+      ...presentKinds.map((k) => ({
+        value: k,
+        label: KIND_META[k].label,
+        icon: KIND_META[k].icon,
+        count: history.filter((entry) => entry.kind === k).length,
+      })),
+    ],
+    [history, presentKinds],
+  );
+
+  const scopedHistory = useMemo(
+    () =>
+      effectiveKind === 'all' ? history : history.filter((entry) => entry.kind === effectiveKind),
+    [history, effectiveKind],
+  );
 
   const removeWithUndo = (entries: JoinedEntry[]) => {
     if (entries.length === 0) return;
     const ids = entries.map((e) => e.id);
     scheduleRemove(ids);
+    const kinds = new Set(entries.map((e) => e.kind));
+    const singleMeta = kinds.size === 1 ? KIND_META[[...kinds][0]] : null;
+    const unitWord = singleMeta
+      ? entries.length === 1
+        ? singleMeta.unit.toLowerCase()
+        : singleMeta.units.toLowerCase()
+      : entries.length === 1
+        ? 'entry'
+        : 'entries';
     toast({
-      description: `${entries.length} chapter${entries.length === 1 ? '' : 's'} removed from history`,
+      description: `${entries.length} ${unitWord} removed from history`,
       action: (
         <ToastAction altText="Undo" onClick={() => undo(ids)}>
           Undo
@@ -359,16 +459,29 @@ export function HistoryPageClient() {
     });
   };
 
-  const visible = history.filter((e) => withinRange(e.readAt, filterRange));
-  const filtersActive = filterRange !== 'All time';
+  const visible = scopedHistory.filter((e) => withinRange(e.readAt, filterRange));
+  const filtersActive = filterRange !== 'All time' || effectiveKind !== 'all';
 
   const groups = groupByDay(visible);
-  // Real accrued reading time from the reader's own clock (history.time_read), not an
-  // estimate — matches the figure Settings > Statistics reports from the same field.
-  const totalReadMs = history.reduce((sum, e) => sum + e.timeReadMs, 0);
+  // Real accrued time from the reader/player clock (history.time_read), not an estimate —
+  // matches the figure Settings > Statistics reports from the same field.
+  const totalTimeMs = scopedHistory.reduce((sum, e) => sum + e.timeReadMs, 0);
 
-  // The clear-history dialog always works over the full, unfiltered history — it's a
-  // page-wide action, not scoped to whatever manga filter happens to be applied.
+  const activeSingleKind: ContentKind | null =
+    effectiveKind !== 'all' ? effectiveKind : presentKinds.length === 1 ? presentKinds[0] : null;
+  const activeMeta = activeSingleKind ? KIND_META[activeSingleKind] : null;
+  const countWord = activeMeta
+    ? scopedHistory.length === 1
+      ? activeMeta.unit.toLowerCase()
+      : activeMeta.units.toLowerCase()
+    : scopedHistory.length === 1
+      ? 'entry'
+      : 'entries';
+  const durationActivityLabel = activeMeta
+    ? activeMeta.verbIng.toLowerCase()
+    : 'reading & watching';
+
+  // The clear-history dialog works over the full history — it's a page-wide action.
   const allDayGroups = useMemo(() => groupByDay(history), [history]);
   const dayEntries = Object.entries(allDayGroups);
   const selectedCount = dayEntries
@@ -396,12 +509,12 @@ export function HistoryPageClient() {
         title="History"
         description={
           <>
-            <span className="text-foreground">{history.length}</span>{' '}
-            {history.length === 1 ? 'chapter' : 'chapters'}
-            {totalReadMs > 0 && (
+            <span className="text-foreground">{scopedHistory.length}</span> {countWord}
+            {totalTimeMs > 0 && (
               <>
                 {' · '}
-                <span className="text-foreground">{formatDuration(totalReadMs)}</span> of reading
+                <span className="text-foreground">{formatDuration(totalTimeMs)}</span> of{' '}
+                {durationActivityLabel}
               </>
             )}
           </>
@@ -444,7 +557,7 @@ export function HistoryPageClient() {
                 </AlertDialogTrigger>
                 <AlertDialogContent>
                   <AlertDialogHeader>
-                    <AlertDialogTitle>Clear reading history</AlertDialogTitle>
+                    <AlertDialogTitle>Clear history</AlertDialogTitle>
                     <AlertDialogDescription>
                       Choose which days to remove. You can undo this right after from the
                       confirmation toast.
@@ -485,7 +598,7 @@ export function HistoryPageClient() {
                         />
                         <span className="flex-1 text-sm text-foreground">{dayLabel(day)}</span>
                         <span className="text-xs text-muted-foreground">
-                          {items.length} chapter{items.length === 1 ? '' : 's'}
+                          {items.length} {items.length === 1 ? 'entry' : 'entries'}
                         </span>
                       </label>
                     ))}
@@ -498,7 +611,7 @@ export function HistoryPageClient() {
                       disabled={selectedCount === 0}
                       className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
                     >
-                      Delete {selectedCount} chapter{selectedCount === 1 ? '' : 's'}
+                      Delete {selectedCount} {selectedCount === 1 ? 'entry' : 'entries'}
                     </AlertDialogAction>
                   </AlertDialogFooter>
                 </AlertDialogContent>
@@ -508,12 +621,24 @@ export function HistoryPageClient() {
         }
       />
 
+      {showKindTabs && (
+        <div className="mt-6">
+          <SegmentedTabs
+            label="Filter history by media type"
+            options={kindTabs}
+            value={effectiveKind}
+            onChange={setKindFilter}
+            size="sm"
+          />
+        </div>
+      )}
+
       <div className="mt-10 space-y-10">
         {loading ? (
           <RowListSkeleton count={8} />
         ) : error ? (
           <EmptyState>
-            Couldn't load your reading history.
+            Couldn&apos;t load your history.
             <button
               type="button"
               onClick={retry}
@@ -524,7 +649,7 @@ export function HistoryPageClient() {
           </EmptyState>
         ) : history.length === 0 ? (
           <EmptyState>
-            Nothing read yet — open a chapter to start tracking.
+            Nothing read or watched yet — open a chapter or episode to start tracking.
             <Link
               href="/"
               className="mt-3 inline-flex items-center text-xs text-primary hover:opacity-80 pointer-coarse:min-h-6"
@@ -538,10 +663,13 @@ export function HistoryPageClient() {
             {filtersActive && (
               <button
                 type="button"
-                onClick={() => setFilterRange('All time')}
+                onClick={() => {
+                  setFilterRange('All time');
+                  setKindFilter('all');
+                }}
                 className="mt-3 block w-full text-xs text-primary hover:opacity-80"
               >
-                Reset filter
+                Reset filters
               </button>
             )}
           </EmptyState>

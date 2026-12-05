@@ -36,12 +36,14 @@ router.post(
 router.get('/stats', downloadController.getDownloadStats);
 router.patch(
   '/storage-limit',
+  requireAdmin,
   validateBody(updateDownloadStorageLimitBodySchema),
   downloadController.updateDownloadStorageLimit,
 );
-router.get('/orphans', downloadController.getOrphanedDownloadFolders);
+router.get('/orphans', requireAdmin, downloadController.getOrphanedDownloadFolders);
 router.post(
   '/orphans/cleanup',
+  requireAdmin,
   validateBody(cleanupOrphanedDownloadsBodySchema),
   downloadController.cleanupOrphanedDownloadFolders,
 );
@@ -71,6 +73,21 @@ router.get(
   '/chapter/:chapterId/page/:index',
   pageRateLimit,
   downloadController.getDownloadedPageFile,
+);
+
+// GET /api/downloads/chapter/:chapterId/media - Get offline playback manifest for a downloaded episode
+router.get('/chapter/:chapterId/media', downloadController.getDownloadedEpisodeMedia);
+
+// GET/HEAD /api/downloads/chapter/:chapterId/file/:filename - Stream a downloaded episode file (Range-capable)
+router.get(
+  '/chapter/:chapterId/file/:filename',
+  pageRateLimit,
+  downloadController.getDownloadedMediaFile,
+);
+router.head(
+  '/chapter/:chapterId/file/:filename',
+  pageRateLimit,
+  downloadController.getDownloadedMediaFile,
 );
 
 // GET /api/downloads/chapter/:chapterId/cbz - The downloaded chapter as a CBZ file

@@ -54,6 +54,7 @@ export interface CacheStatus {
 export interface Category {
   id: string;
   name: string;
+  kind: ContentKind;
   created_at: string;
   updated_at: string;
 }
@@ -62,6 +63,7 @@ export interface Category {
 export interface CategoryWithMembers {
   id: string;
   name: string;
+  kind: ContentKind;
   manga_ids: string[];
 }
 
@@ -389,6 +391,8 @@ export interface HistoryEntry {
   in_library?: boolean;
   manga_slug: string;
   source_manga_id?: string;
+  /** What the title is; absent from responses that predate anime, which means manga. */
+  kind?: ContentKind;
   /** The stored chapter's own id, for library reader links. */
   chapter_id?: string;
   /** The source's id for the chapter, for source (preview) reader links. */
@@ -403,6 +407,9 @@ export interface HistoryEntry {
   name?: string;
   is_read?: boolean;
   last_page_read: number;
+  /** Episodes only: where playback was left off, and the episode's length when known. */
+  last_position_sec?: number;
+  duration_sec?: number | null;
   page_count: number;
 }
 
@@ -492,6 +499,9 @@ export interface MangaOverride {
   status: string | null;
   /** A custom cover replaces the source's at /cache/thumbnail/:id. */
   has_cover: boolean;
+  /** The AniList entry this reader picked for the title; 0 means "don't use AniList", null
+   * or absent means find it automatically. */
+  anilist_id?: number | null;
   updated_at: string;
   /** The catalog values underneath the edits. */
   original: {
@@ -511,6 +521,7 @@ export interface UpdateMangaOverridePayload {
   author?: string | null;
   description?: string | null;
   status?: string | null;
+  anilist_id?: number | null;
 }
 
 export interface MangaDetailSummary {
@@ -648,11 +659,11 @@ export interface SourceSummary {
   lang: string;
   base_url: string;
   isNSFW: boolean;
-  /** Where the source runs: an installed extension, or a connected Suwayomi server. Older
-   * servers omit it, which means an extension. */
-  provider?: 'extension' | 'suwayomi' | 'anime-engine';
+  /** Where the source runs: an installed extension, a connected Suwayomi server, the anime
+   * engine, or a configured torrent indexer. Older servers omit it, which means an extension. */
+  provider?: 'extension' | 'suwayomi' | 'anime-engine' | 'torrent';
   /** What the source serves; absent means manga. */
-  kind?: 'manga' | 'anime';
+  kind?: ContentKind;
   /** The source's own icon, for sources without an installed extension record. */
   icon_url?: string | null;
   /** A Suwayomi source: the repository its extension came from (its index address), when
@@ -739,21 +750,27 @@ export interface ExtensionEngineStatus {
   supported: boolean;
   installed: { server: string; runtime: string } | null;
   download: EngineDownloadProgress | null;
-  /** Newer versions found by "Check for updates". */
-  update: { server: string; runtime: string } | null;
+  /** Newer versions found by "Check for updates"; `flareSolverr` when a newer FlareSolverr is out (older servers leave it out). */
+  update: { server: string; runtime: string; flareSolverr?: string | null } | null;
   error: string | null;
   /** The engine's last lines of output, when it failed. */
   lastLines: string[];
   diskBytes: number;
   memoryMb: number | null;
   startWithServer: boolean | null;
+  /** Installs newer versions as soon as a check finds them (on unless turned off). */
+  autoUpdate?: boolean | null;
   licenses: ReadonlyArray<{ name: string; license: string; url: string }>;
   /** FlareSolverr beside the engine, which passes Cloudflare checks for its sources. */
   cloudflareBypass: {
     /** Whether FlareSolverr publishes a build for this computer. */
     supported: boolean;
-    /** Its installed version; set means the bypass is on. */
+    /** Its installed version, or null when it isn't installed. */
     installed: string | null;
+    /** Installed and turned on, so it runs with the engine. Missing from older servers. */
+    enabled?: boolean;
+    /** Whether a newer FlareSolverr installs by itself. Missing from older servers. */
+    autoUpdate?: boolean | null;
     running: boolean;
     error: string | null;
     downloadBytes: number | null;
@@ -839,7 +856,7 @@ export interface SyncPullResult {
     time_read: number;
     deleted_at: string | null;
   }[];
-  categories: { id: string; name: string }[];
+  categories: { id: string; name: string; kind: ContentKind }[];
 }
 
 /** `failed` holds the ids of rows that couldn't be applied (e.g. referencing a manga/
@@ -872,6 +889,8 @@ export interface TrackerAvailability {
   auth_kind: TrackerAuthKind;
   /** False when the server is missing configuration this tracker needs. */
   available: boolean;
+  /** Media kinds this tracker can search and sync. Older servers omit it (manga only). */
+  supported_kinds?: ContentKind[];
 }
 
 export interface ConnectedTracker {
@@ -894,6 +913,25 @@ export interface TrackerLink {
   tracker_media_id: string;
   sync_enabled: boolean;
   last_synced_at: string | null;
+}
+
+/**
+ * One connected tracker as it stands for one title: whether the title is linked there and,
+ * when it is, that tracker's own list entry.
+ */
+export interface TrackerEntry {
+  tracker: TrackerName;
+  label: string;
+  linked: boolean;
+  tracker_media_id: string | null;
+  /** The entry's list status in this app's terms; null when unlinked or not on the list. */
+  shelf_status: ShelfStatus | null;
+  /** Chapters or episodes done, by the tracker's count. */
+  progress: number | null;
+  /** 0–100. */
+  score: number | null;
+  /** The tracker couldn't be reached (or needs reconnecting) just now. */
+  error: string | null;
 }
 
 export interface TrackerSyncResult {
@@ -947,4 +985,145 @@ export interface UpdateLogEntry {
   detail: string;
   created_at: string;
   manga: { id: string; slug: string; title: string; thumbnail_url: string } | null;
+}
+
+// ── downloaded episode media ─────────────────────────────────────────────────
+
+export interface DownloadedEpisodeMedia {
+  chapterId: string;
+  offline: true;
+  remuxed: boolean;
+  streams: Array<{
+    url: string;
+    type: 'hls' | 'mp4';
+    quality?: string;
+  }>;
+  subtitles: Array<{
+    url: string;
+    lang: string;
+    format: 'vtt';
+  }>;
+}
+
+// ── torrent sources ──────────────────────────────────────────────────────────
+
+export type TorrentIndexerFormat = 'torznab' | 'rss';
+
+export interface TorrentIndexer {
+  id: string;
+  name: string;
+  url: string;
+  format: TorrentIndexerFormat;
+  kind: ContentKind;
+  lang: string;
+  isNSFW: boolean;
+  enabled: boolean;
+  has_api_key: boolean;
+  created_at: string;
+}
+
+export interface TorrentSettings {
+  /** Base URL of an optional TorrServer instance for sequential HTTP streaming (e.g. http://127.0.0.1:8090). */
+  torrserver_url: string;
+  /** Optional credentials flag if TorrServer uses HTTP Basic Auth. */
+  has_auth: boolean;
+  username: string | null;
+  /** Allow loopback Torznab/RSS indexers (e.g. local Prowlarr / Jackett). */
+  allow_local_indexers: boolean;
+}
+
+export interface TorrentStatus {
+  engine: 'torrserver' | 'unconfigured';
+  connected: boolean;
+  version: string | null;
+  error: string | null;
+  indexer_count: number;
+  enabled_indexer_count: number;
+}
+
+export interface ResolvedTorrentFile {
+  index: number;
+  path: string;
+  length: number;
+  stream_url: string | null;
+}
+
+export interface ResolvedTorrent {
+  info_hash: string;
+  name: string;
+  magnet: string;
+  files: ResolvedTorrentFile[];
+}
+
+// ── anime metadata ───────────────────────────────────────────────────────────
+
+export interface AnimeMetadata {
+  anilistId: number;
+  malId?: number | null;
+  titleRomaji?: string | null;
+  titleEnglish?: string | null;
+  titleNative?: string | null;
+  bannerImage?: string | null;
+  coverImage?: string | null;
+  description?: string | null;
+  format?: string | null;
+  status?: string | null;
+  season?: string | null;
+  seasonYear?: number | null;
+  episodes?: number | null;
+  duration?: number | null;
+  averageScore?: number | null;
+  studios: string[];
+  genres: string[];
+  nextAiringEpisode?: { episode: number; airingAt: number } | null;
+  trailer?: { id: string; site: string } | null;
+  /** Manga entries: chapter and volume counts AniList knows of. */
+  chapters?: number | null;
+  volumes?: number | null;
+  /** JP, KR, CN or TW: tells a manga from a manhwa or manhua. */
+  countryOfOrigin?: string | null;
+  /** The year it started; for anime `seasonYear` says the same. */
+  startYear?: number | null;
+  /** Main staff with their role ("Story", "Art", "Story & Art"). Manga only. */
+  staff?: Array<{ name: string; role: string }>;
+  synonyms?: string[];
+  isAdult?: boolean | null;
+  /** Set when AniList had no match and the details came from elsewhere; `anilistId` is 0 then. */
+  source?: { tracker: 'MANGAUPDATES' | 'KITSU'; name: string; url: string } | null;
+}
+
+/** AniList data for a manga or anime title. The anime-only fields stay empty for manga. */
+export type TitleMetadata = AnimeMetadata;
+
+/** One AniList entry linked to a title: a season, an adaptation or a recommendation. */
+export interface TitleRelation {
+  anilistId: number;
+  title: string;
+  coverImage: string | null;
+  format: string | null;
+  type: 'ANIME' | 'MANGA';
+  startYear: number | null;
+  episodes: number | null;
+  averageScore: number | null;
+  /** AniList relation type (SEQUEL, ADAPTATION, ...); null for recommendations. */
+  relation: string | null;
+  /** Marks the title itself inside `seasons`. */
+  current?: boolean;
+}
+
+/** Linked AniList entries for a title, for the watch page's side panels. */
+export interface TitleRelations {
+  /** Prequels and sequels of the same type, the title included, oldest first. */
+  seasons: TitleRelation[];
+  related: TitleRelation[];
+  recommendations: TitleRelation[];
+  /** Main characters first, then supporting ones. */
+  characters: TitleCharacter[];
+}
+
+export interface TitleCharacter {
+  anilistId: number;
+  name: string;
+  image: string | null;
+  role: 'MAIN' | 'SUPPORTING' | 'BACKGROUND';
 }

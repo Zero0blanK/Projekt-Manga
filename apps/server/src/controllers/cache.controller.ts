@@ -15,21 +15,17 @@ import thumbnailQueue from '../workers/thumbnailSync.js';
 const triggerSync = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { manga_id } = req.params as { manga_id: string };
-    const { source_thumbnail_url } = req.validated as TriggerSyncBody;
 
     const manga = await mangaRepository.getMangaById(manga_id);
     if (!manga) throw new MangaNotFoundError('Manga not found');
 
-    // A user-triggered refresh rechecks the source even if a cached copy exists.
-    const result = await cacheService.syncThumbnail(
-      manga.id,
-      source_thumbnail_url || manga.thumbnail_url,
-      {
-        initiatedByUser: true,
-        force: true,
-        sourceId: manga.source,
-      },
-    );
+    // Always refresh from the title's stored catalog thumbnail URL — never trust a
+    // caller-supplied URL, which would let unauthenticated clients poison shared covers.
+    const result = await cacheService.syncThumbnail(manga.id, manga.thumbnail_url, {
+      initiatedByUser: true,
+      force: true,
+      sourceId: manga.source,
+    });
 
     return HTTPSuccessResponse(res, 200, 'Cache sync triggered', result);
   } catch (error) {

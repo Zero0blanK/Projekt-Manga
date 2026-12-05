@@ -114,16 +114,72 @@ async function lookUpSource(sourceId: string): Promise<InstalledSourceInfo> {
   };
 }
 
+function isPublicWebUrl(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost')) return false;
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+      const [a, b] = host.split('.').map(Number);
+      if (
+        a === 0 ||
+        a === 10 ||
+        a === 127 ||
+        (a === 100 && b >= 64 && b <= 127) ||
+        (a === 169 && b === 254) ||
+        (a === 172 && b >= 16 && b <= 31) ||
+        (a === 192 && b === 168) ||
+        a >= 224
+      ) {
+        return false;
+      }
+    }
+    if (host.includes(':')) {
+      if (
+        host === '::' ||
+        host === '::1' ||
+        host.startsWith('fc') ||
+        host.startsWith('fd') ||
+        /^fe[89ab]/i.test(host) ||
+        host.startsWith('::ffff:')
+      ) {
+        return false;
+      }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function hardenWindow(win: BrowserWindow, allowedHosts: readonly string[]): void {
   const contents = win.webContents;
+  // Block loopback/LAN subresources inside the untrusted source-browser partition so a
+  // third-party site cannot probe or call local servers (e.g. 127.0.0.1:47811).
+  contents.session.webRequest.onBeforeRequest((details, callback) => {
+    if (/^https?:/i.test(details.url) && !isPublicWebUrl(details.url)) {
+      callback({ cancel: true });
+      return;
+    }
+    callback({ cancel: false });
+  });
   // Popups (a login provider's window, an ad) navigate this window instead, and only to
-  // web pages: no file:, no custom protocols.
+  // public web pages: no file:, no custom protocols, no loopback/LAN targets.
   contents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) void win.loadURL(url);
+    if (isPublicWebUrl(url)) void win.loadURL(url);
     return { action: 'deny' };
   });
   contents.on('will-navigate', (event, url) => {
-    if (!/^https?:/i.test(url)) event.preventDefault();
+    if (!isPublicWebUrl(url)) event.preventDefault();
+  });
+  contents.on('will-redirect', (event, url) => {
+    if (!isPublicWebUrl(url)) event.preventDefault();
+  });
+  contents.on('will-frame-navigate', (event) => {
+    if (event.url && event.url !== 'about:blank' && !isPublicWebUrl(event.url)) {
+      event.preventDefault();
+    }
   });
   contents.on('will-attach-webview', (event) => event.preventDefault());
   // A login may pass through other hosts (an identity provider), so navigation is not

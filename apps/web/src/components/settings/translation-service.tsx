@@ -48,6 +48,8 @@ function LocalTranslation({ active }: { active: boolean }) {
   const [removing, setRemoving] = useState(false);
   const { confirm, dialog } = useConfirm();
 
+  const isDownloading = Boolean(local?.enabled && local.state === 'downloading');
+
   useEffect(() => {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -64,7 +66,7 @@ function LocalTranslation({ active }: { active: boolean }) {
       stopped = true;
       clearTimeout(timer);
     };
-  }, [local?.enabled && local.state === 'downloading']);
+  }, [isDownloading]);
 
   // A server from before local translation, or one whose host turned it off.
   if (local === undefined || local === null || !local.enabled) return null;
@@ -98,7 +100,7 @@ function LocalTranslation({ active }: { active: boolean }) {
   return (
     <section
       aria-label="Translate on this computer"
-      className="space-y-2 rounded-xl border border-border/60 bg-background/40 p-4"
+      className="space-y-2 border-t border-border/50 pt-4"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
@@ -267,7 +269,7 @@ export function TranslationService() {
 
       <form
         aria-label="Translation service"
-        className="space-y-2 rounded-xl border border-border/60 bg-background/40 p-4"
+        className="space-y-3 border-t border-border/50 pt-4"
         onSubmit={(event) => {
           event.preventDefault();
           void save();

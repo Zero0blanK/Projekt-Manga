@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ServiceUnavailableError } from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
@@ -13,7 +13,7 @@ import type {
 /**
  * Shikimori: standard OAuth2 authorization-code flow (no PKCE) with short-lived access
  * tokens and a refresh grant — the same shape as MyAnimeList. Needs an app registered at
- * shikimori.one/oauth/applications (SHIKIMORI_CLIENT_ID/SECRET/REDIRECT_URI). Shikimori
+ * shikimori.io/oauth/applications (SHIKIMORI_CLIENT_ID/SECRET/REDIRECT_URI). Shikimori
  * also requires every request to carry a User-Agent naming that registered application;
  * SHIKIMORI_USER_AGENT overrides the default.
  *
@@ -21,7 +21,7 @@ import type {
  * via /users/whoami.
  */
 
-const BASE_URL = 'https://shikimori.one';
+const BASE_URL = 'https://shikimori.io';
 const AUTHORIZE_URL = `${BASE_URL}/oauth/authorize`;
 const TOKEN_URL = `${BASE_URL}/oauth/token`;
 
@@ -35,7 +35,8 @@ export interface ShikimoriManga {
 export interface ShikimoriUserRate {
   id: number;
   status: string;
-  chapters: number;
+  chapters?: number;
+  episodes?: number;
   score: number;
   updated_at: string | null;
 }
@@ -104,15 +105,19 @@ async function api<T>(
 const whoami = (accessToken: string) =>
   api<{ id: number; nickname: string }>('get', accessToken, '/users/whoami');
 
+const targetTypeOf = (kind: ContentKind = 'manga'): 'Anime' | 'Manga' =>
+  kind === 'anime' ? 'Anime' : 'Manga';
+
 async function findRate(
   accessToken: string,
   userId: number,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<ShikimoriUserRate | null> {
   const params = new URLSearchParams({
     user_id: String(userId),
     target_id: mediaId,
-    target_type: 'Manga',
+    target_type: targetTypeOf(kind),
   });
   const rates = await api<ShikimoriUserRate[]>(
     'get',
@@ -125,10 +130,11 @@ async function findRate(
 async function saveRate(
   accessToken: string,
   mediaId: string,
-  fields: Partial<Pick<ShikimoriUserRate, 'status' | 'chapters' | 'score'>>,
+  fields: Partial<Pick<ShikimoriUserRate, 'status' | 'chapters' | 'episodes' | 'score'>>,
+  kind: ContentKind = 'manga',
 ): Promise<void> {
   const me = await whoami(accessToken);
-  const existing = await findRate(accessToken, me.id, mediaId);
+  const existing = await findRate(accessToken, me.id, mediaId, kind);
   if (existing) {
     await api('patch', accessToken, `/v2/user_rates/${existing.id}`, { user_rate: fields });
     return;
@@ -137,7 +143,7 @@ async function saveRate(
     user_rate: {
       user_id: me.id,
       target_id: Number(mediaId),
-      target_type: 'Manga',
+      target_type: targetTypeOf(kind),
       status: 'watching',
       ...fields,
     },
@@ -164,11 +170,14 @@ export function mapShikimoriSearch(data: ShikimoriManga[]): TrackerMediaSearchRe
   }));
 }
 
-export function mapShikimoriRate(rate: ShikimoriUserRate | null): TrackerProgress | null {
+export function mapShikimoriRate(
+  rate: ShikimoriUserRate | null,
+  kind: ContentKind = 'manga',
+): TrackerProgress | null {
   if (!rate) return null;
   return {
     status: rate.status,
-    progress: rate.chapters ?? 0,
+    progress: kind === 'anime' ? (rate.episodes ?? 0) : (rate.chapters ?? 0),
     // Plain 0-10 integer, 0 = unscored.
     score: rate.score > 0 ? rate.score * 10 : null,
     updated_at: rate.updated_at ? new Date(rate.updated_at) : null,
@@ -219,19 +228,22 @@ const refreshTokens = async (refreshToken: string): Promise<TrackerRefreshResult
 const searchMedia = async (
   accessToken: string,
   query: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
   const params = new URLSearchParams({ search: query, limit: '10' });
+  const endpoint = kind === 'anime' ? '/animes' : '/mangas';
   return mapShikimoriSearch(
-    await api<ShikimoriManga[]>('get', accessToken, `/mangas?${params.toString()}`),
+    await api<ShikimoriManga[]>('get', accessToken, `${endpoint}?${params.toString()}`),
   );
 };
 
 const getProgress = async (
   accessToken: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
   const me = await whoami(accessToken);
-  return mapShikimoriRate(await findRate(accessToken, me.id, mediaId));
+  return mapShikimoriRate(await findRate(accessToken, me.id, mediaId, kind), kind);
 };
 
 // Shikimori's manga rates reuse the anime vocabulary ("watching" = reading).
@@ -254,6 +266,7 @@ const FROM_SHELF: Record<ShelfStatus, string> = {
 const shikimoriTracker: TrackerAdapter = {
   label: 'Shikimori',
   authKind: 'oauth',
+  supportedKinds: ['manga', 'anime'],
   isConfigured: () =>
     !!process.env.SHIKIMORI_CLIENT_ID &&
     !!process.env.SHIKIMORI_CLIENT_SECRET &&
@@ -263,11 +276,17 @@ const shikimoriTracker: TrackerAdapter = {
   refreshTokens,
   searchMedia,
   getProgress,
-  updateProgress: (accessToken, mediaId, progress) =>
-    saveRate(accessToken, mediaId, { chapters: progress }),
-  updateStatus: (accessToken, mediaId, status) => saveRate(accessToken, mediaId, { status }),
-  updateScore: (accessToken, mediaId, score) =>
-    saveRate(accessToken, mediaId, { score: Math.round(score / 10) }),
+  updateProgress: (accessToken, mediaId, progress, kind = 'manga') =>
+    saveRate(
+      accessToken,
+      mediaId,
+      kind === 'anime' ? { episodes: progress } : { chapters: progress },
+      kind,
+    ),
+  updateStatus: (accessToken, mediaId, status, kind = 'manga') =>
+    saveRate(accessToken, mediaId, { status }, kind),
+  updateScore: (accessToken, mediaId, score, kind = 'manga') =>
+    saveRate(accessToken, mediaId, { score: Math.round(score / 10) }, kind),
   mapToShelfStatus: (nativeStatus) => TO_SHELF[nativeStatus] ?? null,
   mapFromShelfStatus: (shelf) => FROM_SHELF[shelf],
 };

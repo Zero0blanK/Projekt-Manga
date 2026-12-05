@@ -1,8 +1,15 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
+import type { ContentKind } from '@projekt-manga/types';
 import type { Manga } from '@/lib/manga-data';
+import { kindOf } from '@/lib/content-kinds';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
-import { actions, useAppState } from '@/lib/app-store';
-import { filters, shelfOf as resolveShelf } from '@/components/library/constants';
+import { actions, useAppState, type ShelfStatus } from '@/lib/app-store';
+import { shelfOf as resolveShelf } from '@/components/library/constants';
+import {
+  CategoryDeleteDialog,
+  type CategoryDeleteTarget,
+} from '@/components/library/category-delete-dialog';
+import { renameBuiltInShelf, visibleShelvesForKind } from '@/lib/category-preferences';
 import { Plus } from 'lucide-react';
 import {
   ContextMenu,
@@ -10,16 +17,6 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import {
   Dialog,
   DialogContent,
@@ -29,27 +26,44 @@ import {
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
-import { MAX_CATEGORY_NAME, categoryNameProblem } from '@/lib/category-names';
+import {
+  DEFAULT_CATEGORY_KIND,
+  MAX_CATEGORY_NAME,
+  categoriesForKind,
+  categoryMembersForKind,
+  categoryNameProblem,
+} from '@/lib/category-names';
 import { toast } from '@/hooks/use-toast';
+
+type EditTarget =
+  { type: 'category'; name: string } | { type: 'shelf'; status: ShelfStatus; label: string };
 
 export function FilterPills({
   filter,
   onChange,
+  kind,
 }: {
   filter: string;
   onChange: (value: string) => void;
+  kind?: ContentKind;
 }) {
-  const { manga: mangaLibrary, loading, filling } = useMangaLibrary();
+  const resolvedKind = kind ?? DEFAULT_CATEGORY_KIND;
+  const { manga: wholeLibrary, loading, filling } = useMangaLibrary();
+  const mangaLibrary = useMemo(
+    () => wholeLibrary.filter((m) => kindOf(m) === resolvedKind),
+    [wholeLibrary, resolvedKind],
+  );
   // No counts until the library has all arrived: 0, or a partial count, would mislead.
-  const counting = (loading && mangaLibrary.length === 0) || filling;
+  const counting = (loading && wholeLibrary.length === 0) || filling;
   const { shelf } = useLibraryState();
-  const customCategories = useAppState((s) => s.customCategories);
-  const categoryMembers = useAppState((s) => s.categoryMembers);
+  const settings = useAppState((s) => s.settings);
+  const customCategories = useAppState((s) => categoriesForKind(s, resolvedKind));
+  const categoryMembers = useAppState((s) => categoryMembersForKind(s, resolvedKind));
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
-  const [editing, setEditing] = useState<string | null>(null);
+  const [editing, setEditing] = useState<EditTarget | null>(null);
   const [editName, setEditName] = useState('');
-  const [deleting, setDeleting] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<CategoryDeleteTarget | null>(null);
   const categoryTriggers = useRef(new Map<string, HTMLButtonElement>());
   const editFocusTarget = useRef<HTMLButtonElement | null>(null);
   const deleteFocusTarget = useRef<HTMLButtonElement | null>(null);
@@ -57,17 +71,38 @@ export function FilterPills({
 
   const shelfOf = (m: Manga) => resolveShelf(m, shelf);
 
-  const shelfLabels = filters.map((f) => f.label);
+  const visibleShelves = useMemo(
+    () => visibleShelvesForKind(resolvedKind, settings),
+    [resolvedKind, settings],
+  );
+  const shelfLabels = useMemo(
+    () => ['All', ...visibleShelves.map((s) => s.label)],
+    [visibleShelves],
+  );
+
   const nameProblem = categoryNameProblem(name, {
     shelves: shelfLabels,
     categories: customCategories,
+    kind: resolvedKind,
   });
+
   const editProblem = editing
-    ? categoryNameProblem(editName, {
-        shelves: shelfLabels,
-        categories: customCategories,
-        current: editing,
-      })
+    ? editing.type === 'category'
+      ? categoryNameProblem(editName, {
+          shelves: shelfLabels,
+          categories: customCategories,
+          current: editing.name,
+          kind: resolvedKind,
+        })
+      : categoryNameProblem(editName, {
+          shelves: [
+            'All',
+            ...visibleShelves.filter((s) => s.value !== editing.status).map((s) => s.label),
+          ],
+          categories: customCategories,
+          current: editing.label,
+          kind: resolvedKind,
+        })
     : null;
 
   /** `leaving`: the field lost focus, so a name that can't be used is dropped, and said so. */
@@ -77,59 +112,128 @@ export function FilterPills({
       if (!leaving) return;
       toast({ description: `Category not added. ${nameProblem}` });
     } else if (trimmed) {
-      actions.addCategory(trimmed);
+      if (kind !== undefined) actions.addCategory(trimmed, kind);
+      else actions.addCategory(trimmed);
       onChange(trimmed);
     }
     setName('');
     setAdding(false);
   };
 
-  const openEdit = (category: string) => {
+  const openEditCategory = (category: string) => {
     editFocusTarget.current = categoryTriggers.current.get(category) ?? null;
-    setEditing(category);
+    setEditing({ type: 'category', name: category });
     setEditName(category);
+  };
+
+  const openEditShelf = (status: ShelfStatus, label: string) => {
+    editFocusTarget.current = categoryTriggers.current.get(status) ?? null;
+    setEditing({ type: 'shelf', status, label });
+    setEditName(label);
+  };
+
+  const openDeleteCategory = (category: string) => {
+    deleteFocusTarget.current = categoryTriggers.current.get(category) ?? null;
+    setDeleting({ type: 'category', name: category });
+  };
+
+  const openDeleteShelf = (status: ShelfStatus, label: string) => {
+    deleteFocusTarget.current = categoryTriggers.current.get(status) ?? null;
+    setDeleting({ type: 'shelf', status, label });
   };
 
   const submitEdit = () => {
     if (!editing || editProblem) return;
     const trimmed = editName.trim();
-    actions.renameCategory(editing, trimmed);
-    if (filter === editing && trimmed) onChange(trimmed);
+    if (!trimmed) return;
+    if (editing.type === 'category') {
+      if (kind !== undefined) actions.renameCategory(editing.name, trimmed, kind);
+      else actions.renameCategory(editing.name, trimmed);
+      if (filter === editing.name) onChange(trimmed);
+    } else {
+      renameBuiltInShelf(resolvedKind, editing.status, trimmed);
+    }
     setEditing(null);
   };
 
-  const confirmDelete = () => {
-    if (!deleting) return;
-    actions.removeCategory(deleting);
-    if (filter === deleting) onChange('all');
-    setDeleting(null);
-  };
+  const affectedIds = useMemo(() => {
+    if (!deleting) return [];
+    if (deleting.type === 'category') return categoryMembers[deleting.name] ?? [];
+    return mangaLibrary.filter((m) => resolveShelf(m, shelf) === deleting.status).map((m) => m.id);
+  }, [deleting, categoryMembers, mangaLibrary, shelf]);
+
+  const availableShelvesForDelete = useMemo(
+    () =>
+      visibleShelves
+        .filter((s) => deleting?.type !== 'shelf' || s.value !== deleting.status)
+        .map(({ value, label }) => ({ value, label })),
+    [visibleShelves, deleting],
+  );
+
+  const availableCategoriesForDelete = useMemo(
+    () => customCategories.filter((c) => deleting?.type !== 'category' || c !== deleting.name),
+    [customCategories, deleting],
+  );
+
+  const activeShelf = visibleShelves.find((s) => s.value === filter);
+  const activeCustomCategory = customCategories.includes(filter) ? filter : null;
 
   return (
     // One scrolling row on phones: wrapped, the shelves took two rows above the title.
     <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
-      {filters.map((f) => {
-        const count =
-          f.value === 'all'
-            ? mangaLibrary.length
-            : mangaLibrary.filter((m) => shelfOf(m) === f.value).length;
-        const on = filter === f.value;
+      <button
+        type="button"
+        onClick={() => onChange('all')}
+        aria-pressed={filter === 'all'}
+        className={`shrink-0 rounded-full px-3.5 pointer-coarse:min-h-9 py-1.5 text-xs font-medium transition ${
+          filter === 'all'
+            ? 'bg-primary text-primary-foreground shadow-glow'
+            : 'border border-border/60 bg-surface/40 text-muted-foreground hover:border-border hover:text-foreground'
+        }`}
+      >
+        All
+        {!counting && mangaLibrary.length > 0 && (
+          <span className="ml-1.5 tabular-nums">{mangaLibrary.length}</span>
+        )}
+      </button>
+
+      {visibleShelves.map((s) => {
+        const count = mangaLibrary.filter((m) => shelfOf(m) === s.value).length;
+        const on = filter === s.value;
         return (
-          <button
-            type="button"
-            key={f.value}
-            onClick={() => onChange(f.value)}
-            aria-pressed={on}
-            className={`shrink-0 rounded-full px-3.5 pointer-coarse:min-h-9 py-1.5 text-xs font-medium transition ${
-              on
-                ? 'bg-primary text-primary-foreground shadow-glow'
-                : 'border border-border/60 bg-surface/40 text-muted-foreground hover:border-border hover:text-foreground'
-            }`}
-          >
-            {f.label}
-            {/* An empty shelf shows no "0": a row of zeros is noise beside the one that counts. */}
-            {!counting && count > 0 && <span className="ml-1.5 tabular-nums">{count}</span>}
-          </button>
+          <ContextMenu key={s.value}>
+            <ContextMenuTrigger asChild>
+              <button
+                type="button"
+                ref={(element) => {
+                  if (element) categoryTriggers.current.set(s.value, element);
+                  else categoryTriggers.current.delete(s.value);
+                }}
+                onClick={() => onChange(s.value)}
+                aria-pressed={on}
+                className={`shrink-0 rounded-full px-3.5 pointer-coarse:min-h-9 py-1.5 text-xs font-medium transition ${
+                  on
+                    ? 'bg-primary text-primary-foreground shadow-glow'
+                    : 'border border-border/60 bg-surface/40 text-muted-foreground hover:border-border hover:text-foreground'
+                }`}
+              >
+                {s.label}
+                {/* An empty shelf shows no "0": a row of zeros is noise beside the one that counts. */}
+                {!counting && count > 0 && <span className="ml-1.5 tabular-nums">{count}</span>}
+              </button>
+            </ContextMenuTrigger>
+            <ContextMenuContent>
+              <ContextMenuItem onSelect={() => openEditShelf(s.value, s.label)}>
+                Edit
+              </ContextMenuItem>
+              <ContextMenuItem
+                onSelect={() => openDeleteShelf(s.value, s.label)}
+                className="text-destructive focus:text-destructive"
+              >
+                Delete
+              </ContextMenuItem>
+            </ContextMenuContent>
+          </ContextMenu>
         );
       })}
 
@@ -158,12 +262,9 @@ export function FilterPills({
               </button>
             </ContextMenuTrigger>
             <ContextMenuContent>
-              <ContextMenuItem onSelect={() => openEdit(c)}>Edit</ContextMenuItem>
+              <ContextMenuItem onSelect={() => openEditCategory(c)}>Edit</ContextMenuItem>
               <ContextMenuItem
-                onSelect={() => {
-                  deleteFocusTarget.current = categoryTriggers.current.get(c) ?? null;
-                  setDeleting(c);
-                }}
+                onSelect={() => openDeleteCategory(c)}
                 className="text-destructive focus:text-destructive"
               >
                 Delete
@@ -219,20 +320,44 @@ export function FilterPills({
         </button>
       )}
 
-      {customCategories.includes(filter) && (
+      {activeCustomCategory && (
         <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={() => openEdit(filter)}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openEditCategory(activeCustomCategory)}
+          >
             Rename category
           </Button>
           <Button
+            type="button"
             size="sm"
             variant="outline"
-            onClick={() => {
-              deleteFocusTarget.current = categoryTriggers.current.get(filter) ?? null;
-              setDeleting(filter);
-            }}
+            onClick={() => openDeleteCategory(activeCustomCategory)}
           >
             Delete category
+          </Button>
+        </div>
+      )}
+
+      {activeShelf && (
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openEditShelf(activeShelf.value, activeShelf.label)}
+          >
+            Rename shelf
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => openDeleteShelf(activeShelf.value, activeShelf.label)}
+          >
+            Delete shelf
           </Button>
         </div>
       )}
@@ -248,7 +373,9 @@ export function FilterPills({
           }}
         >
           <DialogHeader>
-            <DialogTitle>Rename category</DialogTitle>
+            <DialogTitle>
+              {editing?.type === 'shelf' ? 'Rename shelf' : 'Rename category'}
+            </DialogTitle>
           </DialogHeader>
           <Input
             autoFocus
@@ -260,7 +387,7 @@ export function FilterPills({
             maxLength={MAX_CATEGORY_NAME}
             aria-invalid={editProblem ? true : undefined}
             aria-describedby={editProblem ? 'rename-category-problem' : undefined}
-            placeholder="Category name"
+            placeholder={editing?.type === 'shelf' ? 'Shelf name' : 'Category name'}
           />
           {editProblem && (
             <p id="rename-category-problem" role="alert" className="text-xs text-destructive">
@@ -268,42 +395,40 @@ export function FilterPills({
             </p>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditing(null)}>
+            <Button type="button" variant="outline" onClick={() => setEditing(null)}>
               Cancel
             </Button>
-            <Button onClick={submitEdit} disabled={!editName.trim() || !!editProblem}>
+            <Button type="button" onClick={submitEdit} disabled={!editName.trim() || !!editProblem}>
               Save
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={deleting !== null} onOpenChange={(open) => !open && setDeleting(null)}>
-        <AlertDialogContent
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            const target = deleteFocusTarget.current;
-            deleteFocusTarget.current = null;
-            (target?.isConnected ? target : addCategoryTrigger.current)?.focus();
-          }}
-        >
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete "{deleting}"?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This removes the category and its manga assignments. This can't be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={confirmDelete}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              Delete
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CategoryDeleteDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        kind={kind}
+        target={deleting}
+        affectedIds={affectedIds}
+        availableShelves={availableShelvesForDelete}
+        availableCategories={availableCategoriesForDelete}
+        onDeleted={() => {
+          if (
+            (deleting?.type === 'category' && filter === deleting.name) ||
+            (deleting?.type === 'shelf' && filter === deleting.status)
+          ) {
+            onChange('all');
+          }
+          setDeleting(null);
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          const target = deleteFocusTarget.current;
+          deleteFocusTarget.current = null;
+          (target?.isConnected ? target : addCategoryTrigger.current)?.focus();
+        }}
+      />
     </div>
   );
 }

@@ -38,11 +38,42 @@ export function clearDohCacheForTests(): void {
   cache.clear();
 }
 
-/** Whether a resolver URL is usable at all: https, no credentials. */
+function isPrivateDohHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (net.isIPv4(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  if (net.isIPv6(host)) {
+    return (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      /^fe[89ab]/i.test(host) ||
+      host.startsWith('::ffff:')
+    );
+  }
+  return false;
+}
+
+/** Whether a resolver URL is usable at all: https, no credentials, non-private host. */
 export function isUsableDohUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
-    return url.protocol === 'https:' && !url.username && !url.password;
+    return (
+      url.protocol === 'https:' && !url.username && !url.password && !isPrivateDohHost(url.hostname)
+    );
   } catch {
     return false;
   }

@@ -499,8 +499,14 @@ async function readSourcePage(source: ArchiveSource, name: string): Promise<Buff
     if (!status.isFile() || status.size !== source.size || status.mtimeMs !== source.mtimeMs)
       throw new Error('The comic changed on disk. Rescan the library folder.');
     const zip = await openZip(source.path);
+    // Attach an error handler so corrupt ZIP streams reject cleanly instead of hanging or crashing.
+    let zipError: Error | null = null;
+    zip.on('error', (err: Error) => {
+      zipError = err;
+    });
     try {
       const entry = (await entryIndex(source, zip)).get(name);
+      if (zipError) throw zipError;
       if (!entry) throw new Error('Invalid archive page');
       checkEntry(entry);
       return await readEntry(zip, entry, IMAGE_LIMIT);
@@ -722,8 +728,12 @@ async function scanLibrary(
 const pendingOpens: string[] = [];
 let notifyPending: (() => void) | null = null;
 
+function isUncNetworkPath(target: string): boolean {
+  return target.startsWith('\\\\') || target.startsWith('//');
+}
+
 export function queueComicOpen(target: string): void {
-  if (!path.isAbsolute(target) || pendingOpens.length >= 10) return;
+  if (!path.isAbsolute(target) || isUncNetworkPath(target) || pendingOpens.length >= 10) return;
   pendingOpens.push(target);
   notifyPending?.();
 }
@@ -737,7 +747,13 @@ export function onComicOpenQueued(callback: () => void): void {
 export function comicPathsFromArgs(args: readonly string[]): string[] {
   return args
     .slice(1)
-    .filter((arg) => !arg.startsWith('-') && path.isAbsolute(arg) && archiveKind(arg) !== null);
+    .filter(
+      (arg) =>
+        !arg.startsWith('-') &&
+        path.isAbsolute(arg) &&
+        !isUncNetworkPath(arg) &&
+        archiveKind(arg) !== null,
+    );
 }
 
 let importing = false;

@@ -1,12 +1,14 @@
 import { request } from './client.js';
 import type { ConnectTrackerBody, LinkTrackerBody, TRACKER_SERVICES } from '@projekt-manga/schemas';
 import type {
+  ContentKind,
   TrackerName,
   TrackerAuthKind,
   TrackerAvailability,
   ConnectedTracker,
   TrackerSearchResult,
   TrackerLink,
+  TrackerEntry,
   TrackerSyncResult,
 } from '@projekt-manga/types';
 export type {
@@ -16,6 +18,7 @@ export type {
   ConnectedTracker,
   TrackerSearchResult,
   TrackerLink,
+  TrackerEntry,
   TrackerSyncResult,
 } from '@projekt-manga/types';
 
@@ -49,14 +52,37 @@ export const disconnectTracker = (tracker: TrackerName) =>
 export const syncTrackersNow = () =>
   request<TrackerSyncResult>('/trackers/sync', { method: 'POST' });
 
-export const searchTrackerMedia = (tracker: TrackerName, query: string, signal?: AbortSignal) =>
-  request<TrackerSearchResult[]>(`/trackers/${trackerPath(tracker)}/search`, {
-    query: { query },
+export function searchTrackerMedia(
+  tracker: TrackerName,
+  query: string,
+  kind?: ContentKind,
+  signal?: AbortSignal,
+): Promise<TrackerSearchResult[]>;
+export function searchTrackerMedia(
+  tracker: TrackerName,
+  query: string,
+  signal?: AbortSignal,
+): Promise<TrackerSearchResult[]>;
+export function searchTrackerMedia(
+  tracker: TrackerName,
+  query: string,
+  kindOrSignal?: ContentKind | AbortSignal,
+  maybeSignal?: AbortSignal,
+): Promise<TrackerSearchResult[]> {
+  const kind = typeof kindOrSignal === 'string' ? kindOrSignal : undefined;
+  const signal = typeof kindOrSignal === 'string' ? maybeSignal : kindOrSignal;
+  return request<TrackerSearchResult[]>(`/trackers/${trackerPath(tracker)}/search`, {
+    query: kind ? { query, kind } : { query },
     signal,
   });
+}
 
 export const getMangaTrackerLinks = (manga_id: string, signal?: AbortSignal) =>
   request<TrackerLink[]>(`/manga/${encodeURIComponent(manga_id)}/tracker-link`, { signal });
+
+/** Each connected tracker for this title, with its list entry where the title is linked. */
+export const getMangaTrackerEntries = (manga_id: string, signal?: AbortSignal) =>
+  request<TrackerEntry[]>(`/manga/${encodeURIComponent(manga_id)}/tracker-entries`, { signal });
 
 export const linkMangaToTracker = (manga_id: string, body: LinkTrackerBody) =>
   request<TrackerLink>(`/manga/${encodeURIComponent(manga_id)}/tracker-link`, {

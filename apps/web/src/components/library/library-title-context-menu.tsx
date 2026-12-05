@@ -1,8 +1,15 @@
 'use client';
 import { useEffect, useState, type ReactNode } from 'react';
 import type { PublicUser } from '@projekt-manga/api-client';
+import type { ContentKind } from '@projekt-manga/types';
 import { libraryActions, setTitleInLibrary, useLibraryState } from '@/lib/library-store';
 import { actions, getAppState, useAppState } from '@/lib/app-store';
+import {
+  DEFAULT_CATEGORY_KIND,
+  categoriesForKind,
+  categoryMembersForKind,
+} from '@/lib/category-names';
+import { KIND_META, kindOf } from '@/lib/content-kinds';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { useCurrentUser } from '@/lib/session-resource';
 import type { Manga } from '@/lib/manga-data';
@@ -34,17 +41,21 @@ export function LibraryTitleContextMenu({
   manga,
   onOpen,
   refresh,
+  kind,
 }: {
   children: ReactNode;
   manga: Manga[];
   onOpen: () => void;
   refresh: () => void;
+  kind?: ContentKind;
 }) {
   const [target, setTarget] = useState<Manga | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const { bookmarks } = useLibraryState();
-  const categories = useAppState((state) => state.customCategories);
+  const resolvedKind = kind ?? (target ? kindOf(target) : DEFAULT_CATEGORY_KIND);
+  const shelfLabels = KIND_META[resolvedKind].shelfLabels;
+  const categories = useAppState((state) => categoriesForKind(state, resolvedKind));
   const { user, loading } = useCurrentUser();
   const owner = user?.id ?? 'anonymous';
   useEffect(() => {
@@ -73,12 +84,13 @@ export function LibraryTitleContextMenu({
           refresh();
         });
       } else if (action === 'category') {
+        const targetKind = kind ?? kindOf(target);
         if (
           category &&
           categories.includes(category) &&
-          !(getAppState().categoryMembers[category] ?? []).includes(target.id)
+          !(categoryMembersForKind(getAppState(), targetKind)[category] ?? []).includes(target.id)
         )
-          actions.toggleCategoryMember(category, target.id);
+          actions.toggleCategoryMember(category, target.id, targetKind);
       } else await libraryActions.setShelf(target.id, action);
       if (current()) refresh();
     } catch {
@@ -127,15 +139,7 @@ export function LibraryTitleContextMenu({
               <ContextMenuSubContent>
                 {(['reading', 'completed', 'plan', 'on-hold', 'dropped'] as const).map((shelf) => (
                   <ContextMenuItem key={shelf} onSelect={() => void run(shelf)}>
-                    {
-                      {
-                        reading: 'Reading',
-                        completed: 'Completed',
-                        plan: 'Plan to read',
-                        'on-hold': 'On hold',
-                        dropped: 'Dropped',
-                      }[shelf]
-                    }
+                    {shelfLabels[shelf]}
                   </ContextMenuItem>
                 ))}
               </ContextMenuSubContent>

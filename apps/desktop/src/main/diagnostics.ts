@@ -1,19 +1,14 @@
 /**
- * Environment facts only the main process can see, for the diagnostic report.
+ * Application health facts only the desktop main process can see, for the diagnostic report.
  *
- * The renderer assembles the actual report (apps/web/src/lib/diagnostics.ts) — this side
- * supplies what a web page cannot know: real OS and runtime versions, the local cache's
- * schema state, the supervised servers' state, and what the child processes printed.
- *
- * Every field is chosen explicitly. In particular this returns **no paths at all**: the
- * database path, the userData directory and the app root all contain the user's account
- * name on every platform, and nothing about them helps triage a bug. Sizes and counts are
- * computed here so that no path has to cross the IPC boundary to get them.
+ * Intentionally minimizes host/machine telemetry: no paths, no OS build/edition, no CPU
+ * model, no display geometry, no locale, no system RAM/disk totals, and no GPU hardware
+ * fingerprints. Only platform/arch and the app's own process, database, update, and log
+ * health cross the IPC boundary.
  */
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { app, screen } from 'electron';
+import { app } from 'electron';
 import { getDb } from './db/connection';
 import { readLog } from './log-buffer';
 import { getServerStatus, type ServerProcessStatus } from './servers';
@@ -45,28 +40,19 @@ export function recordStartupError(stage: string, error: unknown): void {
 export interface DesktopDiagnostics {
   appVersion: string;
   electronVersion: string;
-  chromeVersion: string;
   nodeVersion: string;
   platform: string;
   arch: string;
-  osRelease: string;
   localDbVersion: number | null;
   localDbMigrationOk: boolean;
   /** Why the local cache could not be opened, when it could not. */
   localDbError: string | null;
   managedServers: boolean;
   packaged: boolean;
-  osVersion: string | null;
-  locale: string | null;
-  uptimeSeconds: { app: number; system: number };
-  memory: { systemTotalMb: number; systemFreeMb: number; appProcessesMb: number };
-  cpu: { model: string; cores: number } | null;
-  processes: Array<{ type: string; memoryMb: number; cpuPercent: number }>;
-  gpu: Record<string, string> | null;
-  displays: Array<{ width: number; height: number; scaleFactor: number; primary: boolean }>;
+  appUptimeSeconds: number;
+  appMemoryMb: number | null;
   storage: {
-    freeGb: number | null;
-    totalGb: number | null;
+    lowDiskSpace: boolean | null;
     serverDbMb: number | null;
     localCacheMb: number | null;
     installedSourceBundles: number | null;
@@ -114,7 +100,7 @@ function attempt<T>(read: () => T): T | null {
 }
 
 const toMb = (bytes: number) => Math.round((bytes / 1024 / 1024) * 10) / 10;
-const toGb = (bytes: number) => Math.round((bytes / 1024 ** 3) * 10) / 10;
+const LOW_DISK_BYTES = 1024 ** 3; // 1 GB
 
 /** Combined size of the files, in MB, or null when none exists. */
 function sizeMb(files: string[]): number | null {
@@ -138,8 +124,7 @@ function storageFacts(): DesktopDiagnostics['storage'] {
         .filter((name) => String(name).endsWith('.js')).length,
   );
   return {
-    freeGb: disk ? toGb(disk.bavail * disk.bsize) : null,
-    totalGb: disk ? toGb(disk.blocks * disk.bsize) : null,
+    lowDiskSpace: disk ? disk.bavail * disk.bsize < LOW_DISK_BYTES : null,
     serverDbMb: sizeMb(
       ['projektmanga.db', 'projektmanga.db-wal'].map((f) => path.join(userData, f)),
     ),
@@ -150,56 +135,27 @@ function storageFacts(): DesktopDiagnostics['storage'] {
 
 export function collectDiagnostics(managedServers: boolean): DesktopDiagnostics {
   const { version, ok, error } = readLocalDbVersion();
-  const metrics = attempt(() => app.getAppMetrics()) ?? [];
+  const metrics = attempt(() => app.getAppMetrics());
   const update = attempt(() => getUpdateState());
   const preferences = attempt(() => getDesktopPreferences());
   // workingSetSize is reported in kilobytes.
-  const processMb = (kb: number) => toMb(kb * 1024);
+  const appMemoryMb = metrics
+    ? toMb(metrics.reduce((sum, m) => sum + m.memory.workingSetSize, 0) * 1024)
+    : null;
 
   return {
     appVersion: app.getVersion(),
     electronVersion: process.versions.electron,
-    chromeVersion: process.versions.chrome,
     nodeVersion: process.versions.node,
     platform: process.platform,
     arch: process.arch,
-    // Kernel/build string — e.g. "10.0.26200". Not the machine name, which os.hostname()
-    // would be and which is frequently the user's own name.
-    osRelease: os.release(),
     localDbVersion: version,
     localDbMigrationOk: ok,
     localDbError: error,
     managedServers,
     packaged: app.isPackaged,
-    // The edition, e.g. "Windows 11 Pro".
-    osVersion: attempt(() => os.version()),
-    locale: attempt(() => app.getLocale()),
-    uptimeSeconds: { app: Math.round(process.uptime()), system: Math.round(os.uptime()) },
-    memory: {
-      systemTotalMb: toMb(os.totalmem()),
-      systemFreeMb: toMb(os.freemem()),
-      appProcessesMb: processMb(metrics.reduce((sum, m) => sum + m.memory.workingSetSize, 0)),
-    },
-    cpu: attempt(() => {
-      const cpus = os.cpus();
-      return { model: cpus[0]?.model.trim() ?? 'unknown', cores: cpus.length };
-    }),
-    processes: metrics.map((m) => ({
-      type: m.type,
-      memoryMb: processMb(m.memory.workingSetSize),
-      cpuPercent: Math.round(m.cpu.percentCPUUsage * 10) / 10,
-    })),
-    gpu: attempt(() => ({ ...app.getGPUFeatureStatus() }) as unknown as Record<string, string>),
-    displays:
-      attempt(() => {
-        const primary = screen.getPrimaryDisplay().id;
-        return screen.getAllDisplays().map((display) => ({
-          width: display.size.width,
-          height: display.size.height,
-          scaleFactor: display.scaleFactor,
-          primary: display.id === primary,
-        }));
-      }) ?? [],
+    appUptimeSeconds: Math.round(process.uptime()),
+    appMemoryMb,
     storage: storageFacts(),
     servers: attempt(() => getServerStatus()),
     update: update && {

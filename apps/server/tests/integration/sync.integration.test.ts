@@ -250,4 +250,69 @@ describe('history sync paging (real SQLite)', () => {
       edited_at: null,
     });
   });
+
+  it('round-trips per-kind categories and rejects mismatched-kind assignments on push', async () => {
+    const user = await prisma.user.create({
+      data: { email: 'sync-category-kind@example.test', password_hash: 'fixture-only' },
+    });
+    const manga = await prisma.manga.create({
+      data: {
+        source: 'sync-fixture',
+        slug: 'cat-kind-manga',
+        title: 'Manga',
+        author: 'Author',
+        thumbnail_url: '',
+        kind: 'manga',
+      },
+    });
+    const anime = await prisma.manga.create({
+      data: {
+        source: 'aniyomi-fixture',
+        slug: 'cat-kind-anime',
+        title: 'Anime',
+        author: 'Studio',
+        thumbnail_url: '',
+        kind: 'anime',
+      },
+    });
+
+    const at = '2026-04-01T12:00:00.000Z';
+    const pushed = await syncService.push(user.id, {
+      generation: 0,
+      manga_category: [
+        {
+          manga_id: manga.id,
+          category_name: 'Favorites',
+          category_kind: 'manga',
+          deleted_at: null,
+          updated_at: at,
+        },
+        {
+          manga_id: anime.id,
+          category_name: 'Favorites',
+          category_kind: 'anime',
+          deleted_at: null,
+          updated_at: at,
+        },
+        {
+          manga_id: manga.id,
+          category_name: 'Favorites',
+          category_kind: 'anime',
+          deleted_at: null,
+          updated_at: at,
+        },
+      ],
+    });
+
+    expect(pushed.manga_category.applied).toBe(2);
+    expect(pushed.manga_category.failed).toEqual([`${manga.id}:Favorites`]);
+
+    const pulled = await syncService.pull(user.id);
+    expect(
+      pulled.categories.map((c) => [c.name, c.kind]).sort((a, b) => a[1].localeCompare(b[1])),
+    ).toEqual([
+      ['Favorites', 'anime'],
+      ['Favorites', 'manga'],
+    ]);
+  });
 });

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import { Cover } from '@/components/cover';
+import { Cover, forgetSeenCoversForTests } from '@/components/cover';
 
 vi.mock('@/components/discover/content-privacy', () => ({
   useContentPrivacy: () => [{ blurAdult: false }],
@@ -32,6 +32,8 @@ describe('Cover', () => {
     // setImmediate stays real so flush() can wait out the download.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     vi.stubGlobal('fetch', fetchMock);
+    window.localStorage.clear();
+    forgetSeenCoversForTests();
     fetchMock.mockReset().mockImplementation(
       async () =>
         new Response(new Uint8Array([1, 2, 3, 4]), {
@@ -184,13 +186,52 @@ describe('Cover', () => {
     expect(downloadedFrom('Second')).toContain('_pm_retry=');
   });
 
-  it('stays transparent until the image reports it has loaded', async () => {
+  it('stays transparent until the image reports it has loaded, then paints top to bottom', async () => {
     render(<Cover src="http://localhost:4000/a" alt="Loading" />);
     await flush();
     const img = screen.getByRole('img', { name: 'Loading' });
 
     expect(img.className).toContain('opacity-0');
+    expect(img.className).not.toContain('cover-paint-reveal');
     fireEvent.load(img);
     expect(img.className).toContain('opacity-100');
+    expect(img.className).toContain('cover-paint-reveal');
+  });
+
+  it('shows a cover seen before at once after a refresh: no download, ring or reveal', async () => {
+    const src = 'http://localhost:4000/api/cache/thumbnail/m1?v=abc';
+    const first = render(<Cover src={src} alt="Seen" />);
+    await flush();
+    fireEvent.load(screen.getByRole('img', { name: 'Seen' }));
+    await act(async () => {
+      vi.advanceTimersByTime(1000);
+    });
+    first.unmount();
+    // A refresh: the page's memory is gone, the browser's storage is not.
+    forgetSeenCoversForTests();
+    fetchMock.mockClear();
+
+    render(<Cover src={src} alt="Seen" />);
+    await flush();
+    const img = screen.getByRole('img', { name: 'Seen' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(img.getAttribute('src')).toContain('/api/cache/thumbnail/m1');
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    fireEvent.load(img);
+    expect(img.className).not.toContain('cover-paint-reveal');
+    expect(img.className).not.toContain('opacity-0');
+  });
+
+  it('downloads a cover again, with its ring, if the cached copy fails', async () => {
+    window.localStorage.setItem('pm-covers-seen', JSON.stringify(['http://localhost:4000/b']));
+    render(<Cover src="http://localhost:4000/b" alt="Gone" />);
+    await flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+    fireEvent.error(screen.getByRole('img', { name: 'Gone' }));
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    await flush();
+    expect(fetchMock).toHaveBeenCalled();
   });
 });

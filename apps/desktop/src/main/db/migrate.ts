@@ -227,6 +227,26 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE chapter_state ADD COLUMN last_position_sec INTEGER NOT NULL DEFAULT 0;
     `,
   },
+  {
+    // Mirrors the server's category_kind migration: categories are scoped per media kind
+    // (`manga`, `anime`, ...). Existing rows stay as `manga`; two kinds can share a name.
+    version: 7,
+    name: 'category_kind',
+    disableForeignKeys: true,
+    sql: `
+      CREATE TABLE category_new (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'manga',
+        name TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(kind, name)
+      );
+      INSERT INTO category_new (id, kind, name, updated_at)
+        SELECT id, 'manga', name, updated_at FROM category;
+      DROP TABLE category;
+      ALTER TABLE category_new RENAME TO category;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

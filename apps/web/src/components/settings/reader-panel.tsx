@@ -220,7 +220,7 @@ export function ReaderPanel() {
         {zoneLayout !== 'Off' && (
           <div
             aria-label="Click zone preview"
-            className="rounded-xl border border-border/60 bg-background/40 p-4 text-muted-foreground"
+            className="border-t border-border/50 pt-4 text-muted-foreground"
           >
             <ZoneLayoutPreview
               layout={zoneLayout}

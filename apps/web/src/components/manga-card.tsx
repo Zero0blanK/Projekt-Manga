@@ -1,11 +1,12 @@
 'use client';
 
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { authorLine, type Manga } from '@/lib/manga-data';
 import { Cover } from '@/components/cover';
+import { PosterCard } from '@/components/media';
+import { metaOf, titleHref } from '@/lib/content-kinds';
 import { useSetting } from '@/lib/app-store';
-import { BookOpen, Download } from 'lucide-react';
+import { Download } from 'lucide-react';
 import { useHoldToSelect } from '@/hooks/use-hold-to-select';
 import {
   COVER_BADGE_POSITION_SETTING,
@@ -215,8 +216,10 @@ export function MangaCover({
         rounded="rounded-xl"
         className="absolute inset-0 h-full w-full"
       />
-      {/* Scrim so the status/chapter chips stay readable over light artwork. */}
-      <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/50 via-transparent to-transparent" />
+      {/* Scrim only when top badges are shown, so bare covers stay full brightness. */}
+      {(statusBadge || (corner && top)) && (
+        <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/50 via-transparent to-transparent" />
+      )}
       {showOffline && (
         <div
           role="img"
@@ -276,25 +279,32 @@ export function MangaCard({
   const router = useRouter();
   const counts = useCoverCounts(manga, downloadCount);
   const countsBelow = counts.position === 'below-title';
-  // A title with a chapter under way offers to continue it straight from the cover.
+  const meta = metaOf(manga);
+  const KindIcon = meta.icon;
+  const corner =
+    countsBelow || !hasCounts(counts)
+      ? null
+      : coverCorner(counts.position, { titleOnCover: compact });
+  const top = corner === 'top-left' || corner === 'top-right';
+  const right = corner === 'top-right' || corner === 'bottom-right';
+  const badges = corner ? <CoverBadges counts={counts} /> : null;
+  const showOffline = downloaded && counts.downloads === 0;
+  // A title with progress under way offers to continue it straight from the cover.
   const resumeHref =
     manga.currentChapter !== undefined
-      ? `/reader/${manga.id}?ch=${manga.currentChapter}${manga.currentPage ? `&page=${manga.currentPage}` : ''}`
+      ? meta.resumeHref(manga.id, { unit: manga.currentChapter, page: manga.currentPage })
       : null;
+
   return (
-    <Link
-      {...hold}
-      onPointerDown={(event) => {
-        hold.onPointerDown(event);
-        if (onSelect && event.pointerType !== 'mouse') event.stopPropagation();
-      }}
-      href={`/manga/${manga.id}`}
-      data-library-selection={manga.id}
-      aria-label={
-        onSelect
-          ? `${manga.title}${selected ? ', selected' : ', hold or press Space to select'}`
-          : undefined
-      }
+    <PosterCard
+      href={titleHref(manga)}
+      title={manga.title}
+      coverSrc={manga.thumbnailUrl}
+      sourceId={manga.source}
+      compact={compact}
+      subtitle={!compact ? authorLine(manga) : undefined}
+      belowTitle={countsBelow ? <CoverCountsLine counts={counts} onCover={compact} /> : undefined}
+      className={onSelect ? 'select-none touch-pan-y' : undefined}
       onClick={(event) => {
         if (selectionMode) {
           event.preventDefault();
@@ -307,60 +317,73 @@ export function MangaCard({
           onOpenActions();
         }
       }}
-      onDragStart={(event) => {
-        if (onSelect) event.preventDefault();
+      linkProps={{
+        ...hold,
+        onPointerDown: (event) => {
+          hold.onPointerDown(event);
+          if (onSelect && event.pointerType !== 'mouse') event.stopPropagation();
+        },
+        onDragStart: (event) => {
+          if (onSelect) event.preventDefault();
+        },
+        'data-library-selection': manga.id,
+        'aria-label': onSelect
+          ? `${manga.title}${selected ? ', selected' : ', hold or press Space to select'}`
+          : undefined,
       }}
-      className={`flex flex-col gap-3 rounded-xl outline-none ${selectionMode ? 'focus-visible:ring-2 focus-visible:ring-primary' : 'group'} ${onSelect ? 'select-none touch-pan-y' : ''}`}
-    >
-      <div className="relative transition-transform duration-500 group-hover:-translate-y-1">
-        <MangaCover
-          manga={manga}
-          downloaded={downloaded}
-          downloadCount={downloadCount}
-          titleOnCover={compact}
-          countsBelowTitle={countsBelow}
-        />
-        {selected && (
-          <div className="pointer-events-none absolute inset-0 rounded-xl bg-primary/25 ring-2 ring-primary" />
-        )}
-        <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-white/5 transition group-hover:ring-primary/50 group-focus-visible:ring-2 group-focus-visible:ring-primary" />
-        <div className="absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
-          {resumeHref && !selectionMode ? (
-            // Not a link of its own (no link inside a link): a click here opens the reader,
-            // a click anywhere else on the card the title page.
-            <span
-              data-continue-reading
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                router.push(resumeHref);
-              }}
-              className="flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground shadow"
+      overlay={
+        <>
+          <div className="pointer-events-none absolute inset-0 bg-linear-to-b from-black/50 via-transparent to-transparent" />
+          {showOffline && (
+            <div
+              role="img"
+              className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/60 text-white backdrop-blur ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
+              title="Has downloaded chapters"
+              aria-label="Has downloaded chapters"
             >
-              <BookOpen className="h-3.5 w-3.5" /> Continue · Ch {manga.currentChapter}
-            </span>
-          ) : (
-            <div className="flex items-center gap-2 rounded-full bg-background/85 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur">
-              <BookOpen className="h-3.5 w-3.5" /> Read
+              <Download size={13} aria-hidden="true" />
             </div>
           )}
-        </div>
-        {compact && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 rounded-b-xl bg-linear-to-t from-black/85 via-black/50 to-transparent px-2.5 pb-2 pt-8">
-            <h3 className="line-clamp-2 text-xs font-semibold text-white">{manga.title}</h3>
-            {countsBelow && <CoverCountsLine counts={counts} onCover />}
+          <div className="absolute inset-x-0 top-0 flex items-start gap-1.5 p-2 @[11rem]:p-3">
+            {top && !right && badges}
+            <div
+              className={`min-w-0 truncate rounded-md bg-black/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-white/90 backdrop-blur ${top && !right ? 'ml-auto' : ''} ${top ? 'hidden @[12rem]:block' : 'hidden @[7rem]:block'}`}
+            >
+              {manga.status}
+            </div>
+            {top && right && <div className="ml-auto flex shrink-0">{badges}</div>}
           </div>
-        )}
-      </div>
-      {!compact && (
-        <div className="px-0.5">
-          <h3 className="line-clamp-2 text-sm font-semibold text-foreground group-hover:text-primary">
-            {manga.title}
-          </h3>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">{authorLine(manga)}</p>
-          {countsBelow && <CoverCountsLine counts={counts} onCover={false} />}
-        </div>
-      )}
-    </Link>
+          {corner && !top && (
+            <div className={`absolute bottom-0 p-2 @[11rem]:p-3 ${right ? 'right-0' : 'left-0'}`}>
+              {badges}
+            </div>
+          )}
+          {selected && (
+            <div className="pointer-events-none absolute inset-0 rounded-xl bg-primary/25 ring-2 ring-primary" />
+          )}
+          <div className="pointer-events-none absolute inset-0 rounded-xl ring-1 ring-white/5 transition group-hover:ring-primary/50" />
+          <div className="absolute inset-0 flex items-center justify-center opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+            {resumeHref && !selectionMode ? (
+              <span
+                data-continue-reading
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  router.push(resumeHref);
+                }}
+                className="flex cursor-pointer items-center gap-2 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground shadow"
+              >
+                <KindIcon className="h-3.5 w-3.5" />{' '}
+                {meta.resumeLabel({ unit: manga.currentChapter })}
+              </span>
+            ) : (
+              <div className="flex items-center gap-2 rounded-full bg-background/85 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur">
+                <KindIcon className="h-3.5 w-3.5" /> {meta.verb}
+              </div>
+            )}
+          </div>
+        </>
+      }
+    />
   );
 }

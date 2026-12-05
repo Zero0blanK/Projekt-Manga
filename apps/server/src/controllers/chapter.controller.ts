@@ -59,8 +59,8 @@ const markChapterByLastPage = async (req: Request, res: Response, next: NextFunc
 
     const chapter_meta = req.validated as ChapterMetaBody;
     const lastPageRead = Number.parseInt(last_page_read, 10);
-    if (!Number.isFinite(lastPageRead)) {
-      throw new ValidationError('last_page_read must be a number');
+    if (!Number.isFinite(lastPageRead) || lastPageRead < 0) {
+      throw new ValidationError('last_page_read must be a non-negative integer');
     }
 
     const chapter = await chapterService.markChapterByLastPage(

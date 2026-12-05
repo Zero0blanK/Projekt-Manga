@@ -139,22 +139,24 @@ export function SourceActionBar({
         disabled={busy}
         aria-pressed={isBookmarked}
         aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+        title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
         className={`grid h-10 w-10 place-items-center rounded-full border transition disabled:opacity-60 ${
           isBookmarked
             ? 'border-primary/50 bg-primary/10 text-primary'
             : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
         }`}
       >
-        <Bookmark className={`h-4 w-4 ${isBookmarked ? 'fill-current' : ''}`} />
+        <Bookmark aria-hidden="true" className={`h-4 w-4 ${isBookmarked ? 'fill-current' : ''}`} />
       </button>
 
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger
           aria-label="Download"
+          title="Download"
           disabled={busy}
           className="grid h-10 w-10 place-items-center rounded-full border border-border/60 bg-surface/60 text-foreground transition hover:bg-surface disabled:opacity-60"
         >
-          <Download className="h-4 w-4" />
+          <Download aria-hidden="true" className="h-4 w-4" />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
           <DropdownMenuItem onSelect={() => void queueDownload('all')}>
@@ -170,9 +172,10 @@ export function SourceActionBar({
         type="button"
         onClick={share}
         aria-label="Share"
+        title="Share"
         className="grid h-10 w-10 place-items-center rounded-full border border-border/60 bg-surface/60 text-foreground hover:bg-surface"
       >
-        <Share2 className="h-4 w-4" />
+        <Share2 aria-hidden="true" className="h-4 w-4" />
       </button>
     </>
   );

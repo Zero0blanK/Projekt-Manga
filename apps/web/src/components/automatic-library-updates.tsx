@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useLibraryState, useMangaLibrary } from '@/lib/library-store';
 import { isLibraryFilling, isShowingSavedLibrary } from '@/lib/offline-library';
 import { getReleaseEstimates, sendChapterAlert } from '@projekt-manga/api-client';
+import { combinedCategoryMembers } from '@/lib/category-preferences';
 import {
   UPDATE_SETTING,
   dueForSmartUpdate,
@@ -56,7 +57,16 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
   const categoryIntervalsSetting = useSetting(CATEGORY_UPDATE_SETTING.intervals, '');
   const mutedCategoriesSetting = useSetting(CATEGORY_UPDATE_SETTING.mutedCategories, '');
   const settings = useAppState((state) => state.settings);
-  const categoryMembers = useAppState((state) => state.categoryMembers);
+  const flatCategoryMembers = useAppState((state) => state.categoryMembers);
+  const categoryMembersByKind = useAppState((state) => state.categoryMembersByKind);
+  const categoryMembers = useMemo(
+    () =>
+      combinedCategoryMembers({
+        categoryMembers: flatCategoryMembers,
+        categoryMembersByKind,
+      }),
+    [flatCategoryMembers, categoryMembersByKind],
+  );
   const { user, loading: sessionLoading } = useCurrentUser();
   const accountId = user?.id ?? 'anonymous';
   const currentAccount = useRef(accountId);
@@ -103,6 +113,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
         clampIntervalHours(settings[`automaticLibraryUpdateSourceIntervalHours:${source}`]),
       categoryIntervals: parseCategoryIntervals(categoryIntervalsSetting),
       categoryMembers,
+      shelf,
     });
     const lastCheckedKey = (bucketKey: string) =>
       `automaticLibraryUpdateLastCheckedAt:${accountId}:${bucketKey}`;
@@ -181,6 +192,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
             sourceNotifies: notifyForSource,
             mutedCategories: parseMutedCategories(mutedCategoriesSetting),
             categoryMembers,
+            shelf,
           });
           if (notifiedNewChapters > 0 && notifyNewChapters) {
             const summary = `${notifiedNewChapters} new chapter${notifiedNewChapters === 1 ? '' : 's'} found automatically.`;
@@ -200,6 +212,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
                   sourceNotifies: notifyForSource,
                   mutedCategories: parseMutedCategories(mutedCategoriesSetting),
                   categoryMembers,
+                  shelf,
                 },
               );
               if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);

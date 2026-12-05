@@ -12,7 +12,7 @@ import {
 } from '@/components/settings/startup-background-control';
 import { CURRENT_RELEASE, RELEASES } from '@/lib/changelog';
 import { formatRelative } from '@/lib/manga-data';
-import { CheckCircle2, XCircle, Loader2, ExternalLink } from 'lucide-react';
+import { CheckCircle2, XCircle, Loader2, ExternalLink, Heart, Coffee } from 'lucide-react';
 
 /** The project's public repository; matches the `publish` block in apps/desktop/electron-builder.yml. */
 const REPOSITORY_URL = 'https://github.com/Zero0blanK/Projekt-Manga';
@@ -170,6 +170,50 @@ export function AboutPanel() {
             Library, history and downloads stay on this machine.
           </span>
         </Field>
+      </Panel>
+
+      <Panel
+        title="Support me"
+        subtitle="Help keep Projekt Manga free, self-hosted, and actively maintained"
+      >
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span
+              aria-hidden
+              className="mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary/15 text-primary"
+            >
+              <Heart className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <p className="text-sm font-medium text-foreground">
+                Support development (coming soon)
+              </p>
+              <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
+                Projekt Manga is built independently with no ads or tracking. Sponsorship and tip
+                links are on the way — for now, starring the repository or sharing feedback helps a
+                lot.
+              </p>
+            </div>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled
+              className="inline-flex items-center gap-1.5 rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-muted-foreground opacity-70"
+            >
+              <Coffee className="h-3.5 w-3.5" aria-hidden />
+              Buy me a coffee · Soon
+            </button>
+            <button
+              type="button"
+              disabled
+              className="inline-flex items-center gap-1.5 rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-muted-foreground opacity-70"
+            >
+              <Heart className="h-3.5 w-3.5" aria-hidden />
+              GitHub Sponsors · Soon
+            </button>
+          </div>
+        </div>
       </Panel>
     </div>
   );

@@ -54,6 +54,8 @@ const TABLES = [
   'manga_overrides',
   'manga_links',
   'notification_channels',
+  'translation_settings',
+  'source_browser_sessions',
   'sessions',
   'devices',
   'tracker_links',

@@ -11,6 +11,7 @@ import {
   type SourceSummary,
 } from '@projekt-manga/api-client';
 import { extensionListingEntrySchema } from '@projekt-manga/schemas';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import { z } from 'zod';
 import { queryKeys } from './query-client';
 
@@ -40,8 +41,8 @@ const sourceSummarySchema = z.object({
   lang: z.string(),
   base_url: z.string(),
   isNSFW: z.boolean(),
-  provider: z.enum(['extension', 'suwayomi', 'anime-engine']).optional(),
-  kind: z.enum(['manga', 'anime']).optional(),
+  provider: z.enum(['extension', 'suwayomi', 'anime-engine', 'torrent']).optional(),
+  kind: z.enum(CONTENT_KIND_VALUES).optional(),
   icon_url: z.string().nullable().optional(),
   // Only fields named here survive a round trip through the stored copy.
   repo: z.string().nullable().optional(),

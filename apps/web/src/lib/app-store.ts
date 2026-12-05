@@ -1,5 +1,10 @@
 import { useEffect, useSyncExternalStore } from 'react';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
+import { toContentKind } from '@/lib/content-kinds';
+import { DEFAULT_CATEGORY_KIND } from '@/lib/category-names';
 import { APP_STATE_STORAGE_KEY } from '@/lib/theme';
+
+export { categoriesForKind, categoryKey, categoryMembersForKind } from '@/lib/category-names';
 
 /* ------------------------------------------------------------------ types */
 
@@ -27,24 +32,41 @@ export type AppState = {
   view: 'grid' | 'compact' | 'list';
   sort: 'latest' | 'title' | 'rating' | 'progress' | 'lastRead';
   sortDir: 'asc' | 'desc';
-  /** The current identity's library categories, e.g. "Favorites". They live on the server
-   * (see lib/category-sync.ts): this is what's on screen, and it's never stored here. */
+  /** The current identity's default-kind library categories, e.g. "Favorites". Kept in sync
+   * with `categoriesByKind[DEFAULT_CATEGORY_KIND]` for callers that predate media kinds. */
   customCategories: string[];
-  /** Category name -> manga ids in it. */
+  /** Category name -> title ids for the default kind. Kept in sync with `categoryMembersByKind`. */
   categoryMembers: Record<string, string[]>;
+  /** Categories scoped by media kind. Two kinds can share a name without colliding. */
+  categoriesByKind: Record<ContentKind, string[]>;
+  /** Per-kind map of category name -> title ids. */
+  categoryMembersByKind: Record<ContentKind, Record<string, string[]>>;
   /** Categories an older version kept in this browser, until they reach the server. */
   pendingCategoryImport?: LocalCategories;
 };
 
 type LocalCategories = Pick<AppState, 'customCategories' | 'categoryMembers'>;
 
+function emptyCategoriesByKind(): Record<ContentKind, string[]> {
+  return Object.fromEntries(CONTENT_KIND_VALUES.map((kind) => [kind, [] as string[]])) as Record<
+    ContentKind,
+    string[]
+  >;
+}
+
+function emptyCategoryMembersByKind(): Record<ContentKind, Record<string, string[]>> {
+  return Object.fromEntries(
+    CONTENT_KIND_VALUES.map((kind) => [kind, {} as Record<string, string[]>]),
+  ) as Record<ContentKind, Record<string, string[]>>;
+}
+
 /** Where category edits go; set by lib/category-sync.ts. */
 type CategoryBackend = {
-  add(name: string): void;
-  remove(name: string): void;
-  rename(name: string, nextName: string): void;
-  setMember(name: string, mangaId: string, member: boolean): void;
-  merge(categories: Array<{ name: string; ids: string[] }>): void;
+  add(name: string, kind: ContentKind): void;
+  remove(name: string, kind: ContentKind): void;
+  rename(name: string, nextName: string, kind: ContentKind): void;
+  setMember(name: string, mangaId: string, member: boolean, kind: ContentKind): void;
+  merge(categories: Array<{ name: string; ids: string[] }>, kind: ContentKind): void;
 };
 let categoryBackend: CategoryBackend | null = null;
 
@@ -59,6 +81,8 @@ const initial: AppState = {
   sortDir: 'desc',
   customCategories: [],
   categoryMembers: {},
+  categoriesByKind: emptyCategoriesByKind(),
+  categoryMembersByKind: emptyCategoryMembersByKind(),
 };
 
 /* ------------------------------------------------------------------ store */
@@ -70,7 +94,13 @@ const listeners = new Set<() => void>();
 
 function persist() {
   try {
-    const { customCategories: _names, categoryMembers: _members, ...stored } = state;
+    const {
+      customCategories: _names,
+      categoryMembers: _members,
+      categoriesByKind: _byKind,
+      categoryMembersByKind: _membersByKind,
+      ...stored
+    } = state;
     localStorage.setItem(KEY, JSON.stringify(stored));
     return true;
   } catch {
@@ -144,7 +174,26 @@ function hydrate() {
 export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   hydrate();
   const next = typeof patch === 'function' ? patch(state) : patch;
-  state = { ...state, ...next };
+  const merged: AppState = { ...state, ...next };
+  // Keep legacy flat manga category fields and per-kind maps in sync even when callers or
+  // tests patch only one side directly.
+  if (next.customCategories !== undefined && next.categoriesByKind === undefined) {
+    merged.categoriesByKind = {
+      ...merged.categoriesByKind,
+      [DEFAULT_CATEGORY_KIND]: next.customCategories,
+    };
+  } else if (next.categoriesByKind !== undefined && next.customCategories === undefined) {
+    merged.customCategories = merged.categoriesByKind[DEFAULT_CATEGORY_KIND] ?? [];
+  }
+  if (next.categoryMembers !== undefined && next.categoryMembersByKind === undefined) {
+    merged.categoryMembersByKind = {
+      ...merged.categoryMembersByKind,
+      [DEFAULT_CATEGORY_KIND]: next.categoryMembers,
+    };
+  } else if (next.categoryMembersByKind !== undefined && next.categoryMembers === undefined) {
+    merged.categoryMembers = merged.categoryMembersByKind[DEFAULT_CATEGORY_KIND] ?? {};
+  }
+  state = merged;
   const persisted = persist();
   emit();
   return persisted;
@@ -187,71 +236,140 @@ export const actions = {
   setSortDir(sortDir: AppState['sortDir']) {
     setState({ sortDir });
   },
-  addCategory(name: string) {
+  addCategory(name: string, kind: ContentKind = DEFAULT_CATEGORY_KIND) {
     const trimmed = name.trim();
-    if (!trimmed || state.customCategories.includes(trimmed)) return;
-    setState((s) => ({ customCategories: [...s.customCategories, trimmed] }));
-    categoryBackend?.add(trimmed);
-  },
-  removeCategory(name: string) {
-    setState((s) => {
-      const categoryMembers = { ...s.categoryMembers };
-      delete categoryMembers[name];
-      return {
-        customCategories: s.customCategories.filter((c) => c !== name),
-        categoryMembers,
-      };
-    });
-    categoryBackend?.remove(name);
-  },
-  renameCategory(name: string, nextName: string) {
-    const trimmed = nextName.trim();
-    if (!trimmed || trimmed === name || state.customCategories.includes(trimmed)) return;
-    setState((s) => {
-      const categoryMembers = { ...s.categoryMembers };
-      categoryMembers[trimmed] = categoryMembers[name] ?? [];
-      delete categoryMembers[name];
-      return {
-        customCategories: s.customCategories.map((c) => (c === name ? trimmed : c)),
-        categoryMembers,
-      };
-    });
-    categoryBackend?.rename(name, trimmed);
-  },
-  toggleCategoryMember(category: string, mangaId: string) {
-    const list = state.categoryMembers[category] ?? [];
-    const member = !list.includes(mangaId);
+    const current = state.categoriesByKind[kind] ?? [];
+    if (!trimmed || current.includes(trimmed)) return;
     setState((s) => ({
-      categoryMembers: {
-        ...s.categoryMembers,
-        [category]: member ? [...list, mangaId] : list.filter((id) => id !== mangaId),
+      categoriesByKind: {
+        ...s.categoriesByKind,
+        [kind]: [...(s.categoriesByKind[kind] ?? []), trimmed],
       },
     }));
-    categoryBackend?.setMember(category, mangaId, member);
+    categoryBackend?.add(trimmed, kind);
   },
-  /** Adds titles to categories in bulk. An existing category of the same name (any case) is
-   * reused, never duplicated. */
-  mergeCategories(categories: Array<{ name: string; ids: string[] }>) {
+  removeCategory(name: string, kind: ContentKind = DEFAULT_CATEGORY_KIND) {
+    setState((s) => {
+      const nextMembers = { ...(s.categoryMembersByKind[kind] ?? {}) };
+      delete nextMembers[name];
+      return {
+        categoriesByKind: {
+          ...s.categoriesByKind,
+          [kind]: (s.categoriesByKind[kind] ?? []).filter((c) => c !== name),
+        },
+        categoryMembersByKind: {
+          ...s.categoryMembersByKind,
+          [kind]: nextMembers,
+        },
+      };
+    });
+    categoryBackend?.remove(name, kind);
+  },
+  renameCategory(name: string, nextName: string, kind: ContentKind = DEFAULT_CATEGORY_KIND) {
+    const trimmed = nextName.trim();
+    const current = state.categoriesByKind[kind] ?? [];
+    if (!trimmed || trimmed === name || current.includes(trimmed)) return;
+    setState((s) => {
+      const nextMembers = { ...(s.categoryMembersByKind[kind] ?? {}) };
+      nextMembers[trimmed] = nextMembers[name] ?? [];
+      delete nextMembers[name];
+      return {
+        categoriesByKind: {
+          ...s.categoriesByKind,
+          [kind]: (s.categoriesByKind[kind] ?? []).map((c) => (c === name ? trimmed : c)),
+        },
+        categoryMembersByKind: {
+          ...s.categoryMembersByKind,
+          [kind]: nextMembers,
+        },
+      };
+    });
+    categoryBackend?.rename(name, trimmed, kind);
+  },
+  setCategoryMember(
+    category: string,
+    mangaId: string,
+    member: boolean,
+    kind: ContentKind = DEFAULT_CATEGORY_KIND,
+  ) {
+    const list = state.categoryMembersByKind[kind]?.[category] ?? [];
+    if (list.includes(mangaId) === member) return;
+    setState((s) => {
+      const currentKindMembers = s.categoryMembersByKind[kind] ?? {};
+      const currentList = currentKindMembers[category] ?? [];
+      return {
+        categoryMembersByKind: {
+          ...s.categoryMembersByKind,
+          [kind]: {
+            ...currentKindMembers,
+            [category]: member
+              ? currentList.includes(mangaId)
+                ? currentList
+                : [...currentList, mangaId]
+              : currentList.filter((id) => id !== mangaId),
+          },
+        },
+      };
+    });
+    categoryBackend?.setMember(category, mangaId, member, kind);
+  },
+  toggleCategoryMember(
+    category: string,
+    mangaId: string,
+    kind: ContentKind = DEFAULT_CATEGORY_KIND,
+  ) {
+    const list = state.categoryMembersByKind[kind]?.[category] ?? [];
+    const member = !list.includes(mangaId);
+    setState((s) => {
+      const currentKindMembers = s.categoryMembersByKind[kind] ?? {};
+      const currentList = currentKindMembers[category] ?? [];
+      return {
+        categoryMembersByKind: {
+          ...s.categoryMembersByKind,
+          [kind]: {
+            ...currentKindMembers,
+            [category]: member
+              ? [...currentList, mangaId]
+              : currentList.filter((id) => id !== mangaId),
+          },
+        },
+      };
+    });
+    categoryBackend?.setMember(category, mangaId, member, kind);
+  },
+  /** Adds titles to categories in bulk. An existing category of the same name (any case)
+   * within the same kind is reused, never duplicated. */
+  mergeCategories(
+    categories: Array<{ name: string; ids: string[] }>,
+    kind: ContentKind = DEFAULT_CATEGORY_KIND,
+  ) {
+    const existingNames = state.categoriesByKind[kind] ?? [];
     const merged = categories.map(({ name, ids }) => ({
       name:
-        state.customCategories.find(
-          (existing) => existing.trim().toLowerCase() === name.toLowerCase(),
-        ) ?? name,
+        existingNames.find((existing) => existing.trim().toLowerCase() === name.toLowerCase()) ??
+        name,
       ids,
     }));
     setState((s) => {
-      const categoryMembers = { ...s.categoryMembers };
-      const customCategories = [...s.customCategories];
+      const nextMembers = { ...(s.categoryMembersByKind[kind] ?? {}) };
+      const nextNames = [...(s.categoriesByKind[kind] ?? [])];
       for (const { name, ids } of merged) {
-        if (!customCategories.includes(name)) customCategories.push(name);
-        categoryMembers[name] = [...new Set([...(categoryMembers[name] ?? []), ...ids])];
+        if (!nextNames.includes(name)) nextNames.push(name);
+        nextMembers[name] = [...new Set([...(nextMembers[name] ?? []), ...ids])];
       }
-      return { customCategories, categoryMembers };
+      return {
+        categoriesByKind: { ...s.categoriesByKind, [kind]: nextNames },
+        categoryMembersByKind: { ...s.categoryMembersByKind, [kind]: nextMembers },
+      };
     });
-    categoryBackend?.merge(merged);
+    categoryBackend?.merge(merged, kind);
   },
   resetAll() {
-    state = initial;
+    state = {
+      ...initial,
+      categoriesByKind: emptyCategoriesByKind(),
+      categoryMembersByKind: emptyCategoryMembersByKind(),
+    };
     persist();
     emit();
   },
@@ -263,14 +381,25 @@ export function useSetting(key: string, fallback: SettingValue) {
 }
 
 /** Shows what the server holds for the current identity. */
-export function setServerCategories(categories: Array<{ name: string; manga_ids: string[] }>) {
+export function setServerCategories(
+  categories: Array<{ name: string; kind?: ContentKind; manga_ids: string[] }>,
+) {
   hydrate();
+  const categoriesByKind = emptyCategoriesByKind();
+  const categoryMembersByKind = emptyCategoryMembersByKind();
+  for (const { name, kind, manga_ids } of categories) {
+    const resolved = toContentKind(kind);
+    categoriesByKind[resolved].push(name);
+    categoryMembersByKind[resolved][name] = manga_ids;
+  }
   // Not persisted: categories aren't stored here, and writing the whole state on every load
   // would overwrite a setting another tab has just changed.
   state = {
     ...state,
-    customCategories: categories.map(({ name }) => name),
-    categoryMembers: Object.fromEntries(categories.map(({ name, manga_ids }) => [name, manga_ids])),
+    categoriesByKind,
+    categoryMembersByKind,
+    customCategories: categoriesByKind[DEFAULT_CATEGORY_KIND],
+    categoryMembers: categoryMembersByKind[DEFAULT_CATEGORY_KIND],
   };
   emit();
 }

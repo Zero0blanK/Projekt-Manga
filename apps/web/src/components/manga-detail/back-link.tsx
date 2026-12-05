@@ -4,7 +4,12 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
-import { getPreviousLocation, type PreviousLocation } from '@/lib/nav-history';
+import {
+  getLastVisitedPath,
+  getPreviousLocation,
+  isPlayerOrReaderPath,
+  type PreviousLocation,
+} from '@/lib/nav-history';
 
 /**
  * Returns to wherever the reader actually came from — the Popular grid, Latest, search
@@ -39,8 +44,17 @@ export function MangaDetailBackLink({
     );
   }
 
+  const handleBack = () => {
+    const lastVisited = getLastVisitedPath();
+    if (isPlayerOrReaderPath(lastVisited)) {
+      router.push(previous.href);
+      return;
+    }
+    router.back();
+  };
+
   return (
-    <button type="button" onClick={() => router.back()} className={className}>
+    <button type="button" onClick={handleBack} className={className}>
       <ChevronLeft className="h-3.5 w-3.5" /> Back to {previous.label}
     </button>
   );

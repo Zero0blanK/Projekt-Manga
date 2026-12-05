@@ -17,7 +17,7 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
 vi.mock('@/components/discover/content-privacy', () => ({ useContentPrivacy: () => [privacy] }));
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
 
-const { AnimeExtensionCatalog } = await import('@/components/anime/extension-catalog');
+const { ExtensionCatalog } = await import('@/components/discover/extension-catalog');
 const { queryClient } = await import('@/lib/query-client');
 
 const item = (pkg: string, name: string, installed_version: string | null, extra = {}) => ({
@@ -41,20 +41,27 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('anime extensions in Discover', () => {
-  it('lists installed first, offers updates, installs, and hides adult ones when asked', async () => {
+  it('uses unified DiscoverFilterBar, Updates/Installed/Available sections, language grouping, and hides adult ones', async () => {
     api.getAnimeExtensions.mockResolvedValue({
       engine: true,
       available: [
         item('a.b.zeta', 'Zeta', null),
         item('a.b.onsen', 'AnimeOnsen', '16.11'),
+        item('a.b.current', 'HiAnime', '16.12'),
         item('a.b.adult', 'Adult', null, { nsfw: true }),
       ],
     });
     api.installAnimeExtension.mockResolvedValue({});
-    render(<AnimeExtensionCatalog />);
+    render(<ExtensionCatalog kind="anime" />);
 
-    expect(await screen.findByRole('region', { name: 'Installed' })).toBeTruthy();
+    expect(await screen.findByRole('group', { name: 'Extension filters' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Updates extensions' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Installed extensions' })).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Available extensions' })).toBeTruthy();
+    expect(screen.getAllByRole('region', { name: 'English sources' }).length).toBeGreaterThan(0);
+
     expect(screen.getByRole('button', { name: 'Update AnimeOnsen to v16.12' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Remove HiAnime' })).toBeTruthy();
     expect(screen.queryByText('Adult')).toBeNull();
     expect(screen.getAllByText(/Yuzono/).length).toBeGreaterThan(0);
 
@@ -69,7 +76,7 @@ describe('anime extensions in Discover', () => {
     });
     api.getAnimeEngine.mockResolvedValue({ state: 'stopped' });
     api.startAnimeEngine.mockResolvedValue({ state: 'running' });
-    render(<AnimeExtensionCatalog />);
+    render(<ExtensionCatalog kind="anime" />);
 
     expect(await screen.findByText(/anime engine is stopped/)).toBeTruthy();
     expect(
@@ -81,7 +88,7 @@ describe('anime extensions in Discover', () => {
 
   it('points to Settings when there is no anime repository', async () => {
     api.getAnimeExtensions.mockResolvedValue({ engine: true, available: [] });
-    render(<AnimeExtensionCatalog />);
+    render(<ExtensionCatalog kind="anime" />);
     expect(
       (await screen.findByRole('link', { name: 'Add a repository' })).getAttribute('href'),
     ).toBe('/settings#extensions');

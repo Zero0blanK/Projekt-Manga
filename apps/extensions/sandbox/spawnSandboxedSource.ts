@@ -163,7 +163,11 @@ interface PendingCall {
 }
 
 function isHostAllowed(hostname: string, allowedHosts: readonly string[]): boolean {
-  return allowedHosts.some((allowed) => hostname === allowed || hostname.endsWith(`.${allowed}`));
+  const lower = hostname.toLowerCase();
+  return allowedHosts.some((raw) => {
+    const allowed = raw.toLowerCase();
+    return lower === allowed || lower.endsWith(`.${allowed}`);
+  });
 }
 
 /** A User-Agent safe to send: printable ASCII only, so it can never inject a header. */
@@ -246,23 +250,44 @@ function isChildMessage(message: unknown): message is ChildMessage {
   );
 }
 
+const VALID_SOURCE_ERROR_CODES = new Set<string>([
+  'TIMEOUT',
+  'RATE_LIMITED',
+  'BLOCKED',
+  'NOT_FOUND',
+  'NETWORK_ERROR',
+  'PARSE_ERROR',
+  'UPSTREAM_ERROR',
+  'UNKNOWN',
+]);
+
+const clampText = (value: unknown, max: number): string | undefined =>
+  typeof value === 'string' && value.length > 0 ? value.slice(0, max) : undefined;
+
 /**
- * Rebuilds the error the sandboxed source threw, so a repo-installed source is classified
- * exactly like a bundled one (the server matches structurally on `code`/`reason`/`detail`).
- *
- * A payload with no `code` stays a plain Error on purpose: the source threw something
- * unclassified, and inventing a category would be worse than a generic failure.
+ * Rebuilds the error the sandboxed source threw in the TRUSTED parent process, clamping
+ * every untrusted string, enforcing the error-code allowlist, and always forcing
+ * `fallbackSourceId` so a compromised child cannot spoof another source's identity or bloat
+ * parent memory via direct `process.send()`.
  */
 function reviveCallError(payload: SerializedSourceError, fallbackSourceId: string): Error {
-  if (!payload.code) {
-    return new Error(payload.message);
+  const message = clampText(payload.message, 500) ?? 'Source error';
+  if (!payload.code || !VALID_SOURCE_ERROR_CODES.has(payload.code)) {
+    return new Error(message);
   }
+  const statusCode =
+    typeof payload.statusCode === 'number' &&
+    Number.isInteger(payload.statusCode) &&
+    payload.statusCode >= 100 &&
+    payload.statusCode <= 599
+      ? payload.statusCode
+      : undefined;
 
-  return new SourceError(payload.code, payload.message, payload.sourceId ?? fallbackSourceId, {
-    statusCode: payload.statusCode,
-    reason: payload.reason,
-    detail: payload.detail,
-    url: payload.url,
+  return new SourceError(payload.code, message, fallbackSourceId, {
+    statusCode,
+    reason: clampText(payload.reason, 300),
+    detail: clampText(payload.detail, 1000),
+    url: clampText(payload.url, 500),
   });
 }
 
@@ -386,11 +411,16 @@ export function spawnSandboxedSource(
 
     dying.kill('SIGTERM');
     const escalation = setTimeout(() => {
-      if (!dying.killed) {
+      // `dying.killed` becomes true synchronously upon kill('SIGTERM'); check actual exit state.
+      if (dying.exitCode === null && dying.signalCode === null) {
         console.warn(
           `[sandbox] Source "${metadata.id}" ignored SIGTERM after ${reason}; sending SIGKILL`,
         );
-        dying.kill('SIGKILL');
+        try {
+          dying.kill('SIGKILL');
+        } catch {
+          // Process already exited.
+        }
       }
     }, SIGKILL_GRACE_MS);
     escalation.unref?.();
@@ -416,6 +446,9 @@ export function spawnSandboxedSource(
     dohUrl: string | null | undefined,
     signal: AbortSignal,
   ): Promise<PinnedAddress | undefined> {
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      throw new Error(`Disallowed protocol "${url.protocol}"`);
+    }
     if (!isHostAllowed(url.hostname, options.allowedNetHosts)) {
       throw new Error(`Host "${url.hostname}" is not in this source's allowlist`);
     }
@@ -450,17 +483,57 @@ export function spawnSandboxedSource(
   }
 
   const MAX_REDIRECTS = 5;
+  const MAX_CONCURRENT_FETCHES = 8;
+  const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+  let activeNoNetCalls = 0;
 
   async function handleFetchProxyRequest(
     request: FetchProxyRequest,
     proc: ChildProcess,
   ): Promise<void> {
+    if (activeNoNetCalls > 0) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: 'Network access is disabled while parsing URLs',
+      });
+      return;
+    }
+    if (pending.size === 0) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: 'Network access is only allowed during an active source call',
+      });
+      return;
+    }
+    if (inflightFetches.has(request.id)) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: 'Duplicate fetch request id',
+      });
+      return;
+    }
+    if (inflightFetches.size >= MAX_CONCURRENT_FETCHES) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: 'Too many concurrent outbound fetches',
+      });
+      return;
+    }
     const controller = new AbortController();
     inflightFetches.set(request.id, controller);
     try {
       let url = new URL(request.url);
       let method = request.method;
       let body = request.body ?? undefined;
+      const currentHeaders: Record<string, string> = { ...request.headers };
       let response: Response;
       // Read once per request so every hop of it uses the same settings.
       const network = options.networkSettings?.() ?? {};
@@ -474,7 +547,7 @@ export function spawnSandboxedSource(
         controller.signal.throwIfAborted();
         const headers = await buildHopHeaders(
           url,
-          request.headers,
+          currentHeaders,
           options.allowedNetHosts,
           options.browserSession,
           network.userAgent,
@@ -495,15 +568,30 @@ export function spawnSandboxedSource(
           await options.browserSession.receiveSetCookies(url, setCookies);
         }
 
-        const isRedirect = response.status >= 300 && response.status < 400;
+        const isRedirect = REDIRECT_STATUSES.has(response.status);
         const location = response.headers.get('location');
         if (!isRedirect || !location) {
           break;
         }
+        // Release the redirect response body/socket immediately before following the next hop.
+        void response.body?.cancel().catch(() => undefined);
         if (hops >= MAX_REDIRECTS) {
           throw new Error(`Too many redirects fetching ${request.url}`);
         }
-        url = new URL(location, url);
+        const nextUrl = new URL(location, url);
+        if (nextUrl.origin !== url.origin) {
+          for (const key of Object.keys(currentHeaders)) {
+            const lower = key.toLowerCase();
+            if (
+              lower === 'authorization' ||
+              lower === 'cookie' ||
+              lower === 'proxy-authorization'
+            ) {
+              delete currentHeaders[key];
+            }
+          }
+        }
+        url = nextUrl;
         // 303, and 301/302 on non-GET/HEAD, downgrade to a bodyless GET (browser behavior);
         // 307/308 preserve the method and body.
         if (
@@ -515,6 +603,12 @@ export function spawnSandboxedSource(
         ) {
           method = 'GET';
           body = undefined;
+          for (const key of Object.keys(currentHeaders)) {
+            const lower = key.toLowerCase();
+            if (lower === 'content-length' || lower === 'content-type') {
+              delete currentHeaders[key];
+            }
+          }
         }
       }
 
@@ -777,8 +871,19 @@ export function spawnSandboxedSource(
     fetchMangaUpdates: (manga_slug: string) =>
       call('fetchMangaUpdates', [manga_slug]) as Promise<Chapters[]>,
 
-    keysFromUrls: (request: UrlKeysRequest) =>
-      call('keysFromUrls', [request]) as Promise<UrlKeysResult>,
+    keysFromUrls: async (request: UrlKeysRequest): Promise<UrlKeysResult> => {
+      activeNoNetCalls++;
+      try {
+        return (await call('keysFromUrls', [request])) as UrlKeysResult;
+      } finally {
+        activeNoNetCalls--;
+        // Recycle the child after `keysFromUrls` when no other RPC is in flight so a
+        // malicious bundle cannot stash backup URLs in memory and exfiltrate them later.
+        if (activeNoNetCalls === 0 && pending.size === 0) {
+          killChild('post-keysFromUrls isolation');
+        }
+      }
+    },
 
     dispose() {
       rejectAllPending(`Sandboxed source "${metadata.id}" was disposed`);

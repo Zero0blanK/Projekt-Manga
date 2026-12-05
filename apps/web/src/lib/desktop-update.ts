@@ -40,6 +40,10 @@ export interface UpdateState {
   changelogPending?: boolean;
   /** Whether the launch prompt should show for the version on offer. */
   prompt?: boolean;
+  /** Whether this update applies as a small app-code patch or full installer (older desktop builds omit it). */
+  updateMode?: 'patch' | 'full';
+  /** Approximate download size in bytes when known (set for incremental app-code patches). */
+  downloadBytes?: number | null;
 }
 
 export interface Envelope<T> {

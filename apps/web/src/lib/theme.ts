@@ -269,7 +269,7 @@ export const UI_SCALES = ['90%', '100%', '110%', '125%'] as const;
  * THEME_INIT_SCRIPT, so they are there before the first paint) and styled in styles.css.
  * Each list's first value is the default and leaves its attribute off.
  */
-export const CORNER_STYLES = ['Style default', 'Sharp', 'Round'] as const;
+export const CORNER_STYLES = ['Style default', 'No corners', 'Sharp', 'Round'] as const;
 export const HEADING_FONTS = ['Style default', 'Serif', 'Sans'] as const;
 export const BODY_FONTS = ['Style default', 'Inter', 'Atkinson Hyperlegible'] as const;
 export const ACCENT_USES = ['Everywhere', 'Hover only'] as const;

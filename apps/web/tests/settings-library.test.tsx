@@ -16,6 +16,7 @@ vi.mock('@/lib/library-store', () => ({
       { id: 'weebcentral', name: 'Weeb Central' },
     ],
   }),
+  useLibraryState: () => ({ shelf: {} }),
 }));
 // The Update Library rules have tests of their own (sync-panel.test.tsx).
 vi.mock('@/components/settings/sync-panel', () => ({ SyncPanel: () => null }));

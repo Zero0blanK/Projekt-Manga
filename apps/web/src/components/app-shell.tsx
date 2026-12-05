@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
-import { FloatingNav } from '@/components/floating-nav';
+import { FloatingNav, navAutoHides } from '@/components/floating-nav';
 import { Toaster } from '@/components/ui/toaster';
 import { ConnectionBanner } from '@/components/connection-banner';
 import { DownloadDial } from '@/components/downloads/download-dial';
@@ -28,12 +28,14 @@ import {
   DEFAULT_UI_STYLE,
 } from '@/lib/theme';
 import {
+  setLastVisitedPath,
   setPreviousLocation,
   markNavigatedInApp,
   forgetPreviousLocationIfEnteredDirectly,
 } from '@/lib/nav-history';
 import { AutomaticLibraryUpdates } from '@/components/automatic-library-updates';
 import { AutomaticDesktopSync } from '@/components/automatic-desktop-sync';
+import { AutomaticEngineUpdates } from '@/components/automatic-engine-updates';
 import { RestoreJobMonitor } from '@/components/restore-job-monitor';
 import { useRestorePending } from '@/lib/restore-job';
 import { RestoreStatusCard } from '@/components/restore-status-card';
@@ -127,12 +129,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!prior || prior === currentHref) return;
     markNavigatedInApp();
     const priorPath = prior.split('?')[0];
-    // Detail and reader screens are never a "back" destination — returning from a manga
-    // page should land on the list you were browsing, not on the chapter you just read.
+    setLastVisitedPath(priorPath);
+    // Detail, player, and reader screens are never a "back" destination — returning from a
+    // title page should land on the list you were browsing, not on the chapter/episode you just opened.
     const isTransient =
       priorPath.startsWith('/manga/') ||
       priorPath.startsWith('/reader/') ||
       priorPath.startsWith('/local-reader/') ||
+      priorPath.startsWith('/watch/') ||
+      priorPath.startsWith('/anime/discover/') ||
       priorPath.includes('/discover/preview/');
     if (!isTransient) setPreviousLocation(prior);
   }, [pathname]);
@@ -262,7 +267,11 @@ export function AppShell({ children }: { children: ReactNode }) {
       <RestoreStatusCard />
       <div>
         <FloatingNav />
-        <main className="min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28">
+        <main
+          className={`min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28${
+            navAutoHides(pathname) ? ' sm:pointer-fine:pt-3!' : ''
+          }`}
+        >
           {children}
         </main>
       </div>
@@ -270,6 +279,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           would otherwise land outside the prompt. Not during a restore: installing restarts
           the app's server, which would roll the restore back to run again. */}
       {splashDone && !restorePending && hasUpdates && <UpdatePrompt />}
+      {splashDone && !restorePending && <AutomaticEngineUpdates />}
       {/* Above the navigation bar when a phone has it at the bottom. */}
       <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 nav-bottom-phone:bottom-24">
         {/* An app update downloading in the background after "Update now". */}

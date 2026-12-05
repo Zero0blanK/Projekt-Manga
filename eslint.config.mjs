@@ -25,11 +25,13 @@ export default tseslint.config(
       '**/release/**',
       // The packaging step's staged copy of the app, with the minified OCR engine in it.
       '**/staging/**',
-      // Downloaded source bundles for installed extensions (server data dir, and its
-      // equivalent under a packaged build's resources/) — untrusted, minified third-party
-      // code fetched at runtime, not part of this repo. Same .gitignore-doesn't-reach-
-      // ESLint gap as above.
+      '**/staging-*/**',
+      'apps/desktop/release-plan-validation/**',
+      'apps/desktop/.node-runtime-cache/**',
+      // Runtime data downloaded by the server (installed extensions, Suwayomi/FlareSolverr
+      // engines, local models, backups) — third-party runtime artifacts, not repo source.
       '**/data/installed-extensions/**',
+      'apps/server/data/**',
       // The OCR engine and its model, copied out of node_modules by
       // apps/web/scripts/copy-ocr-assets.mjs: minified third-party code, gitignored.
       'apps/web/public/ocr/**',

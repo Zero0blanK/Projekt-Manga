@@ -1,4 +1,7 @@
-import type { AnimeSource } from '@projekt-manga/types';
+import type { AnimeSource, SourceSummary } from '@projekt-manga/types';
+import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
+import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
+import { fetchApkIndex } from '../extensionRepository.service.js';
 import { ANIME_ENGINE_PREFIX, animeEngineConnection, animeEngineRequest } from './client.js';
 import { createAnimeEngineSource, type AnimeEngineSourceInfo } from './source.js';
 import { onAnimeEngineChange } from './managed.js';
@@ -10,17 +13,26 @@ export interface AnimeEngineExtension {
   version: string;
   lib: string | null;
   nsfw: boolean;
-  sources: Array<Omit<AnimeEngineSourceInfo, 'nsfw'>>;
+  sources: Array<Omit<AnimeEngineSourceInfo, 'nsfw'> & { nsfw?: boolean }>;
+}
+
+interface AnimePackageMeta {
+  iconUrl: string;
+  repoUrl: string;
+  repoName: string;
 }
 
 /** Discover asks for the list on every visit; the engine only changes it on an install. */
 const LIST_TTL_MS = 30_000;
+const PKG_META_TTL_MS = 60_000;
 let listing: { at: number; extensions: AnimeEngineExtension[] } | null = null;
+let pkgMetaCache: { at: number; map: Map<string, AnimePackageMeta> } | null = null;
 const sources = new Map<string, AnimeSource>();
 
 // A start, stop or install changes which sources there are.
 onAnimeEngineChange(() => {
   listing = null;
+  pkgMetaCache = null;
 });
 
 export const isAnimeEngineSourceId = (id: string) => id.startsWith(ANIME_ENGINE_PREFIX);
@@ -28,6 +40,39 @@ export const isAnimeEngineSourceId = (id: string) => id.startsWith(ANIME_ENGINE_
 /** Forgets the cached list, after an install or removal. */
 export function forgetAnimeEngineListing(): void {
   listing = null;
+  pkgMetaCache = null;
+}
+
+/** Looks up each installed Aniyomi package's icon and repository from saved Aniyomi indexes. */
+async function getAnimePackageMeta(): Promise<Map<string, AnimePackageMeta>> {
+  if (pkgMetaCache && Date.now() - pkgMetaCache.at < PKG_META_TTL_MS) {
+    return pkgMetaCache.map;
+  }
+  const map = new Map<string, AnimePackageMeta>();
+  try {
+    const repositories = (await extensionRepositoryRepository.getAllRepositories()).filter(
+      (repository) => repository.format === 'aniyomi',
+    );
+    await Promise.all(
+      repositories.map(async (repository) => {
+        const entries = await fetchApkIndex(repository.url).catch(() => []);
+        const repoName = repository.name ?? repositoryNameFromUrl(repository.url) ?? repository.url;
+        for (const entry of entries) {
+          if (!map.has(entry.pkg)) {
+            map.set(entry.pkg, {
+              iconUrl: new URL(`icon/${encodeURIComponent(entry.pkg)}.png`, repository.url).href,
+              repoUrl: repository.url,
+              repoName,
+            });
+          }
+        }
+      }),
+    );
+  } catch {
+    // Best effort: unreachable repositories never fail or block /api/source.
+  }
+  pkgMetaCache = { at: Date.now(), map };
+  return map;
 }
 
 /** The engine's installed extensions; empty when no engine is set up or it is down. */
@@ -48,7 +93,10 @@ export async function getAnimeEngineExtensions(): Promise<AnimeEngineExtension[]
 
 function infos(extensions: AnimeEngineExtension[]): AnimeEngineSourceInfo[] {
   return extensions.flatMap((extension) =>
-    extension.sources.map((source) => ({ ...source, nsfw: extension.nsfw })),
+    extension.sources.map((source) => ({
+      ...source,
+      nsfw: Boolean(extension.nsfw || source.nsfw),
+    })),
   );
 }
 
@@ -69,14 +117,22 @@ function sourceFor(info: AnimeEngineSourceInfo): AnimeSource {
 }
 
 /** The source list entries Discover shows beside installed extensions and Suwayomi's. */
-export async function getAnimeEngineSourceSummaries() {
-  return infos(await getAnimeEngineExtensions()).map((info) => ({
-    id: `${ANIME_ENGINE_PREFIX}${info.id}`,
-    name: info.name,
-    lang: info.lang,
-    base_url: info.baseUrl,
-    isNSFW: info.nsfw,
-    provider: 'anime-engine' as const,
-    kind: 'anime' as const,
-  }));
+export async function getAnimeEngineSourceSummaries(): Promise<SourceSummary[]> {
+  const list = infos(await getAnimeEngineExtensions());
+  if (list.length === 0) return [];
+  const pkgMeta = await getAnimePackageMeta();
+  return list.map((info) => {
+    const meta = pkgMeta.get(info.pkg);
+    return {
+      id: `${ANIME_ENGINE_PREFIX}${info.id}`,
+      name: info.name,
+      lang: info.lang,
+      base_url: info.baseUrl,
+      isNSFW: Boolean(info.nsfw),
+      provider: 'anime-engine' as const,
+      kind: 'anime' as const,
+      ...(meta?.iconUrl ? { icon_url: meta.iconUrl } : {}),
+      ...(meta?.repoUrl ? { repo: meta.repoUrl } : meta?.repoName ? { repo: meta.repoName } : {}),
+    };
+  });
 }

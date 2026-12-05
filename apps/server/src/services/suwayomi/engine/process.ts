@@ -297,23 +297,30 @@ class EngineLog {
       this.size = 0;
     }
     this.out = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
+    this.out.on('error', () => {
+      this.out = null;
+    });
   }
 
   write(chunk: Buffer): void {
-    if (!this.out) return;
-    if (this.size + chunk.length > MAX_LOG_BYTES) {
-      const file = this.logFile();
-      this.out.end();
-      try {
-        fs.renameSync(file, `${file}.1`);
-      } catch {
-        // Keep writing to the same file rather than lose output.
+    if (this.out) {
+      if (this.size + chunk.length > MAX_LOG_BYTES) {
+        const file = this.logFile();
+        this.out.end();
+        try {
+          fs.renameSync(file, `${file}.1`);
+        } catch {
+          // Keep writing to the same file rather than lose output.
+        }
+        this.out = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
+        this.out.on('error', () => {
+          this.out = null;
+        });
+        this.size = 0;
       }
-      this.out = fs.createWriteStream(file, { flags: 'a', mode: 0o600 });
-      this.size = 0;
+      this.out.write(chunk);
+      this.size += chunk.length;
     }
-    this.out.write(chunk);
-    this.size += chunk.length;
     const text = this.partial + chunk.toString('utf8');
     const parts = text.split(/\r?\n/);
     this.partial = parts.pop() ?? '';
@@ -325,6 +332,43 @@ class EngineLog {
     this.out?.end();
     this.out = null;
   }
+}
+
+/** Allowlisted base environment for third-party child engines (Suwayomi APKs, FlareSolverr
+ * Chromium). Prevents leaking server secrets like TOKEN_ENCRYPTION_KEY, ADMIN_TOKEN, or
+ * DATABASE_URL into untrusted extension bytecode or browser processes. */
+const SAFE_CHILD_ENV_KEYS = [
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'COMSPEC',
+  'ComSpec',
+  'WINDIR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'HOME',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'LANG',
+  'LC_ALL',
+  'TZ',
+  'JAVA_HOME',
+  'DISPLAY',
+  'XDG_RUNTIME_DIR',
+  'XDG_CACHE_HOME',
+  'XDG_CONFIG_HOME',
+] as const;
+
+function minimalEngineEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of SAFE_CHILD_ENV_KEYS) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return { ...env, ...extra };
 }
 
 /** How FlareSolverr is launched: its own executable, or (in tests) a fake one. */
@@ -368,7 +412,8 @@ class FlareSolverrProcess {
     if (!version) return null;
     const exe = enginePaths.flareSolverrExe(version);
     if (!fs.existsSync(exe)) {
-      this.error = 'The FlareSolverr files are missing. Turn the Cloudflare bypass off and on.';
+      this.error =
+        'The FlareSolverr files are missing. Uninstall it and turn the Cloudflare bypass on again.';
       return null;
     }
     await stopStale(enginePaths.flareSolverrPidFile(), (stale) => [stale.exe]);
@@ -381,8 +426,7 @@ class FlareSolverrProcess {
     this.log.open();
     const child = spawn(command, args, {
       cwd: path.dirname(exe),
-      env: {
-        ...process.env,
+      env: minimalEngineEnv({
         // Only this machine; FlareSolverr listens on every address by default.
         HOST: '127.0.0.1',
         PORT: String(port),
@@ -391,7 +435,7 @@ class FlareSolverrProcess {
         // start, which fails while another FlareSolverr on the machine has that copy open.
         USERPROFILE: home,
         HOME: home,
-      },
+      }),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32',
@@ -440,7 +484,11 @@ class FlareSolverrProcess {
       const grace = new Promise<'timeout'>((resolve) =>
         setTimeout(() => resolve('timeout'), FLARESOLVERR_STOP_GRACE_MS).unref(),
       );
-      if ((await Promise.race([exited, grace])) === 'timeout') killTree(child, 'SIGKILL');
+      if ((await Promise.race([exited, grace])) === 'timeout') {
+        killTree(child, 'SIGKILL');
+        // Gone before anything deletes its files, as the engine's stop waits too.
+        await exited;
+      }
     }
     this.log.close();
     await fsp.rm(enginePaths.flareSolverrPidFile(), { force: true });
@@ -581,7 +629,8 @@ class EngineProcess {
     // Without FlareSolverr (off, or it didn't start), the app's own browser check answers in
     // its place (cloudflare-bypass.ts).
     const flareSolverrUrl =
-      (await this.flareSolverr.start(record.flareSolverr)) ?? (await this.clearance.start());
+      (await this.flareSolverr.start(record.flareSolverrOff ? null : record.flareSolverr)) ??
+      (await this.clearance.start());
     await writeEngineConfig(dataDir, {
       port,
       username: record.login.username,
@@ -600,6 +649,7 @@ class EngineProcess {
     this.log.open();
     const child = spawn(command, args, {
       cwd: dataDir,
+      env: minimalEngineEnv(),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
       // Its own process group outside Windows, so stopping it reaches anything it started

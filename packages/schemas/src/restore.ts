@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import { addMangaBodySchema } from './manga.js';
 import { addHistoryBodySchema } from './history.js';
 import { SHELF_STATUSES } from './library.js';
@@ -39,6 +40,8 @@ const mangaOverride = z.object({
   description: z.string().max(20_000).nullable(),
   /** Normalized on restore like the title's own status; an unknown value is dropped. */
   status: z.string().max(32).nullable(),
+  /** Absent from backups made before the AniList match could be picked. */
+  anilist_id: z.number().int().min(0).max(2_147_483_647).nullable().optional(),
   original: z
     .object({
       title: z.string().min(1).max(255),
@@ -69,6 +72,8 @@ const restoreBackupSchema = z.object({
     .array(
       addMangaBodySchema.omit({ chapters: true }).extend({
         id: z.string().min(1).max(512),
+        /** Optional: older backups omit `kind` and default to `manga` on restore. */
+        kind: z.enum(CONTENT_KIND_VALUES).optional(),
         /** May be empty, unlike when adding a title: one restored from downloads, or from a
          * source that gave no cover, has none, and its export must still restore. */
         thumbnail_url: z.string().max(2048),
@@ -112,6 +117,17 @@ const restoreBackupSchema = z.object({
       }),
     )
     .max(50_000),
+  /** Optional: older backups and Mihon/Tachiyomi imports don't include this block. */
+  categories: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(100),
+        kind: z.enum(CONTENT_KIND_VALUES).default('manga'),
+        manga_ids: z.array(z.string().min(1).max(512)).max(20_000),
+      }),
+    )
+    .max(500)
+    .optional(),
 });
 
 function validateRestoreBackup(

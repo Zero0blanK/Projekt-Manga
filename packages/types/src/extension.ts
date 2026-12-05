@@ -90,6 +90,14 @@ export interface MangaFilter {
  * across kinds; only how one unit's content is fetched differs, so each kind has its own
  * contract below. A light-novel kind would add a third. `ContentKind` lives in enums.ts. */
 
+/** Separate audio track for demuxed HLS/video streams (e.g. Aniyomi `Video.audioTracks`). */
+export interface EpisodeAudioTrack {
+  url: string;
+  lang: string;
+  /** Headers required by the audio host (e.g. Referer/Origin); sent by the media proxy. */
+  headers?: Record<string, string>;
+}
+
 /** One playable rendition of an episode. `headers` are what the source's host requires
  * (usually Referer); the server's media proxy sends them, never the browser. */
 export interface EpisodeStream {
@@ -98,12 +106,16 @@ export interface EpisodeStream {
   /** Display label such as "1080p"; absent for a single rendition. */
   quality?: string;
   headers?: Record<string, string>;
+  /** Separate audio renditions paired with a video-only playlist. */
+  audioTracks?: EpisodeAudioTrack[];
 }
 
 export interface EpisodeSubtitle {
   url: string;
   lang: string;
   format: 'vtt' | 'srt';
+  /** Headers required by the subtitle host (e.g. Referer/Origin); sent by the media proxy. */
+  headers?: Record<string, string>;
 }
 
 export interface EpisodeStreams {

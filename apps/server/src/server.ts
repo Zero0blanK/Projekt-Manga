@@ -25,11 +25,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   bootBuiltInEngine,
+  checkEngineUpdates,
   killBuiltInEngineNow,
   shutdownBuiltInEngine,
 } from './services/suwayomi/engine/index.js';
 import {
   bootAnimeEngine,
+  checkAnimeEngineUpdates,
   killAnimeEngineNow,
   stopAnimeEngine,
 } from './services/animeEngine/managed.js';
@@ -78,6 +80,33 @@ function startExtensionUpdateChecks(): void {
   // unref() so a pending timer never holds the process open on shutdown.
   setTimeout(() => void run(), EXTENSION_UPDATE_INITIAL_DELAY_MS).unref();
   setInterval(() => void run(), EXTENSION_UPDATE_INTERVAL_MS).unref();
+}
+
+/** How often installed engines (manga & anime) check GitHub for newer releases. Read-only:
+ * never downloads or installs anything on its own; only announces availability to open UIs. */
+const ENGINE_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
+const ENGINE_UPDATE_INITIAL_DELAY_MS = 45_000;
+
+function startEngineUpdateChecks(): void {
+  const run = async () => {
+    const [mangaResult, animeResult] = await Promise.allSettled([
+      checkEngineUpdates(),
+      checkAnimeEngineUpdates(),
+    ]);
+    if (mangaResult.status === 'fulfilled' && mangaResult.value) {
+      console.log(`[Engine] Manga engine update available: ${mangaResult.value.server}`);
+    } else if (mangaResult.status === 'rejected') {
+      console.warn('[Engine] Manga engine update check failed:', mangaResult.reason);
+    }
+    if (animeResult.status === 'fulfilled' && animeResult.value) {
+      console.log(`[anime-engine] Update available: ${animeResult.value.version}`);
+    } else if (animeResult.status === 'rejected') {
+      console.warn('[anime-engine] Update check failed:', animeResult.reason);
+    }
+  };
+
+  setTimeout(() => void run(), ENGINE_UPDATE_INITIAL_DELAY_MS).unref();
+  setInterval(() => void run(), ENGINE_UPDATE_INTERVAL_MS).unref();
 }
 
 /**
@@ -183,6 +212,9 @@ async function main() {
   bootBuiltInEngine();
   // The anime engine, when installed and set to start with the server.
   bootAnimeEngine();
+  if (process.env.NODE_ENV !== 'test') {
+    startEngineUpdateChecks();
+  }
 
   // Overload chosen rather than always passing a host: `listen(port)` binds every
   // interface, and passing an explicit '0.0.0.0' instead would quietly drop IPv6.

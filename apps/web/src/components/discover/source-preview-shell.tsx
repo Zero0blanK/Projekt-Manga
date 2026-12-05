@@ -6,7 +6,12 @@ import { Loader2 } from 'lucide-react';
 import { Cover } from '@/components/cover';
 import { MangaDetailBackLink } from '@/components/manga-detail/back-link';
 import { DETAIL_FRAME, DETAIL_FRAME_X, DETAIL_GRID } from '@/components/manga-detail/detail-frame';
-import { ChapterListSkeleton, MangaDetailHeaderSkeleton } from '@/components/skeletons';
+import {
+  PanelsTitleSkeleton,
+  TitlePageSkeleton,
+  useTitlePanels,
+} from '@/components/layout-skeletons';
+import { ChapterListSkeleton } from '@/components/skeletons';
 import { Skeleton } from '@/components/ui/skeleton';
 import { sourcePreviewSeed } from '@/lib/source-preview-seed';
 import { decodeSourceRouteId } from '@/lib/source-route-id';
@@ -15,7 +20,7 @@ import { decodeSourceRouteId } from '@/lib/source-route-id';
  * look like a hang. */
 export const SLOW_DETAILS_MS = 8000;
 
-function LoadingStatus() {
+export function LoadingStatus() {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setSlow(true), SLOW_DETAILS_MS);
@@ -45,14 +50,34 @@ export function SourcePreviewShell() {
   const sourceId = params?.sourceId ? decodeSourceRouteId(params.sourceId) : '';
   const mangaId = params?.mangaId ? decodeSourceRouteId(params.mangaId) : '';
   const seed = sourceId && mangaId ? sourcePreviewSeed(sourceId, mangaId) : null;
+  const panels = useTitlePanels();
   if (!seed) {
     return (
       <>
         <div className={`${DETAIL_FRAME_X} pt-4`}>
           <LoadingStatus />
         </div>
-        <MangaDetailHeaderSkeleton />
+        <TitlePageSkeleton />
       </>
+    );
+  }
+  if (panels) {
+    return (
+      <PanelsTitleSkeleton
+        title={seed.title}
+        status={<LoadingStatus />}
+        cover={
+          <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted">
+            <Cover
+              sourceId={sourceId}
+              src={seed.thumbnailUrl}
+              alt={seed.title}
+              rounded="rounded-xl"
+              className="absolute inset-0 h-full w-full"
+            />
+          </div>
+        }
+      />
     );
   }
 
@@ -63,7 +88,7 @@ export function SourcePreviewShell() {
         {/* The same grid as MangaDetailLayout, so nothing moves when the details arrive. */}
         <div className={DETAIL_GRID}>
           <div className="md:row-span-2">
-            <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl shadow-cover">
+            <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-border/50 bg-muted shadow-md dark:shadow-lg">
               <Cover
                 sourceId={sourceId}
                 src={seed.thumbnailUrl}

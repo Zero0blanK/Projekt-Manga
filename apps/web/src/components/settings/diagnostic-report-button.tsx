@@ -1,10 +1,11 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { ClipboardList, Loader2 } from 'lucide-react';
+import { ClipboardList, Code2, Eye, Loader2 } from 'lucide-react';
 import { buildDiagnosticReport } from '@/lib/diagnostics';
 import { copyToClipboard } from '@/lib/clipboard';
 import { reportError } from '@/lib/report-error';
+import { MarkdownPreview } from '@/components/ui/markdown-preview';
 import { Textarea } from '@/components/ui/textarea';
 import {
   Dialog,
@@ -35,12 +36,14 @@ function saveReport(report: string): void {
 export function DiagnosticReportButton() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<string | null>(null);
+  const [mode, setMode] = useState<'preview' | 'raw'>('preview');
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   const review = async () => {
     setBusy(true);
     try {
       setReport(await buildDiagnosticReport());
+      setMode('preview');
     } catch (error) {
       // buildDiagnosticReport tolerates each source failing individually, so reaching here
       // means something unexpected. Still worth surfacing rather than leaving a dead button.
@@ -75,20 +78,62 @@ export function DiagnosticReportButton() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>Review diagnostic report</DialogTitle>
+            <div className="flex flex-wrap items-center justify-between gap-2 pr-6">
+              <DialogTitle>Review diagnostic report</DialogTitle>
+              <div
+                role="group"
+                aria-label="Report view mode"
+                className="inline-flex items-center rounded-full border border-border/60 bg-surface/40 p-0.5 text-xs"
+              >
+                <button
+                  type="button"
+                  aria-pressed={mode === 'preview'}
+                  onClick={() => setMode('preview')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
+                    mode === 'preview'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" aria-hidden="true" />
+                  Preview
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={mode === 'raw'}
+                  onClick={() => setMode('raw')}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 font-medium transition ${
+                    mode === 'raw'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <Code2 className="h-3 w-3" aria-hidden="true" />
+                  Markdown
+                </button>
+              </div>
+            </div>
             <DialogDescription>
-              Check this report before copying or sharing it. It lists recent errors, failed
-              requests, the pages you visited in this window and the app&apos;s recent logs, with
-              passwords, tokens, cookies and your account name removed. Request paths can name a
-              title you opened.
+              Check this report before copying or sharing it. It focuses on application health —
+              recent errors, failed requests, extension engine and source status, and scrubbed app
+              logs — with passwords, tokens, cookies, account names, and hardware fingerprints
+              excluded.
             </DialogDescription>
           </DialogHeader>
-          <Textarea
-            aria-label="Diagnostic report contents"
-            readOnly
-            value={report ?? ''}
-            className="min-h-[45vh] font-mono text-xs"
-          />
+          {mode === 'preview' ? (
+            <MarkdownPreview
+              ariaLabel="Diagnostic report preview"
+              content={report ?? ''}
+              className="max-h-[50vh] min-h-[45vh]"
+            />
+          ) : (
+            <Textarea
+              aria-label="Diagnostic report contents"
+              readOnly
+              value={report ?? ''}
+              className="min-h-[45vh] font-mono text-xs"
+            />
+          )}
           <DialogFooter>
             <button
               type="button"

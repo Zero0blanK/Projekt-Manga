@@ -28,6 +28,22 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** Mirrors ContentKind in @projekt-manga/types, which this CommonJS build doesn't import. */
+export type LocalContentKind = 'manga' | 'anime';
+
+const isValidContentKind = (value: unknown): value is LocalContentKind =>
+  value === 'manga' || value === 'anime';
+
+const normalizeContentKind = (value: unknown): LocalContentKind =>
+  value === 'anime' ? 'anime' : 'manga';
+
+export interface LocalCategory {
+  id: string;
+  name: string;
+  kind: LocalContentKind;
+  updated_at: string;
+}
+
 // ─── Types (mirroring packages/api-client's shapes closely enough to seed from/serve
 // them without a translation layer at the IPC boundary) ───────────────────────────────
 
@@ -388,6 +404,9 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
     )
     .all(mangaId);
 
+  const state = db.prepare(`SELECT in_library FROM manga_state WHERE manga_id = ?`).get(mangaId) as
+    { in_library: number } | undefined;
+
   return {
     id: manga.id as string,
     slug: manga.slug as string,
@@ -401,7 +420,7 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
     genres: (manga.genres as string | null) ?? '',
     status: (manga.status as string | null) ?? 'UNKNOWN',
     rating: null,
-    in_library: true,
+    in_library: state ? state.in_library === 1 : false,
     chapter_count: chapters.length,
     unread_count: chapters.filter((c) => !c.is_read).length,
     latest_chapter_date: null,
@@ -549,6 +568,7 @@ export interface LocalHistoryEntry {
   in_library?: boolean;
   manga_slug: string;
   source_manga_id?: string;
+  kind: LocalContentKind;
   title?: string;
   thumbnail_url?: string;
   chapter_id?: string;
@@ -561,6 +581,8 @@ export interface LocalHistoryEntry {
   name?: string;
   is_read?: boolean;
   last_page_read: number;
+  last_position_sec: number;
+  duration_sec: number | null;
   page_count: number;
 }
 
@@ -569,14 +591,19 @@ export interface LocalHistoryEntry {
  * they used to differ, and the `as unknown as` cast on the add path meant the compiler
  * reported a LocalHistoryEntry either way. */
 const HISTORY_SELECT = `SELECT h.*, c.source_chapter_key, c.chapter_number, c.name, c.page_count,
+              c.duration_sec,
+              COALESCE(m.kind, mf.kind) AS manga_kind,
               CASE WHEN h.title IS NULL OR h.title = '' OR h.title = h.manga_id
-                         OR h.title = h.manga_slug THEN COALESCE(m.title, h.title)
+                         OR h.title = h.manga_slug THEN COALESCE(m.title, mf.title, h.title)
                    ELSE h.title END AS display_title,
-              COALESCE(NULLIF(h.thumbnail_url, ''), m.thumbnail_url) AS display_thumbnail_url,
+              COALESCE(NULLIF(h.thumbnail_url, ''), m.thumbnail_url, mf.thumbnail_url) AS display_thumbnail_url,
               COALESCE(ms.in_library, 0) AS in_library,
-              COALESCE(cs.is_read, 0) AS is_read, COALESCE(cs.last_page_read, 0) AS last_page_read
+              COALESCE(cs.is_read, 0) AS is_read,
+              COALESCE(cs.last_page_read, 0) AS last_page_read,
+              COALESCE(cs.last_position_sec, 0) AS last_position_sec
        FROM history h
        LEFT JOIN manga m ON m.id = h.manga_id
+       LEFT JOIN manga mf ON h.manga_id IS NULL AND mf.source = h.source AND mf.slug = h.manga_slug
        LEFT JOIN manga_state ms ON ms.manga_id = h.manga_id
        LEFT JOIN chapter c ON c.id = h.chapter_id
        LEFT JOIN chapter_state cs ON cs.chapter_id = h.chapter_id`;
@@ -585,14 +612,21 @@ const HISTORY_SELECT = `SELECT h.*, c.source_chapter_key, c.chapter_number, c.na
  * both the null/undefined mismatch above and the missing joined columns on the add path. */
 function toHistoryEntry(row: Record<string, unknown>): LocalHistoryEntry {
   const optional = <T>(value: unknown): T | undefined => (value ?? undefined) as T | undefined;
+  const source = row.source as string;
+  const kind: LocalContentKind = isValidContentKind(row.manga_kind)
+    ? row.manga_kind
+    : source.startsWith('aniyomi-')
+      ? 'anime'
+      : 'manga';
 
   return {
     id: row.id as string,
-    source: row.source as string,
+    source,
     manga_id: optional<string>(row.manga_id),
     in_library: Boolean(row.in_library),
     manga_slug: row.manga_slug as string,
     source_manga_id: optional<string>(row.source_manga_id),
+    kind,
     title: optional<string>(row.display_title),
     thumbnail_url: optional<string>(row.display_thumbnail_url),
     chapter_id: optional<string>(row.chapter_id),
@@ -605,6 +639,8 @@ function toHistoryEntry(row: Record<string, unknown>): LocalHistoryEntry {
     name: optional<string>(row.name),
     is_read: Boolean(row.is_read),
     last_page_read: (row.last_page_read as number | null) ?? 0,
+    last_position_sec: (row.last_position_sec as number | null) ?? 0,
+    duration_sec: (row.duration_sec as number | null) ?? null,
     page_count: (row.page_count as number | null) ?? 0,
   };
 }
@@ -1372,6 +1408,7 @@ export interface PendingSyncPush {
   manga_category: {
     manga_id: string;
     category_name: string;
+    category_kind: LocalContentKind;
     deleted_at: string | null;
     updated_at: string;
   }[];
@@ -1436,11 +1473,16 @@ function getPendingChanges(): PendingSyncPush {
 
   const mangaCategoryRows = db
     .prepare(
-      `SELECT mc.manga_id, c.name AS category_name, mc.updated_at
+      `SELECT mc.manga_id, c.name AS category_name, c.kind AS category_kind, mc.updated_at
        FROM manga_category mc JOIN category c ON c.id = mc.category_id
        WHERE mc.updated_at > ?`,
     )
-    .all(since) as { manga_id: string; category_name: string; updated_at: string }[];
+    .all(since) as {
+    manga_id: string;
+    category_name: string;
+    category_kind: string;
+    updated_at: string;
+  }[];
 
   const historyRows = db
     .prepare(
@@ -1476,6 +1518,7 @@ function getPendingChanges(): PendingSyncPush {
     manga_category: mangaCategoryRows.map((r) => ({
       manga_id: r.manga_id,
       category_name: r.category_name,
+      category_kind: normalizeContentKind(r.category_kind),
       deleted_at: null,
       updated_at: r.updated_at,
     })),
@@ -1529,7 +1572,7 @@ export interface PulledSyncData {
     time_read: number;
     deleted_at: string | null;
   }[];
-  categories: { id: string; name: string }[];
+  categories: { id: string; name: string; kind?: string }[];
 }
 
 export interface ApplyPulledChangesResult {
@@ -1591,21 +1634,22 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const cat of pulled.categories) {
-      // Names are unique here, and a server that moved to per-account categories sends a
-      // new id for a name this device already holds. Without this the insert below would
-      // fail the transaction, and with it every pull from then on.
+      // Names are unique within a kind here, and a server that moved to per-account
+      // categories sends a new id for a (kind, name) this device already holds. Without
+      // this the insert below would fail the transaction, and with it every pull from then on.
+      const kind = normalizeContentKind(cat.kind);
       const renumbered = db
-        .prepare(`SELECT id FROM category WHERE name = ? AND id <> ?`)
-        .get(cat.name, cat.id) as { id: string } | undefined;
+        .prepare(`SELECT id FROM category WHERE kind = ? AND name = ? AND id <> ?`)
+        .get(kind, cat.name, cat.id) as { id: string } | undefined;
       if (renumbered) {
         db.prepare(`UPDATE category SET name = name || char(0) || id WHERE id = ?`).run(
           renumbered.id,
         );
       }
       db.prepare(
-        `INSERT INTO category (id, name, updated_at) VALUES (?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET name = excluded.name`,
-      ).run(cat.id, cat.name, nowIso());
+        `INSERT INTO category (id, kind, name, updated_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name`,
+      ).run(cat.id, kind, cat.name, nowIso());
       if (renumbered) {
         db.prepare(`UPDATE OR IGNORE manga_category SET category_id = ? WHERE category_id = ?`).run(
           cat.id,
@@ -1746,6 +1790,62 @@ function setMangaInLibrary(mangaId: string, inLibrary: boolean): void {
   ).run(mangaId, inLibrary ? 1 : 0, nowIso());
 }
 
+function listCategories(kind?: LocalContentKind): LocalCategory[] {
+  const db = getDb();
+  const rows = kind
+    ? db
+        .prepare(`SELECT id, kind, name, updated_at FROM category WHERE kind = ? ORDER BY name ASC`)
+        .all(kind)
+    : db.prepare(`SELECT id, kind, name, updated_at FROM category ORDER BY name ASC`).all();
+  return rows.map((r) => ({
+    id: r.id as string,
+    name: r.name as string,
+    kind: normalizeContentKind(r.kind),
+    updated_at: r.updated_at as string,
+  }));
+}
+
+function addCategory(name: string, kind: LocalContentKind = 'manga'): LocalCategory {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('Category name is required');
+  if (!isValidContentKind(kind)) throw new Error(`Invalid category kind: ${String(kind)}`);
+  const db = getDb();
+  const existing = db
+    .prepare(`SELECT id FROM category WHERE kind = ? AND LOWER(name) = LOWER(?)`)
+    .get(kind, trimmed) as { id: string } | undefined;
+  if (existing) {
+    throw new Error(`Category "${trimmed}" already exists for ${kind}`);
+  }
+  const id = createId();
+  const updatedAt = nowIso();
+  db.prepare(`INSERT INTO category (id, kind, name, updated_at) VALUES (?, ?, ?, ?)`).run(
+    id,
+    kind,
+    trimmed,
+    updatedAt,
+  );
+  return { id, name: trimmed, kind, updated_at: updatedAt };
+}
+
+function assignMangaToCategory(mangaId: string, categoryId: string): void {
+  const db = getDb();
+  const manga = db.prepare(`SELECT id, kind FROM manga WHERE id = ?`).get(mangaId) as
+    { id: string; kind: string | null } | undefined;
+  if (!manga) throw new Error('Manga not found');
+  const category = db.prepare(`SELECT id, kind FROM category WHERE id = ?`).get(categoryId) as
+    { id: string; kind: string | null } | undefined;
+  if (!category) throw new Error('Category not found');
+  const mangaKind = normalizeContentKind(manga.kind);
+  const categoryKind = normalizeContentKind(category.kind);
+  if (mangaKind !== categoryKind) {
+    throw new Error(`Cannot assign a ${mangaKind} title to a ${categoryKind} category`);
+  }
+  db.prepare(
+    `INSERT INTO manga_category (manga_id, category_id, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(manga_id, category_id) DO UPDATE SET updated_at = excluded.updated_at`,
+  ).run(mangaId, categoryId, nowIso());
+}
+
 export const localStore = {
   upsertManga,
   upsertChapter,
@@ -1757,6 +1857,9 @@ export const localStore = {
   listHistory,
   deleteHistory,
   addHistory,
+  listCategories,
+  addCategory,
+  assignMangaToCategory,
   seedFromServer,
   reconcileRestoreFromServer,
   syncMangaFromServer,

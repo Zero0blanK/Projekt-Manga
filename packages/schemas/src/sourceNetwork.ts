@@ -8,8 +8,36 @@ export const sourceUserAgentSchema = z
   .max(512)
   .regex(/^[\x20-\x7e]+$/, 'User-Agent must be printable ASCII');
 
-/** An https resolver URL without credentials. Anything else could leak queries in clear
- * text or put a secret where it gets echoed back. */
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const [a, b] = host.split('.').map(Number);
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      a >= 224
+    );
+  }
+  if (host.includes(':')) {
+    return (
+      host === '::' ||
+      host === '::1' ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      /^fe[89ab]/i.test(host) ||
+      host.startsWith('::ffff:')
+    );
+  }
+  return false;
+}
+
+/** An https resolver URL without credentials or private/loopback hosts. */
 export const dohUrlSchema = z
   .string()
   .trim()
@@ -17,11 +45,17 @@ export const dohUrlSchema = z
   .refine((raw) => {
     try {
       const url = new URL(raw);
-      return url.protocol === 'https:' && !url.username && !url.password && !url.hash;
+      return (
+        url.protocol === 'https:' &&
+        !url.username &&
+        !url.password &&
+        !url.hash &&
+        !isPrivateOrLocalHost(url.hostname)
+      );
     } catch {
       return false;
     }
-  }, 'DNS over HTTPS URL must be an https URL without credentials');
+  }, 'DNS over HTTPS URL must be a public https URL without credentials');
 
 /** null turns a setting off, overriding the environment default; omitted leaves it. */
 export const updateSourceNetworkConfigBodySchema = z

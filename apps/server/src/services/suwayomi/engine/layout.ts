@@ -33,8 +33,14 @@ export interface EngineRecord {
   memoryMb: number;
   /** Start the engine when the server starts. */
   startWithServer: boolean;
-  /** The installed FlareSolverr (the Cloudflare bypass), or null when it is off. */
+  /** Install newer versions as soon as a check finds them. */
+  autoUpdate: boolean;
+  /** The installed FlareSolverr (the Cloudflare bypass), or null when it isn't installed. */
   flareSolverr: string | null;
+  /** FlareSolverr is installed but turned off: it doesn't start with the engine. */
+  flareSolverrOff?: boolean;
+  /** Install a newer FlareSolverr as soon as a check finds one; on unless turned off. */
+  flareSolverrAutoUpdate?: boolean;
   /** The repositories the engine already had were copied into the app's repository list
    * once, when there came to be one list; never again, so one removed there stays gone. */
   repositoriesAdopted?: boolean;
@@ -141,7 +147,10 @@ export function readRecord(): EngineRecord | null {
         ? memory
         : DEFAULT_MEMORY_MB,
     startWithServer: r.startWithServer !== false,
+    autoUpdate: r.autoUpdate !== false,
     flareSolverr: isSafeName(r.flareSolverr) ? r.flareSolverr : null,
+    flareSolverrOff: r.flareSolverrOff === true,
+    flareSolverrAutoUpdate: r.flareSolverrAutoUpdate !== false,
     repositoriesAdopted: r.repositoriesAdopted === true,
   };
 }
@@ -171,7 +180,36 @@ export async function folderSize(dir: string): Promise<number> {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) total += await folderSize(full);
-    else if (entry.isFile()) total += (await fsp.stat(full)).size;
+    // A download moves and deletes files while this walks; a vanished one counts as 0.
+    else if (entry.isFile()) total += (await fsp.stat(full).catch(() => null))?.size ?? 0;
   }
   return total;
+}
+
+/**
+ * Options to delete a folder a program just stopped running from: Windows keeps its files
+ * locked for a moment after it exits, so Node retries for a few seconds on EBUSY/EPERM.
+ */
+export const REMOVE_FOLDER = {
+  recursive: true,
+  force: true,
+  maxRetries: 10,
+  retryDelay: 100,
+} as const;
+
+/**
+ * Renames, retrying for a few seconds while Windows reports the files busy: antivirus
+ * scans freshly unpacked files and holds them open, which fails a rename with EPERM.
+ */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fsp.rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (attempt >= 20 || !['EPERM', 'EBUSY', 'EACCES'].includes(code ?? '')) throw error;
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100 * (attempt + 1), 1000)));
+    }
+  }
 }

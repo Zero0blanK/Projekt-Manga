@@ -15,6 +15,10 @@ vi.mock('@projekt-manga/api-client', () => ({
   deleteHistory,
   buildImageProxyUrl: (url: string) => url,
 }));
+vi.mock('@/lib/library-store', () => ({
+  useMangaLibrary: () => ({ manga: [], loading: false }),
+  useSources: () => ({ sources: [], loading: false }),
+}));
 vi.mock('@/hooks/use-toast', () => ({ toast }));
 
 const { HistoryPageClient } = await import('@/app/history/client');
@@ -45,8 +49,8 @@ describe('History page', () => {
     getHistory.mockRejectedValueOnce(new Error('offline'));
     render(<HistoryPageClient />);
 
-    expect(await screen.findByText("Couldn't load your reading history.")).toBeInTheDocument();
-    expect(screen.queryByText(/Nothing read yet/)).not.toBeInTheDocument();
+    expect(await screen.findByText("Couldn't load your history.")).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing read or watched yet/)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Sample title')).toBeInTheDocument();

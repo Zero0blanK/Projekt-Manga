@@ -8,8 +8,15 @@ import {
   type SetStateAction,
 } from 'react';
 import type { PublicUser } from '@projekt-manga/api-client';
+import type { ContentKind } from '@projekt-manga/types';
 import { MoreVertical, X, Bookmark, Folder, Trash2, BookOpen } from 'lucide-react';
 import { actions, getAppState, useAppState } from '@/lib/app-store';
+import { KIND_META } from '@/lib/content-kinds';
+import {
+  DEFAULT_CATEGORY_KIND,
+  categoriesForKind,
+  categoryMembersForKind,
+} from '@/lib/category-names';
 import {
   libraryActions,
   refreshLibrary,
@@ -62,6 +69,7 @@ export function LibrarySelectionBar({
   setSelected,
   refresh,
   actionsRequest,
+  kind,
 }: {
   manga: Manga[];
   visible: Manga[];
@@ -69,8 +77,11 @@ export function LibrarySelectionBar({
   setSelected: Dispatch<SetStateAction<string[]>>;
   refresh: () => void;
   actionsRequest: number;
+  kind?: ContentKind;
 }) {
-  const categories = useAppState((state) => state.customCategories);
+  const resolvedKind = kind ?? DEFAULT_CATEGORY_KIND;
+  const meta = KIND_META[resolvedKind];
+  const categories = useAppState((state) => categoriesForKind(state, resolvedKind));
   const { bookmarks } = useLibraryState();
   const anyBookmarked = selected.some((id) => bookmarks.includes(id));
   const anyUnbookmarked = selected.some((id) => !bookmarks.includes(id));
@@ -128,8 +139,12 @@ export function LibrarySelectionBar({
           else if (operation === 'category') {
             if (!category || !categories.includes(category))
               throw new Error('Category unavailable');
-            if (!(getAppState().categoryMembers[category] ?? []).includes(id))
-              actions.toggleCategoryMember(category, id);
+            if (
+              !(categoryMembersForKind(getAppState(), resolvedKind)[category] ?? []).includes(id)
+            ) {
+              if (kind !== undefined) actions.toggleCategoryMember(category, id, kind);
+              else actions.toggleCategoryMember(category, id);
+            }
           } else await libraryActions.setShelf(id, operation);
         } catch {
           failed.push(id);
@@ -211,15 +226,7 @@ export function LibrarySelectionBar({
               <DropdownMenuSubContent>
                 {(['reading', 'completed', 'plan', 'on-hold', 'dropped'] as const).map((shelf) => (
                   <DropdownMenuItem key={shelf} onSelect={() => void run(shelf)}>
-                    {
-                      {
-                        reading: 'Reading',
-                        completed: 'Completed',
-                        plan: 'Plan to read',
-                        'on-hold': 'On hold',
-                        dropped: 'Dropped',
-                      }[shelf]
-                    }
+                    {meta.shelfLabels[shelf]}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuSubContent>
@@ -267,7 +274,7 @@ export function LibrarySelectionBar({
               library?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Reading history, chapter progress and downloaded files are retained.
+              History, progress and downloaded files are retained.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

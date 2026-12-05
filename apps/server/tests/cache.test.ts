@@ -37,18 +37,26 @@ describe('POST /api/cache/sync/:manga_id', () => {
     expect(res.status).toBe(404);
   });
 
-  it('rejects a source_thumbnail_url that resolves to a private IP (SSRF guard)', async () => {
+  it('ignores a caller-supplied source_thumbnail_url and fetches only the stored cover (SSRF guard)', async () => {
     prismaMock.manga.findFirst.mockResolvedValueOnce({
       id: 'manga-1',
       thumbnail_url: 'https://example.com/x.jpg',
     });
+    prismaMock.cache.findUnique.mockResolvedValueOnce(null);
+    vi.mocked(axios.get).mockResolvedValueOnce({
+      status: 200,
+      headers: { 'content-type': 'application/octet-stream' },
+      data: Readable.from([png]),
+    });
+    prismaMock.cache.upsert.mockResolvedValueOnce({});
 
     const res = await request(app)
       .post('/api/cache/sync/manga-1')
       .send({ source_thumbnail_url: 'http://169.254.169.254/latest/meta-data/' });
 
-    expect(res.status).toBe(502);
-    expect(axios.get).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(axios.get).mock.calls[0][0]).toBe('https://example.com/x.jpg');
   });
 
   it('caches the thumbnail but leaves manga.thumbnail_url pointing at the source', async () => {

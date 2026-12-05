@@ -1,9 +1,10 @@
 import prisma from '../configs/prisma.config.js';
-import { isMangaStatus } from '@projekt-manga/types';
+import { isContentKind, isMangaStatus, type ContentKind } from '@projekt-manga/types';
 import { backupChapterKey } from '@projekt-manga/schemas';
 import type { PreviewBackupBody, ReplaceBackupBody } from '@projekt-manga/schemas';
 import { Prisma } from '@prisma/client';
 import { randomUUID as createId } from 'node:crypto';
+import { canonicalCategoryKey } from './category.repository.js';
 import mangaOverrideRepository from './mangaOverride.repository.js';
 import mangaLinkRepository from './mangaLink.repository.js';
 import { ValidationError } from '../utils/customErrors.js';
@@ -57,6 +58,10 @@ async function insertChapters(tx: Prisma.TransactionClient, rows: RestoredChapte
       "chapter_number", "last_page_read", "page_count", "fetched_at", "release_date",
       "created_at", "updated_at") VALUES ${Prisma.join(values)}`;
   }
+}
+
+function entryKindOf(entry: { kind?: unknown }): ContentKind {
+  return isContentKind(entry.kind) ? entry.kind : 'manga';
 }
 
 function mangaKey(source: string, slug: string): string {
@@ -340,9 +345,20 @@ export async function replaceBackup(
         });
         // Linked sources are replaced by the backup's.
         await tx.manga_link.deleteMany({ where: { user_id: userId ?? null } });
+        // Only clear categories when the backup actually carries a categories block
+        // (older backups and Mihon/Tachiyomi imports omit it).
+        if (backup.categories !== undefined) {
+          if (userId) {
+            await tx.user_manga_category.deleteMany({ where: { user_id: userId } });
+          } else {
+            await tx.manga_category.deleteMany({ where: { category: { user_id: null } } });
+          }
+          await tx.category.deleteMany({ where: { user_id: userId ?? null } });
+        }
       }
 
       const idMap = new Map<string, string>();
+      const mangaKindById = new Map<string, ContentKind>();
       const savedPositionIds = new Set<string>();
       const existingImportIds = new Set<string>();
       let restoredManga = 0;
@@ -372,6 +388,7 @@ export async function replaceBackup(
           source: string;
           slug: string;
           in_library: boolean;
+          kind: string;
           title: string;
           author: string;
           thumbnail_url: string;
@@ -385,6 +402,7 @@ export async function replaceBackup(
             source: true,
             slug: true,
             in_library: true,
+            kind: true,
             title: true,
             author: true,
             thumbnail_url: true,
@@ -416,6 +434,7 @@ export async function replaceBackup(
           (userId ? !!membership && membership.deleted_at === null : existingManga.in_library);
         if (!replacing && alreadyInLibrary) {
           idMap.set(entry.id, existingManga.id);
+          mangaKindById.set(existingManga.id, entryKindOf(existingManga));
           existingImportIds.add(entry.id);
         } else {
           entriesToRestore.push(entry);
@@ -432,6 +451,7 @@ export async function replaceBackup(
           author: entry.author,
           thumbnail_url: entry.thumbnail_url,
           in_library: !userId,
+          kind: entryKindOf(entry),
         }));
       for (const group of chunks(mangaCreateRows, INSERT_CHUNK_SIZE)) {
         await tx.manga.createMany({ data: group });
@@ -446,6 +466,7 @@ export async function replaceBackup(
               source: true,
               slug: true,
               in_library: true,
+              kind: true,
               title: true,
               author: true,
               thumbnail_url: true,
@@ -548,6 +569,7 @@ export async function replaceBackup(
           });
         }
         idMap.set(entry.id, manga.id);
+        mangaKindById.set(manga.id, entryKindOf(manga));
         const status = entry.status.trim().toUpperCase();
         const normalizedStatus = isMangaStatus(status) ? status : 'UNKNOWN';
         const existingDetail = detailByMangaId.get(manga.id);
@@ -785,6 +807,7 @@ export async function replaceBackup(
           author: edit.author,
           description: edit.description,
           status: edit.status && isMangaStatus(edit.status) ? edit.status : null,
+          anilist_id: edit.anilist_id ?? null,
         };
         // Merging keeps an edit made here since the backup; only unset fields are filled.
         const current = replacing
@@ -799,6 +822,7 @@ export async function replaceBackup(
                 author: current.author ?? fields.author,
                 description: current.description ?? fields.description,
                 status: current.status ?? fields.status,
+                anilist_id: current.anilist_id ?? fields.anilist_id,
               }
             : fields,
           tx,
@@ -832,6 +856,46 @@ export async function replaceBackup(
             await mangaLinkRepository.create(primaryId, linked.id, userId ?? null, tx);
           } catch (error) {
             if (!(error instanceof ValidationError)) throw error;
+          }
+        }
+      }
+      if (backup.categories?.length) {
+        const owner = userId ?? null;
+        for (const cat of backup.categories) {
+          const kind = entryKindOf(cat);
+          const key = canonicalCategoryKey(cat.name);
+          const stored =
+            (await tx.category.findFirst({
+              where: { user_id: owner, kind, key },
+              select: { id: true },
+            })) ??
+            (await tx.category.create({
+              data: { user_id: owner, kind, key, name: cat.name.trim() },
+              select: { id: true },
+            }));
+          for (const oldMangaId of cat.manga_ids) {
+            const mangaId = idMap.get(oldMangaId);
+            if (!mangaId) continue;
+            if (mangaKindById.get(mangaId) !== kind) continue;
+            if (userId) {
+              await tx.user_manga_category.upsert({
+                where: {
+                  user_id_manga_id_category_id: {
+                    user_id: userId,
+                    manga_id: mangaId,
+                    category_id: stored.id,
+                  },
+                },
+                create: { user_id: userId, manga_id: mangaId, category_id: stored.id },
+                update: { deleted_at: null, edited_at: null },
+              });
+            } else {
+              await tx.manga_category.upsert({
+                where: { manga_id_category_id: { manga_id: mangaId, category_id: stored.id } },
+                create: { manga_id: mangaId, category_id: stored.id },
+                update: {},
+              });
+            }
           }
         }
       }

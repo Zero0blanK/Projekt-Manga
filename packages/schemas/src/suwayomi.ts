@@ -58,16 +58,19 @@ export const suwayomiModeBodySchema = z
   .strict();
 export type SuwayomiModeBody = z.infer<typeof suwayomiModeBodySchema>;
 
-/** The built-in engine's settings: its Java memory limit, and whether it starts with the
- * server. Either or both. */
+/** The built-in engine's settings: its Java memory limit, whether it starts with the
+ * server, whether it updates itself, and whether an installed FlareSolverr runs. Any of them. */
 export const suwayomiEngineSettingsBodySchema = z
   .object({
     memory_mb: z.number().int().min(256).max(8192).optional(),
     start_with_server: z.boolean().optional(),
+    auto_update: z.boolean().optional(),
+    cloudflare_bypass: z.boolean().optional(),
+    flaresolverr_auto_update: z.boolean().optional(),
   })
   .strict()
-  .refine((body) => body.memory_mb !== undefined || body.start_with_server !== undefined, {
-    message: 'Send a memory limit, start with the server, or both',
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Send at least one engine setting',
   });
 export type SuwayomiEngineSettingsBody = z.infer<typeof suwayomiEngineSettingsBodySchema>;
 

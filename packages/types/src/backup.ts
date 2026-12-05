@@ -1,3 +1,5 @@
+import type { ContentKind } from './enums.js';
+
 /** Server-side automatic backup settings. These live on the server rather than in client
  * settings because the scheduler runs without any browser attached. */
 export interface BackupConfig {
@@ -32,5 +34,6 @@ export interface ReadingDataExport {
   library: unknown[];
   history: unknown[];
   downloads: unknown[];
+  categories?: Array<{ name: string; kind: ContentKind; manga_ids: string[] }>;
   settings: unknown;
 }

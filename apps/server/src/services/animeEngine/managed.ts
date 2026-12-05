@@ -9,10 +9,12 @@ import {
   fetchJson,
   latestRuntime,
   type DownloadProgress,
+  type RuntimeRelease,
 } from '../suwayomi/engine/download.js';
 import { runtimePlatform } from '../suwayomi/engine/manifest.js';
 import { findJava, unpack } from '../suwayomi/engine/unpack.js';
-import { folderSize, safeName } from '../suwayomi/engine/layout.js';
+import { REMOVE_FOLDER, folderSize, renameWithRetry, safeName } from '../suwayomi/engine/layout.js';
+import { announceEngineChange } from '../../utils/libraryChanges.js';
 
 /**
  * The anime engine Projekt Manga installs and runs itself, as it does the Suwayomi engine:
@@ -24,7 +26,7 @@ import { folderSize, safeName } from '../suwayomi/engine/layout.js';
 /** Where the engine's releases are published. */
 export const ANIME_ENGINE_REPOSITORY = 'Zero0blanK/projektmanga-anime-engine';
 /** The release this build of Projekt Manga was tested with. */
-export const PINNED_ANIME_ENGINE = 'v0.1.0';
+export const PINNED_ANIME_ENGINE = 'v0.3.0';
 export const ANIME_ENGINE_LICENSES = [
   {
     name: 'Projekt Manga Anime Engine',
@@ -48,6 +50,15 @@ const LISTENING = /ANIME_ENGINE_LISTENING port=(\d+)/;
 export type AnimeEngineState =
   'not-installed' | 'downloading' | 'stopped' | 'starting' | 'running' | 'error';
 
+export interface AnimeEngineUpdateOffer {
+  version: string;
+  runtime: string;
+  /** Estimated bytes that will be downloaded (skips unchanged runtime libraries and Java). */
+  downloadBytes: number;
+  /** True when the update reuses the already-installed runtime libraries and Java runtime. */
+  incremental: boolean;
+}
+
 export interface AnimeEngineStatus {
   state: AnimeEngineState;
   /** False where no Java runtime is published for this platform. */
@@ -55,8 +66,11 @@ export interface AnimeEngineStatus {
   /** True when ANIME_ENGINE_URL names an engine run by hand; this one is then left alone. */
   external: boolean;
   version: string | null;
+  runtime: string | null;
+  /** Set by "Check for updates" when a newer engine or Java runtime release exists. */
+  update: AnimeEngineUpdateOffer | null;
   download: {
-    step: 'engine' | 'runtime' | 'unpack';
+    step: 'engine' | 'libs' | 'runtime' | 'unpack';
     received: number;
     total: number | null;
   } | null;
@@ -64,6 +78,8 @@ export interface AnimeEngineStatus {
   lastLines: string[];
   diskBytes: number;
   startWithServer: boolean | null;
+  /** Installs a newer release as soon as a check finds one. */
+  autoUpdate: boolean | null;
   repository: string;
   licenses: typeof ANIME_ENGINE_LICENSES;
 }
@@ -71,7 +87,10 @@ export interface AnimeEngineStatus {
 interface AnimeEngineRecord {
   version: string;
   runtime: string;
+  /** SHA-256 of the companion runtime-libraries jar for split releases; null for legacy fat jars. */
+  libsSha256: string | null;
   startWithServer: boolean;
+  autoUpdate: boolean;
   memoryMb: number;
 }
 
@@ -87,12 +106,19 @@ export function animeEngineRoot(): string {
 /** Test seam: puts the engine folder somewhere disposable. */
 export function setAnimeEngineRootForTests(root: string | null): void {
   overrideRoot = root;
+  offer = null;
+  error = null;
 }
+
+const LIBS_ASSET_NAME = 'projektmanga-anime-engine-libs.jar';
+const MAIN_CLASS = 'engine.MainKt';
 
 const paths = {
   record: () => path.join(animeEngineRoot(), 'anime-engine.json'),
   jar: (version: string) =>
     path.join(animeEngineRoot(), 'engine', safeName(version), 'projektmanga-anime-engine.jar'),
+  libs: (sha256: string) =>
+    path.join(animeEngineRoot(), 'libs', safeName(sha256.slice(0, 16)), LIBS_ASSET_NAME),
   runtime: (version: string) => path.join(animeEngineRoot(), 'runtime', safeName(version)),
   data: () => path.join(animeEngineRoot(), 'data'),
   staging: () => path.join(animeEngineRoot(), 'staging'),
@@ -104,13 +130,29 @@ function readRecord(): AnimeEngineRecord | null {
     const raw = JSON.parse(fs.readFileSync(paths.record(), 'utf8')) as Partial<AnimeEngineRecord>;
     if (typeof raw.version !== 'string' || typeof raw.runtime !== 'string') return null;
     const memory = Number(raw.memoryMb);
+    const libsSha256 =
+      typeof raw.libsSha256 === 'string' && /^[0-9a-f]{64}$/i.test(raw.libsSha256)
+        ? raw.libsSha256.toLowerCase()
+        : null;
     return {
       version: raw.version,
       runtime: raw.runtime,
+      libsSha256,
       startWithServer: raw.startWithServer !== false,
+      autoUpdate: raw.autoUpdate !== false,
       memoryMb:
         Number.isInteger(memory) && memory >= 256 && memory <= 8192 ? memory : DEFAULT_MEMORY_MB,
     };
+  } catch {
+    return null;
+  }
+}
+
+async function fileSha256(filePath: string): Promise<string | null> {
+  try {
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
+    return hash.digest('hex');
   } catch {
     return null;
   }
@@ -123,6 +165,18 @@ async function writeRecord(record: AnimeEngineRecord): Promise<void> {
   await fsp.rename(temporary, paths.record());
 }
 
+interface AnimeAsset {
+  url: URL;
+  sha256: string;
+  size: number;
+}
+
+interface AnimeJarRelease extends AnimeAsset {
+  version: string;
+  /** Companion runtime-libraries jar for split releases; null for legacy monolithic jars. */
+  libs: AnimeAsset | null;
+}
+
 let child: ChildProcess | null = null;
 let state: 'stopped' | 'starting' | 'running' | 'error' = 'stopped';
 let connection: { url: string; token: string } | null = null;
@@ -130,6 +184,7 @@ let error: string | null = null;
 let lastLines: string[] = [];
 let download: AnimeEngineStatus['download'] = null;
 let installing: AbortController | null = null;
+let offer: { jar: AnimeJarRelease; runtime: RuntimeRelease } | null = null;
 
 const listeners = new Set<() => void>();
 /** Called when the engine's state changes, so cached source lists are dropped. */
@@ -138,6 +193,8 @@ export function onAnimeEngineChange(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 function changed(): void {
+  // Notify connected clients via SSE so status and background update offers appear immediately.
+  announceEngineChange();
   for (const listener of listeners) {
     try {
       listener();
@@ -162,41 +219,107 @@ export function managedAnimeEngineConnection(): { url: string; token: string } |
   return state === 'running' ? connection : null;
 }
 
-/** The pinned release's jar, with the digest GitHub records for it. */
-async function releaseJar(signal?: AbortSignal) {
-  const release = await fetchJson<{
-    assets?: Array<{ name?: string; size?: number; digest?: string }>;
-  }>(
-    new URL(
-      `https://api.github.com/repos/${ANIME_ENGINE_REPOSITORY}/releases/tags/${PINNED_ANIME_ENGINE}`,
-    ),
-    signal,
-  );
-  const name = `projektmanga-anime-engine-${PINNED_ANIME_ENGINE.replace(/^v/, '')}.jar`;
+interface GitHubReleasePayload {
+  tag_name?: string;
+  assets?: Array<{ name?: string; size?: number; digest?: string }>;
+}
+
+const RELEASE_TAG = /^v\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
+
+function parseReleaseJar(tag: string, release: GitHubReleasePayload): AnimeJarRelease {
+  if (!RELEASE_TAG.test(tag)) {
+    throw new EngineDownloadError('The anime engine release has an unexpected version tag');
+  }
+  const name = `projektmanga-anime-engine-${tag.replace(/^v/, '')}.jar`;
   const asset = release.assets?.find((item) => item.name === name);
   const sha256 = asset?.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1];
   if (!asset?.size || !sha256) {
     throw new EngineDownloadError('The anime engine release has no verifiable jar');
   }
+  const libsAsset = release.assets?.find((item) => item.name === LIBS_ASSET_NAME);
+  let libs: AnimeAsset | null = null;
+  if (libsAsset) {
+    const libsSha = libsAsset.digest?.match(/^sha256:([0-9a-f]{64})$/i)?.[1];
+    if (!libsAsset.size || !libsSha) {
+      throw new EngineDownloadError('The anime engine release has no verifiable libraries jar');
+    }
+    libs = {
+      url: new URL(
+        `https://github.com/${ANIME_ENGINE_REPOSITORY}/releases/download/${tag}/${LIBS_ASSET_NAME}`,
+      ),
+      sha256: libsSha.toLowerCase(),
+      size: libsAsset.size,
+    };
+  }
   return {
-    url: new URL(
-      `https://github.com/${ANIME_ENGINE_REPOSITORY}/releases/download/${PINNED_ANIME_ENGINE}/${name}`,
-    ),
+    version: tag,
+    url: new URL(`https://github.com/${ANIME_ENGINE_REPOSITORY}/releases/download/${tag}/${name}`),
     sha256: sha256.toLowerCase(),
     size: asset.size,
+    libs,
   };
 }
 
+function summarizeOffer(
+  record: AnimeEngineRecord,
+  target: { jar: AnimeJarRelease; runtime: RuntimeRelease },
+): AnimeEngineUpdateOffer {
+  const needsEngine =
+    target.jar.version !== record.version || !fs.existsSync(paths.jar(target.jar.version));
+  const reusesLibs = Boolean(
+    target.jar.libs &&
+    record.libsSha256 === target.jar.libs.sha256 &&
+    fs.existsSync(paths.libs(target.jar.libs.sha256)),
+  );
+  const needsLibs = Boolean(target.jar.libs && !reusesLibs);
+  const needsRuntime = target.runtime.version !== record.runtime;
+  const downloadBytes =
+    (needsEngine ? target.jar.size : 0) +
+    (needsLibs && target.jar.libs ? target.jar.libs.size : 0) +
+    (needsRuntime ? target.runtime.size : 0);
+  return {
+    version: target.jar.version,
+    runtime: target.runtime.version,
+    downloadBytes,
+    incremental: reusesLibs && !needsRuntime,
+  };
+}
+
+/** The pinned release's jar, with the digest GitHub records for it. */
+async function releaseJar(signal?: AbortSignal): Promise<AnimeJarRelease> {
+  const release = await fetchJson<GitHubReleasePayload>(
+    new URL(
+      `https://api.github.com/repos/${ANIME_ENGINE_REPOSITORY}/releases/tags/${PINNED_ANIME_ENGINE}`,
+    ),
+    signal,
+  );
+  return parseReleaseJar(PINNED_ANIME_ENGINE, release);
+}
+
+/** The latest published release's jar, with the digest GitHub records for it. */
+async function latestAnimeEngineRelease(signal?: AbortSignal): Promise<AnimeJarRelease> {
+  const release = await fetchJson<GitHubReleasePayload>(
+    new URL(`https://api.github.com/repos/${ANIME_ENGINE_REPOSITORY}/releases/latest`),
+    signal,
+  );
+  return parseReleaseJar(release.tag_name ?? '', release);
+}
+
 const progress =
-  (step: 'engine' | 'runtime') =>
+  (step: 'engine' | 'libs' | 'runtime') =>
   ({ received, total }: DownloadProgress) => {
     download = { step, received, total };
   };
 
-/** Downloads the pinned engine and a Java runtime, then starts the engine. Runs in the
- * background; `animeEngineStatus()` reports progress. */
-export function installAnimeEngine(): void {
-  if (installing || externalEngine()) return;
+function runEngineDownload(options: {
+  resolveTarget: (
+    platform: NonNullable<ReturnType<typeof runtimePlatform>>,
+    signal: AbortSignal,
+  ) => Promise<{ jar: AnimeJarRelease; runtime: RuntimeRelease }>;
+  isUpdate: boolean;
+}): void {
+  if (installing) throw new EngineDownloadError('The anime engine is already downloading');
+  if (externalEngine()) return;
   const platform = runtimePlatform();
   if (!platform) {
     error = 'No Java runtime is published for this platform';
@@ -211,18 +334,33 @@ export function installAnimeEngine(): void {
   void (async () => {
     try {
       await fsp.mkdir(paths.staging(), { recursive: true });
-      const jar = await releaseJar(abort.signal);
-      const jarTarget = paths.jar(PINNED_ANIME_ENGINE);
-      const stagedJar = path.join(paths.staging(), 'engine.jar');
-      await downloadVerified(jar.url, stagedJar, jar.sha256, {
-        size: jar.size,
-        signal: abort.signal,
-        onProgress: progress('engine'),
-      });
-      await fsp.mkdir(path.dirname(jarTarget), { recursive: true });
-      await fsp.rename(stagedJar, jarTarget);
+      const { jar, runtime } = await options.resolveTarget(platform, abort.signal);
+      const jarTarget = paths.jar(jar.version);
+      if ((await fileSha256(jarTarget)) !== jar.sha256) {
+        const stagedJar = path.join(paths.staging(), 'engine.jar');
+        await downloadVerified(jar.url, stagedJar, jar.sha256, {
+          size: jar.size,
+          signal: abort.signal,
+          onProgress: progress('engine'),
+        });
+        await fsp.mkdir(path.dirname(jarTarget), { recursive: true });
+        await renameWithRetry(stagedJar, jarTarget);
+      }
 
-      const runtime = await latestRuntime(platform, abort.signal);
+      if (jar.libs) {
+        const libsTarget = paths.libs(jar.libs.sha256);
+        if ((await fileSha256(libsTarget)) !== jar.libs.sha256) {
+          const stagedLibs = path.join(paths.staging(), 'libs.jar');
+          await downloadVerified(jar.libs.url, stagedLibs, jar.libs.sha256, {
+            size: jar.libs.size,
+            signal: abort.signal,
+            onProgress: progress('libs'),
+          });
+          await fsp.mkdir(path.dirname(libsTarget), { recursive: true });
+          await renameWithRetry(stagedLibs, libsTarget);
+        }
+      }
+
       if (!(await findJava(paths.runtime(runtime.version)))) {
         const archive = path.join(paths.staging(), `runtime.${runtime.archive}`);
         await downloadVerified(runtime.url, archive, runtime.sha256, {
@@ -236,15 +374,42 @@ export function installAnimeEngine(): void {
         await unpack(archive, paths.runtime(runtime.version), abort.signal);
         await fsp.rm(archive, { force: true });
       }
+
       const previous = readRecord();
+      const nextLibsSha256 = jar.libs?.sha256 ?? null;
+      const wasRunning = state === 'running' || state === 'starting';
+      if (options.isUpdate && wasRunning) {
+        await stopAnimeEngine();
+      }
       await writeRecord({
-        version: PINNED_ANIME_ENGINE,
+        version: jar.version,
         runtime: runtime.version,
+        libsSha256: nextLibsSha256,
         startWithServer: previous?.startWithServer ?? true,
+        autoUpdate: previous?.autoUpdate ?? true,
         memoryMb: previous?.memoryMb ?? DEFAULT_MEMORY_MB,
       });
+      offer = null;
+      // Clean up superseded engine/libs/runtime folders once the new record is committed.
+      if (previous && previous.version !== jar.version) {
+        await fsp
+          .rm(path.dirname(paths.jar(previous.version)), { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+      if (previous?.libsSha256 && previous.libsSha256 !== nextLibsSha256) {
+        await fsp
+          .rm(path.dirname(paths.libs(previous.libsSha256)), { recursive: true, force: true })
+          .catch(() => undefined);
+      }
+      if (previous && previous.runtime !== runtime.version) {
+        await fsp
+          .rm(paths.runtime(previous.runtime), { recursive: true, force: true })
+          .catch(() => undefined);
+      }
       download = null;
-      await startAnimeEngine();
+      if (!options.isUpdate || wasRunning) {
+        await startAnimeEngine();
+      }
     } catch (failure) {
       error = abort.signal.aborted
         ? null
@@ -258,6 +423,50 @@ export function installAnimeEngine(): void {
       changed();
     }
   })();
+}
+
+/** Downloads the pinned engine and a Java runtime, then starts the engine. Runs in the
+ * background; `animeEngineStatus()` reports progress. */
+export function installAnimeEngine(): void {
+  if (installing || externalEngine()) return;
+  runEngineDownload({
+    isUpdate: false,
+    resolveTarget: async (platform, signal) => {
+      const jar = await releaseJar(signal);
+      const runtime = await latestRuntime(platform, signal);
+      return { jar, runtime };
+    },
+  });
+}
+
+/** Compares the installed engine & Java runtime against the latest published releases, and
+ * installs a newer one when the reader left "Update automatically" on. */
+export async function checkAnimeEngineUpdates(): Promise<AnimeEngineUpdateOffer | null> {
+  if (externalEngine() || installing) return null;
+  const record = readRecord();
+  const platform = runtimePlatform();
+  if (!record || !platform) return null;
+  const [jar, runtime] = await Promise.all([latestAnimeEngineRelease(), latestRuntime(platform)]);
+  const hasUpdate =
+    jar.version !== record.version ||
+    runtime.version !== record.runtime ||
+    (jar.libs?.sha256 ?? null) !== record.libsSha256;
+  offer = hasUpdate ? { jar, runtime } : null;
+  const summary = offer ? summarizeOffer(record, offer) : null;
+  if (offer && record.autoUpdate && !installing) updateAnimeEngine();
+  else changed();
+  return summary;
+}
+
+/** Downloads and installs the versions offered by `checkAnimeEngineUpdates()`, restarting
+ * the engine if it was running. */
+export function updateAnimeEngine(): void {
+  if (!offer) throw new Error('Check for updates first');
+  const target = offer;
+  runEngineDownload({
+    isUpdate: true,
+    resolveTarget: async () => target,
+  });
 }
 
 export function cancelAnimeEngineInstall(): boolean {
@@ -297,7 +506,18 @@ export function engineEnvironment(
   };
 }
 
+let startingAnimeEngine: Promise<void> | null = null;
+
 export async function startAnimeEngine(): Promise<void> {
+  if (child || externalEngine()) return;
+  if (startingAnimeEngine) return startingAnimeEngine;
+  startingAnimeEngine = startAnimeEngineInner().finally(() => {
+    startingAnimeEngine = null;
+  });
+  return startingAnimeEngine;
+}
+
+async function startAnimeEngineInner(): Promise<void> {
   if (child || externalEngine()) return;
   const record = readRecord();
   if (!record) throw new EngineDownloadError('The anime engine is not installed');
@@ -309,7 +529,21 @@ export async function startAnimeEngine(): Promise<void> {
   const token = crypto.randomBytes(32).toString('hex');
   await fsp.mkdir(path.dirname(paths.log()), { recursive: true });
   const log = fs.createWriteStream(paths.log(), { flags: 'a' });
-  const launch = launcher(java, [`-Xmx${record.memoryMb}m`, '-jar', paths.jar(record.version)]);
+  log.on('error', () => undefined);
+  const javaArgs = [`-Xmx${record.memoryMb}m`, '-Xss4m'];
+  if (record.libsSha256) {
+    const libsJar = paths.libs(record.libsSha256);
+    if (!fs.existsSync(libsJar)) {
+      log.end();
+      throw new EngineDownloadError(
+        "The anime engine's runtime libraries are missing; reinstall it",
+      );
+    }
+    javaArgs.push('-cp', `${paths.jar(record.version)}${path.delimiter}${libsJar}`, MAIN_CLASS);
+  } else {
+    javaArgs.push('-jar', paths.jar(record.version));
+  }
+  const launch = launcher(java, javaArgs);
   const proc = spawn(launch.command, launch.args, {
     env: engineEnvironment(token),
     cwd: animeEngineRoot(),
@@ -352,7 +586,7 @@ export async function startAnimeEngine(): Promise<void> {
     proc.on('exit', (code) => {
       clearTimeout(timer);
       log.end();
-      child = null;
+      if (child === proc) child = null;
       connection = null;
       if (state !== 'stopped') {
         state = 'error';
@@ -363,6 +597,9 @@ export async function startAnimeEngine(): Promise<void> {
     });
     proc.on('error', (failure) => {
       clearTimeout(timer);
+      log.end();
+      if (child === proc) child = null;
+      connection = null;
       reject(failure);
     });
   });
@@ -400,20 +637,28 @@ export async function removeAnimeEngine(options: { keepData: boolean }): Promise
   await stopAnimeEngine();
   const root = animeEngineRoot();
   if (!options.keepData) {
-    await fsp.rm(root, { recursive: true, force: true });
+    await fsp.rm(root, REMOVE_FOLDER);
   } else {
-    for (const part of ['engine', 'runtime', 'staging', 'logs', 'anime-engine.json']) {
-      await fsp.rm(path.join(root, part), { recursive: true, force: true });
+    for (const part of ['engine', 'libs', 'runtime', 'staging', 'logs', 'anime-engine.json']) {
+      await fsp.rm(path.join(root, part), REMOVE_FOLDER);
     }
   }
+  offer = null;
   error = null;
   changed();
 }
 
-export async function setAnimeEngineStartWithServer(startWithServer: boolean): Promise<void> {
+export async function setAnimeEngineSettings(settings: {
+  startWithServer?: boolean;
+  autoUpdate?: boolean;
+}): Promise<void> {
   const record = readRecord();
   if (!record) throw new EngineDownloadError('The anime engine is not installed');
-  await writeRecord({ ...record, startWithServer });
+  await writeRecord({
+    ...record,
+    startWithServer: settings.startWithServer ?? record.startWithServer,
+    autoUpdate: settings.autoUpdate ?? record.autoUpdate,
+  });
   changed();
 }
 
@@ -424,11 +669,14 @@ export async function animeEngineStatus(): Promise<AnimeEngineStatus> {
     supported: runtimePlatform() !== null,
     external: externalEngine(),
     version: record?.version ?? null,
+    runtime: record?.runtime ?? null,
+    update: offer && record ? summarizeOffer(record, offer) : null,
     download,
     error,
     lastLines: state === 'error' ? lastLines : [],
     diskBytes: await folderSize(animeEngineRoot()),
     startWithServer: record?.startWithServer ?? null,
+    autoUpdate: record?.autoUpdate ?? null,
     repository: ANIME_ENGINE_REPOSITORY,
     licenses: ANIME_ENGINE_LICENSES,
   };

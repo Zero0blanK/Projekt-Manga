@@ -15,6 +15,8 @@ const getScraperHealth = vi.fn();
 const getRecentServerDiagnostics = vi.fn();
 const getServerRuntimeDiagnostics = vi.fn();
 const getSourceHealth = vi.fn();
+const getExtensionEngine = vi.fn();
+const getAnimeEngine = vi.fn();
 
 vi.mock('@projekt-manga/api-client', () => ({
   getHealth: (...args: unknown[]) => getHealth(...args),
@@ -24,6 +26,8 @@ vi.mock('@projekt-manga/api-client', () => ({
   getRecentServerDiagnostics: (...args: unknown[]) => getRecentServerDiagnostics(...args),
   getServerRuntimeDiagnostics: (...args: unknown[]) => getServerRuntimeDiagnostics(...args),
   getSourceHealth: (...args: unknown[]) => getSourceHealth(...args),
+  getExtensionEngine: (...args: unknown[]) => getExtensionEngine(...args),
+  getAnimeEngine: (...args: unknown[]) => getAnimeEngine(...args),
   onRequestFailure: () => () => undefined,
 }));
 
@@ -64,6 +68,8 @@ beforeEach(() => {
   getRecentServerDiagnostics.mockResolvedValue([]);
   getServerRuntimeDiagnostics.mockRejectedValue(new Error('forbidden'));
   getSourceHealth.mockResolvedValue([]);
+  getExtensionEngine.mockResolvedValue(null);
+  getAnimeEngine.mockResolvedValue(null);
   vi.stubGlobal('window', {} as Window & typeof globalThis);
 });
 
@@ -216,8 +222,13 @@ describe('buildDiagnosticReport', () => {
     expect(report).not.toContain('letmein');
     // The API base URL is reported, minus its credentials.
     expect(report).toContain('api.example.com');
-    // Still useful: the environment and the installed source survive.
-    expect(report).toContain('10.0.26200');
+    // Minimized machine telemetry: omits OS build numbers, CPU models, display specs, user agent, timezone.
+    expect(report).not.toContain('10.0.26200');
+    expect(report).not.toContain('User agent:');
+    expect(report).not.toContain('Time zone:');
+    expect(report).not.toContain('CPU threads:');
+    // Still useful: app version, platform family, and installed source survive.
+    expect(report).toContain('win32 x64');
     expect(report).toContain('examplesource');
     expect(report).toContain('1.2.0');
   });

@@ -3,6 +3,7 @@ import { Suspense } from 'react';
 import { notFound } from 'next/navigation';
 import { getRequestManga } from '@/lib/server-manga';
 import { WatchPageClient } from './client';
+import { WatchPageSkeleton } from '@/components/layout-skeletons';
 
 export async function generateMetadata({
   params,
@@ -26,7 +27,7 @@ export default async function WatchPage({ params }: { params: Promise<{ id: stri
 
   // useSearchParams() bails out of static rendering, so it needs a boundary above it.
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<WatchPageSkeleton />}>
       <WatchPageClient manga={manga} />
     </Suspense>
   );

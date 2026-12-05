@@ -13,6 +13,7 @@ vi.mock('@/lib/session-resource', () => ({ useCurrentUser: () => mocks.session }
 vi.mock('@/lib/library-store', () => ({
   useMangaLibrary: () => ({ manga: [], loading: false }),
   useLibraryState: () => ({ shelf: {}, bookmarks: [] }),
+  useSources: () => ({ sources: [], loading: false }),
 }));
 import { StatisticsPanel } from '@/components/settings/statistics-panel';
 beforeEach(() => {

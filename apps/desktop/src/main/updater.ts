@@ -22,10 +22,22 @@
  *   the main log), so a user reporting "it won't update" ships the reason with the report.
  */
 import path from 'node:path';
-import { app } from 'electron';
+import { app, BrowserWindow, Notification } from 'electron';
 import { autoUpdater } from 'electron-updater';
 import { appendLog } from './log-buffer';
 import { getUpdatePreferences, setSkippedVersion } from './update-preferences';
+import {
+  activateStagedPatch,
+  downloadAndStagePatch,
+  fetchPatchManifest,
+  readActivePatch,
+  readRuntimeManifest,
+  type ActivePatchRecord,
+  type PatchManifest,
+  type RuntimeManifest,
+} from './app-patch';
+import { stopServers } from './servers';
+import { showBackgroundWindow } from './startup-background';
 
 export type UpdateStatus =
   | 'unsupported'
@@ -61,6 +73,11 @@ export interface UpdateState {
   /** True when the launch prompt should be shown for the version on offer: not skipped, and
    * not put off with "Later" during this run. */
   prompt: boolean;
+  /** Whether the available update can be applied as a small app-code patch or requires a
+   * full installer update. */
+  updateMode: 'patch' | 'full';
+  /** Download size in bytes when known (set for incremental app-code patches). */
+  downloadBytes: number | null;
 }
 
 let state: UpdateState = {
@@ -74,6 +91,8 @@ let state: UpdateState = {
   changelog: null,
   changelogPending: false,
   prompt: false,
+  updateMode: 'full',
+  downloadBytes: null,
 };
 
 export type ChangelogChangeType = 'added' | 'changed' | 'fixed' | 'removed';
@@ -169,6 +188,82 @@ const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
 let dismissedVersion: string | null = null;
 /** "Update now" was chosen: once downloaded, the update installs on restart or on quit. */
 let installWhenDownloaded = false;
+/** Runtime manifest read from `resources/runtime-manifest.json` (null in dev/legacy builds). */
+let baseRuntimeManifest: RuntimeManifest | null = null;
+let updaterResourcesPath: string = process.resourcesPath ?? '';
+/** Validated incremental patch manifest for the currently offered version, if compatible. */
+let pendingPatchManifest: PatchManifest | null = null;
+let pendingPatchCheck: Promise<void> | null = null;
+/** Staged incremental patch waiting for restart or quit to activate. */
+let stagedPatchRecord: ActivePatchRecord | null = null;
+/** Last version we surfaced an OS notification for during this run, to avoid repeats. */
+let notifiedDesktopVersion: string | null = null;
+
+function formatCompactSize(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function isAnyWindowFocused(): boolean {
+  if (typeof BrowserWindow?.getAllWindows !== 'function') return false;
+  return BrowserWindow.getAllWindows().some(
+    (win) => !win.isDestroyed() && win.isVisible() && win.isFocused(),
+  );
+}
+
+/**
+ * Surfaces an OS desktop notification when a background update check discovers a new
+ * version while the app is hidden in the tray or unfocused. Clicking it brings the
+ * window forward to the update prompt.
+ */
+function notifyDesktopUpdate(version: string, downloadBytes: number | null): void {
+  if (!shouldPrompt(version) || notifiedDesktopVersion === version) return;
+  if (isAnyWindowFocused()) return;
+  if (typeof Notification !== 'function' || !Notification.isSupported?.()) return;
+  notifiedDesktopVersion = version;
+  const body =
+    typeof downloadBytes === 'number' && downloadBytes > 0
+      ? `${formatCompactSize(downloadBytes)} quick update available. Click to view what's new.`
+      : "A new version is available. Click to view what's new.";
+  try {
+    const notification = new Notification({
+      title: `Projekt Manga ${version} is available`,
+      body,
+    });
+    notification.on?.('click', () => showBackgroundWindow());
+    notification.show();
+    log(`desktop notification shown for ${version}`);
+  } catch (error) {
+    log(`desktop notification failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+function loadPatchOffer(version: string, runtime: RuntimeManifest): void {
+  pendingPatchManifest = null;
+  pendingPatchCheck = fetchPatchManifest(version, runtime)
+    .then((manifest) => {
+      if (
+        state.availableVersion !== version ||
+        (state.status !== 'available' && state.status !== 'checking')
+      ) {
+        return;
+      }
+      if (manifest) {
+        pendingPatchManifest = manifest;
+        patch({ updateMode: 'patch', downloadBytes: manifest.size });
+        log(
+          `incremental patch available for ${version} (${Math.round(manifest.size / 1024)} KB, runtime matched)`,
+        );
+      }
+      notifyDesktopUpdate(version, manifest?.size ?? null);
+    })
+    .catch(() => {
+      if (state.availableVersion === version && state.status === 'available') {
+        notifyDesktopUpdate(version, null);
+      }
+    });
+}
 
 /**
  * GitHub hands the release notes over as HTML (or, for multi-release feeds, a list of them).
@@ -300,13 +395,27 @@ function recordFailure(error: unknown, context: string): void {
  * Does not check for anything by itself — `checkForUpdates()` is a separate call so startup can
  * fire it without blocking, and the Settings button can reuse the same path.
  */
-export function initUpdater(): void {
+export function initUpdater(options: { resourcesPath?: string } = {}): void {
+  updaterResourcesPath = options.resourcesPath ?? process.resourcesPath ?? '';
+  baseRuntimeManifest = updaterResourcesPath ? readRuntimeManifest(updaterResourcesPath) : null;
+  pendingPatchManifest = null;
+  pendingPatchCheck = null;
+  stagedPatchRecord = null;
+  notifiedDesktopVersion = null;
+
   if (!app.isPackaged) {
     patch({ supported: false, status: 'unsupported' });
     return;
   }
 
-  patch({ supported: true, status: 'idle' });
+  const activePatch = readActivePatch(app.getPath('userData'), baseRuntimeManifest);
+  patch({
+    supported: true,
+    status: 'idle',
+    currentVersion: activePatch?.version ?? app.getVersion(),
+    updateMode: 'full',
+    downloadBytes: null,
+  });
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = false;
@@ -335,19 +444,53 @@ export function initUpdater(): void {
   });
 
   autoUpdater.on('update-available', (info) => {
+    // When an incremental patch already brought the app up to `info.version`, the base EXE's
+    // own version is still older so electron-updater reports `update-available`; treat it as
+    // already up to date instead of offering the same version again.
+    if (info.version === state.currentVersion) {
+      pendingPatchManifest = null;
+      stagedPatchRecord = null;
+      patch({
+        status: 'up-to-date',
+        availableVersion: null,
+        downloadPercent: null,
+        updateMode: 'full',
+        downloadBytes: null,
+        prompt: false,
+      });
+      log(`already running patched version ${info.version}`);
+      return;
+    }
+
+    pendingPatchManifest = null;
+    stagedPatchRecord = null;
     patch({
       status: 'available',
       availableVersion: info.version,
       downloadPercent: null,
       releaseNotes: releaseNotesToText(info.releaseNotes),
       prompt: shouldPrompt(info.version),
+      updateMode: 'full',
+      downloadBytes: null,
     });
     loadChangelog(info.version);
+    if (baseRuntimeManifest) {
+      loadPatchOffer(info.version, baseRuntimeManifest);
+    } else {
+      notifyDesktopUpdate(info.version, null);
+    }
     log(`update available: ${info.version}`);
   });
 
   autoUpdater.on('update-not-available', () => {
-    patch({ status: 'up-to-date', availableVersion: null, downloadPercent: null });
+    pendingPatchManifest = null;
+    patch({
+      status: 'up-to-date',
+      availableVersion: null,
+      downloadPercent: null,
+      updateMode: 'full',
+      downloadBytes: null,
+    });
     log('already up to date');
   });
 
@@ -395,6 +538,37 @@ export function startPeriodicUpdateChecks(): void {
 /** Starts downloading the update on offer. */
 export async function downloadUpdate(): Promise<UpdateState> {
   if (!state.supported || state.status !== 'available') return state;
+  // Wait briefly if the incremental patch manifest check is still settling so clicking
+  // "Update now" immediately does not bypass an available small patch.
+  if (pendingPatchCheck) {
+    await pendingPatchCheck;
+  }
+  if (
+    pendingPatchManifest &&
+    pendingPatchManifest.version === state.availableVersion &&
+    baseRuntimeManifest
+  ) {
+    const manifest = pendingPatchManifest;
+    try {
+      patch({ status: 'downloading', downloadPercent: 0, error: null });
+      const record = await downloadAndStagePatch({
+        manifest,
+        resourcesPath: updaterResourcesPath,
+        userDataDir: app.getPath('userData'),
+        baseVersion: baseRuntimeManifest.version,
+        onProgress: (percent) => patch({ status: 'downloading', downloadPercent: percent }),
+      });
+      stagedPatchRecord = record;
+      patch({ status: 'downloaded', downloadPercent: 100 });
+      log(`incremental patch downloaded: ${record.version}`);
+      if (installWhenDownloaded) readyToInstall();
+    } catch (error) {
+      stagedPatchRecord = null;
+      recordFailure(error, 'patch download threw');
+    }
+    return state;
+  }
+
   try {
     patch({ status: 'downloading', downloadPercent: 0, error: null });
     await autoUpdater.downloadUpdate();
@@ -415,6 +589,17 @@ export async function downloadUpdate(): Promise<UpdateState> {
  */
 export function installNow(): void {
   if (!state.supported || state.status !== 'downloaded') return;
+  if (stagedPatchRecord) {
+    const record = stagedPatchRecord;
+    stagedPatchRecord = null;
+    installWhenDownloaded = false;
+    activateStagedPatch(app.getPath('userData'), record);
+    log(`restarting to apply incremental update ${record.version}`);
+    stopServers();
+    app.relaunch();
+    app.exit(0);
+    return;
+  }
   log('restarting to install');
   // Silent, then reopen: the installer runs without its wizard, so an update never asks
   // where to install or which users to install for. It installs into installDirectory (set
@@ -424,11 +609,27 @@ export function installNow(): void {
 }
 
 /**
+ * Activates a downloaded incremental patch when the app quits (mirroring electron-updater's
+ * `autoInstallOnAppQuit` for full installers). Wired to `app.on('before-quit', ...)` in index.ts.
+ */
+export function applyPendingPatchOnQuit(): void {
+  if (!installWhenDownloaded || !stagedPatchRecord) return;
+  const record = stagedPatchRecord;
+  stagedPatchRecord = null;
+  activateStagedPatch(app.getPath('userData'), record);
+  log(`activated incremental update ${record.version} on quit`);
+}
+
+/**
  * A downloaded update the reader asked for: it installs when they restart from the notice
  * (`installNow`), or else when the app next quits. Quitting installs silently and doesn't
  * reopen the app, since the reader closed it.
  */
 function readyToInstall(): void {
+  if (stagedPatchRecord) {
+    log('incremental update ready: applies on restart, or when the app quits');
+    return;
+  }
   autoUpdater.autoInstallOnAppQuit = true;
   log('update ready: installs on restart, or when the app quits');
 }

@@ -36,7 +36,10 @@ vi.mock('@/lib/theme', () => ({
   ACCENT_USES: ['Everywhere'],
   NAV_POSITIONS: ['Top'],
 }));
-vi.mock('@/components/floating-nav', () => ({ FloatingNav: () => null }));
+vi.mock('@/components/floating-nav', () => ({
+  FloatingNav: () => null,
+  navAutoHides: () => false,
+}));
 vi.mock('@/components/command-palette', () => ({ CommandPalette: () => null }));
 vi.mock('@/components/smooth-scroll', () => ({ SmoothScroll: () => null }));
 vi.mock('@/components/desktop-integration', () => ({ DesktopIntegration: () => null }));

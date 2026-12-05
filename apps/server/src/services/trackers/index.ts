@@ -1,4 +1,8 @@
-import { TRACKER_SERVICE_VALUES, type TrackerService } from '@projekt-manga/types';
+import {
+  TRACKER_SERVICE_VALUES,
+  type ContentKind,
+  type TrackerService,
+} from '@projekt-manga/types';
 import anilistTracker from './anilist.tracker.js';
 import malTracker from './mal.tracker.js';
 import kitsuTracker from './kitsu.tracker.js';
@@ -34,6 +38,8 @@ export interface TrackerAvailability {
   auth_kind: TrackerAuthKind;
   /** False when this server is missing the configuration the tracker needs. */
   available: boolean;
+  /** Media kinds this tracker can search and sync. */
+  supported_kinds: ContentKind[];
 }
 
 /** Every registered tracker in TrackerService order, for the settings UI. */
@@ -47,6 +53,7 @@ export function listTrackerAvailability(): TrackerAvailability[] {
             label: adapter.label,
             auth_kind: adapter.authKind,
             available: adapter.isConfigured(),
+            supported_kinds: [...adapter.supportedKinds],
           },
         ]
       : [];

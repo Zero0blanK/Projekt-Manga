@@ -562,14 +562,19 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
 
       // Never reflect a remote HTML/SVG response onto the API's authenticated origin.
       res.setHeader('Content-Type', contentType);
+      const isCompressedUpstream = Boolean(upstream.headers['content-encoding']);
       if (
-        typeof contentLength === 'string' ||
-        typeof contentLength === 'number' ||
-        Array.isArray(contentLength)
+        !isCompressedUpstream &&
+        (typeof contentLength === 'string' ||
+          typeof contentLength === 'number' ||
+          Array.isArray(contentLength))
       ) {
         res.setHeader('Content-Length', contentLength);
       }
-      if (
+      const hasPrivateAuth = Boolean(sessionHeaders?.cookie);
+      if (hasPrivateAuth) {
+        res.setHeader('Cache-Control', 'private, no-store');
+      } else if (
         typeof cacheControl === 'string' ||
         typeof cacheControl === 'number' ||
         Array.isArray(cacheControl)
@@ -587,12 +592,23 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         res.setHeader('Last-Modified', lastModified);
       }
 
-      res.status(upstream.status);
-      await pipeline(
-        imageBody,
-        createByteLimitStream(MAX_PROXY_IMAGE_BYTES, 'Image response is too large'),
-        res,
-      );
+      const onClientClose = () => {
+        if (!res.writableEnded) {
+          upstreamStream.destroy();
+          imageBody.destroy();
+        }
+      };
+      res.once('close', onClientClose);
+      try {
+        res.status(upstream.status);
+        await pipeline(
+          imageBody,
+          createByteLimitStream(MAX_PROXY_IMAGE_BYTES, 'Image response is too large'),
+          res,
+        );
+      } finally {
+        res.off('close', onClientClose);
+      }
     });
   } catch (error) {
     next(error);

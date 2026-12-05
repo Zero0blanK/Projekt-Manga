@@ -3,6 +3,8 @@
 import Link from 'next/link';
 import { toast } from '@/hooks/use-toast';
 import { actions, useAppState, type ShelfStatus } from '@/lib/app-store';
+import { categoriesForKind, categoryMembersForKind } from '@/lib/category-names';
+import { kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import { applyLibraryAction, libraryActions, useLibraryState } from '@/lib/library-store';
 import { authorLine, formatRelative, type Manga } from '@/lib/manga-data';
 import {
@@ -29,11 +31,13 @@ export function LibraryListRow({
   onSelect?: () => void;
   onOpenActions?: () => void;
 }) {
+  const kind = kindOf(manga);
+  const meta = metaOf(manga);
   const hold = useHoldToSelect({ onSelect: () => onSelect?.(), disabled: !onSelect });
   const { shelf: shelfMap } = useLibraryState();
   const shelf = resolveShelf(manga, shelfMap);
-  const customCategories = useAppState((s) => s.customCategories);
-  const categoryMembers = useAppState((s) => s.categoryMembers);
+  const customCategories = useAppState((s) => categoriesForKind(s, kind));
+  const categoryMembers = useAppState((s) => categoryMembersForKind(s, kind));
   const inCategories = customCategories.filter((c) =>
     (categoryMembers[c] ?? []).includes(manga.id),
   );
@@ -85,7 +89,7 @@ export function LibraryListRow({
       />
       <div className="min-w-0 flex-1">
         <Link
-          href={`/manga/${manga.id}`}
+          href={titleHref(manga)}
           className="block truncate text-sm font-semibold text-foreground group-hover:text-primary"
         >
           {manga.title}
@@ -158,7 +162,7 @@ export function LibraryListRow({
                   key={c}
                   onSelect={(e) => {
                     e.preventDefault();
-                    actions.toggleCategoryMember(c, manga.id);
+                    actions.toggleCategoryMember(c, manga.id, kind);
                   }}
                   className="flex items-center justify-between gap-2 text-xs"
                 >
@@ -171,10 +175,10 @@ export function LibraryListRow({
         </DropdownMenu>
       )}
       <Link
-        href={`/reader/${manga.id}?ch=${chapter}${manga.currentPage ? `&page=${manga.currentPage}` : ''}`}
+        href={meta.resumeHref(manga.id, { unit: chapter, page: manga.currentPage })}
         className="flex shrink-0 items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5 text-[11px] font-semibold text-background transition hover:opacity-90"
       >
-        <Play className="h-3 w-3 fill-current" /> Read
+        <Play className="h-3 w-3 fill-current" /> {meta.verb}
       </Link>
     </li>
   );

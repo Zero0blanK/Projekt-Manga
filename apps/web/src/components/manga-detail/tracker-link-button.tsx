@@ -14,8 +14,10 @@ import {
   type TrackerName,
   type TrackerSearchResult,
 } from '@projekt-manga/api-client';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { useCurrentUser } from '@/lib/session-resource';
 import { useLibraryState, libraryActions } from '@/lib/library-store';
+import { kindOf, metaOf } from '@/lib/content-kinds';
 import { formatRelative, type Manga } from '@/lib/manga-data';
 import {
   Dialog,
@@ -26,16 +28,20 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
-import { Link2 } from 'lucide-react';
+import { Link2, Pencil } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
+import { queryClient } from '@/lib/query-client';
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
 }
 
+const DEFAULT_SUPPORTED_KINDS: readonly ContentKind[] = [CONTENT_KIND_VALUES[0]];
+
 interface ConnectedOption {
   tracker: TrackerName;
   label: string;
+  supportedKinds: readonly ContentKind[];
 }
 
 /** A plain 0-10 rating, converted to this app's fixed 0-100 scale on save. */
@@ -154,6 +160,8 @@ function LinkDialogBody({
   onLinked: (link: TrackerLink) => void;
   onUnlinked: () => void;
 }) {
+  const kind = kindOf(manga);
+  const meta = metaOf(manga);
   const [query, setQuery] = useState(manga.title);
   const [results, setResults] = useState<TrackerSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -163,7 +171,7 @@ function LinkDialogBody({
     const q = query.trim();
     if (!q || searching) return;
     setSearching(true);
-    searchTrackerMedia(TRACKER, q)
+    searchTrackerMedia(TRACKER, q, kind)
       .then(setResults)
       .catch((error) => toast({ description: errorMessage(error, 'Search failed — try again.') }))
       .finally(() => setSearching(false));
@@ -195,8 +203,8 @@ function LinkDialogBody({
     return (
       <div className="space-y-4">
         <p className="text-xs text-muted-foreground">
-          This title is linked to {TRACKER_LABEL}. Reading progress and status sync automatically;
-          rate it below to sync your score too.
+          This title is linked to {TRACKER_LABEL}. {meta.verbIng} progress and status sync
+          automatically; rate it below to sync your score too.
         </p>
         <ScoreControl manga={manga} />
         <SyncStatus link={existingLink} />
@@ -259,12 +267,24 @@ function LinkDialogBody({
   );
 }
 
-/** Only rendered once the reader is signed in with at least one tracker connected; anyone
- * else has nothing to link to, so a button would be a dead end. With several connected,
+/** Only rendered once the user is signed in with at least one compatible tracker connected;
+ * anyone else has nothing to link to, so a button would be a dead end. With several connected,
  * the dialog switches between them. */
-export function TrackerLinkButton({ manga }: { manga: Manga }) {
+export function TrackerLinkButton({
+  manga,
+  variant = 'icon',
+  tracker,
+}: {
+  manga: Manga;
+  /** `chip`: a small "Track"/"Edit" button for one tracker's card, on artwork. */
+  variant?: 'icon' | 'chip';
+  /** The tracker the dialog opens on. */
+  tracker?: TrackerName;
+}) {
   const { user } = useCurrentUser();
   const userId = user?.id ?? null;
+  const kind = kindOf(manga);
+  const meta = metaOf(manga);
   const [connection, setConnection] = useState<{
     userId: string;
     trackers: ConnectedOption[];
@@ -283,13 +303,19 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
     Promise.all([getConnectedTrackers(controller.signal), getAvailableTrackers(controller.signal)])
       .then(([accounts, available]) => {
         if (controller.signal.aborted) return;
-        const labels = new Map(available.map((t) => [t.tracker, t.label]));
+        const availableByTracker = new Map(available.map((t) => [t.tracker, t]));
         setConnection({
           userId,
-          trackers: accounts.map((a) => ({
-            tracker: a.tracker,
-            label: labels.get(a.tracker) ?? a.tracker,
-          })),
+          trackers: accounts.map((a) => {
+            const info = availableByTracker.get(a.tracker);
+            return {
+              tracker: a.tracker,
+              label: info?.label ?? a.tracker,
+              supportedKinds: info?.supported_kinds?.length
+                ? info.supported_kinds
+                : DEFAULT_SUPPORTED_KINDS,
+            };
+          }),
         });
       })
       .catch((error) => {
@@ -300,7 +326,13 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
   }, [userId]);
 
   useEffect(() => {
-    if (!userId || connection?.userId !== userId || connection.trackers.length === 0) return;
+    if (
+      !userId ||
+      connection?.userId !== userId ||
+      !connection.trackers.some((t) => t.supportedKinds.includes(kind))
+    ) {
+      return;
+    }
     const controller = new AbortController();
     getMangaTrackerLinks(manga.id, controller.signal)
       .then((links) => {
@@ -311,23 +343,26 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
           toast({ description: errorMessage(error, "Couldn't load tracker link.") });
       });
     return () => controller.abort();
-  }, [userId, connection, manga.id]);
+  }, [userId, connection, manga.id, kind]);
+
+  const options =
+    connection?.userId === userId
+      ? connection.trackers.filter((t) => t.supportedKinds.includes(kind))
+      : [];
 
   if (
     !userId ||
-    connection?.userId !== userId ||
-    connection.trackers.length === 0 ||
+    options.length === 0 ||
     linkLookup?.userId !== userId ||
     linkLookup.mangaId !== manga.id
   ) {
     return null;
   }
-  const options = connection.trackers;
   const linkFor = (tracker: TrackerName) =>
     linkLookup.links.find((l) => l.tracker === tracker) ?? null;
   // Default to the first linked tracker, else the first connected one.
   const current =
-    options.find((o) => o.tracker === selected) ??
+    options.find((o) => o.tracker === (selected ?? tracker)) ??
     options.find((o) => linkFor(o.tracker)) ??
     options[0];
   const existingLink = linkFor(current.tracker);
@@ -338,7 +373,8 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
     : options.length === 1
       ? `Link to ${options[0].label}`
       : 'Link to a tracker';
-  const dialogKey = `${userId}\0${manga.id}`;
+  const dialogKey = `${userId}\0${manga.id}\0${tracker ?? ''}`;
+  const chipLinked = tracker ? !!linkFor(tracker) : anyLinked;
   const replaceLink = (tracker: TrackerName, link: TrackerLink | null) =>
     setLinkLookup({
       userId,
@@ -352,24 +388,41 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
       onOpenChange={(open) => setOpenFor(open ? dialogKey : null)}
     >
       <DialogTrigger asChild>
-        <button
-          type="button"
-          aria-pressed={anyLinked}
-          aria-label={buttonLabel}
-          title={buttonLabel}
-          className={`grid h-10 w-10 place-items-center rounded-full border transition ${
-            anyLinked
-              ? 'border-primary/50 bg-primary/10 text-primary'
-              : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
-          }`}
-        >
-          <Link2 className="h-4 w-4" />
-        </button>
+        {variant === 'chip' ? (
+          <button
+            type="button"
+            aria-label={`${chipLinked ? 'Edit' : 'Track'} on ${current.label}`}
+            title={`${chipLinked ? 'Edit' : 'Track'} on ${current.label}`}
+            className="grid h-8 w-8 place-items-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            {chipLinked ? (
+              <Pencil className="h-4 w-4" aria-hidden />
+            ) : (
+              <Link2 className="h-4 w-4" aria-hidden />
+            )}
+          </button>
+        ) : (
+          <button
+            type="button"
+            aria-pressed={anyLinked}
+            aria-label={buttonLabel}
+            title={buttonLabel}
+            className={`grid h-10 w-10 place-items-center rounded-full border transition ${
+              anyLinked
+                ? 'border-primary/50 bg-primary/10 text-primary'
+                : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
+            }`}
+          >
+            <Link2 className="h-4 w-4 shrink-0" />
+          </button>
+        )}
       </DialogTrigger>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>{current.label}</DialogTitle>
-          <DialogDescription>Link {manga.title} to sync reading progress.</DialogDescription>
+          <DialogDescription>
+            Link {manga.title} to sync {meta.verbIng.toLowerCase()} progress.
+          </DialogDescription>
         </DialogHeader>
         {options.length > 1 && (
           <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Tracker">
@@ -401,10 +454,12 @@ export function TrackerLinkButton({ manga }: { manga: Manga }) {
           onLinked={(link) => {
             replaceLink(current.tracker, link);
             setOpenFor(null);
+            void queryClient.invalidateQueries({ queryKey: ['tracker-entries'] });
           }}
           onUnlinked={() => {
             replaceLink(current.tracker, null);
             setOpenFor(null);
+            void queryClient.invalidateQueries({ queryKey: ['tracker-entries'] });
           }}
         />
       </DialogContent>

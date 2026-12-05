@@ -606,12 +606,14 @@ export async function scrapePaginated<T>(
     const takeFromFirstPage = Math.max(sitePageSize - offsetInStartPage, 0);
     const takeFromNextPage = Math.max(limit - takeFromFirstPage, 0);
 
-    const [firstBatch, nextBatch] = await Promise.all([
+    const [firstResult, nextResult] = await Promise.allSettled([
       scrapePageLimited(config, startSitePage, offsetInStartPage, takeFromFirstPage),
       scrapePageLimited(config, startSitePage + 1, 0, takeFromNextPage),
     ]);
+    if (firstResult.status === 'rejected') throw firstResult.reason;
+    const nextBatch = nextResult.status === 'fulfilled' ? nextResult.value : [];
 
-    return [...firstBatch, ...nextBatch].slice(0, limit);
+    return [...firstResult.value, ...nextBatch].slice(0, limit);
   }
 
   const firstBatch = await scrapePageLimited(config, startSitePage, offsetInStartPage, limit);
@@ -621,9 +623,13 @@ export async function scrapePaginated<T>(
   }
 
   const remain = limit - firstBatch.length;
-  const nextBatch = await scrapePageLimited(config, startSitePage + 1, 0, remain);
-
-  return [...firstBatch, ...nextBatch];
+  try {
+    const nextBatch = await scrapePageLimited(config, startSitePage + 1, 0, remain);
+    return [...firstBatch, ...nextBatch];
+  } catch (error) {
+    if (firstBatch.length > 0) return firstBatch;
+    throw error;
+  }
 }
 
 export interface ChapterPagesConfig<T> {

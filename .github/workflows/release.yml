@@ -89,6 +89,9 @@ jobs:
           CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
 
+      - name: Build incremental app-code patch bundle
+        run: npm run package:patch --workspace=@projekt-manga/desktop
+
       # The draft's description and SHA256SUMS.txt, built from the changelog and the files
       # just uploaded, so publishing it needs no copy-and-paste.
       - name: Write the release notes and checksums
@@ -97,6 +100,10 @@ jobs:
         run: |
           node scripts/release-notes.mjs apps/desktop/release
           gh release edit "$GITHUB_REF_NAME" --notes-file apps/desktop/release/release-notes.md
-          gh release upload "$GITHUB_REF_NAME" apps/desktop/release/SHA256SUMS.txt --clobber
+          gh release upload "$GITHUB_REF_NAME" \
+            apps/desktop/release/patch-manifest.json \
+            apps/desktop/release/projekt-manga-patch-*.zip \
+            apps/desktop/release/SHA256SUMS.txt \
+            --clobber
         env:
           GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}

@@ -254,11 +254,29 @@ export class DetectionLogger {
     }
   }
 
+  private sanitizeProxy(proxy: string | null | undefined): string | null {
+    if (!proxy) return null;
+    try {
+      const parsed = new URL(proxy);
+      if (parsed.username || parsed.password) {
+        parsed.username = '';
+        parsed.password = '';
+      }
+      return parsed.origin;
+    } catch {
+      return '[redacted-proxy]';
+    }
+  }
+
   logProxyRotation(oldProxy: string | null, newProxy: string | null, reason: string): void {
     if (this.config.logProxyRotation) {
       this.log(DetectionEvent.PROXY_ROTATION, {
         source: 'ProxyManager',
-        details: { oldProxy, newProxy, reason },
+        details: {
+          oldProxy: this.sanitizeProxy(oldProxy),
+          newProxy: this.sanitizeProxy(newProxy),
+          reason,
+        },
       });
     }
   }

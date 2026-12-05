@@ -94,6 +94,8 @@ export const updateMangaOverrideBodySchema = z
     author: z.string().trim().min(1).max(255).nullable().optional(),
     description: z.string().max(20_000).nullable().optional(),
     status: mangaStatusSchema.nullable().optional(),
+    /** The AniList entry picked for the title; 0 turns AniList off, null goes back to automatic. */
+    anilist_id: z.number().int().min(0).max(2_147_483_647).nullable().optional(),
   })
   .strict()
   .refine((body) => Object.values(body).some((value) => value !== undefined), {

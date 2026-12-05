@@ -29,13 +29,15 @@ describe('GET /api/sync/pull', () => {
     prismaMock.user_chapter_state.findMany.mockResolvedValueOnce([]);
     prismaMock.user_manga_category.findMany.mockResolvedValueOnce([]);
     prismaMock.history.findMany.mockResolvedValueOnce([]);
-    prismaMock.category.findMany.mockResolvedValueOnce([{ id: 'action', name: 'Action' }]);
+    prismaMock.category.findMany.mockResolvedValueOnce([
+      { id: 'action', name: 'Action', kind: 'manga' },
+    ]);
 
     const res = await request(app).get('/api/sync/pull').set('Cookie', ['pm_session=sess-1']);
 
     expect(res.status).toBe(200);
     expect(res.body.data.library).toEqual([{ id: 'ul-1', manga_id: 'm-1' }]);
-    expect(res.body.data.categories).toEqual([{ id: 'action', name: 'Action' }]);
+    expect(res.body.data.categories).toEqual([{ id: 'action', name: 'Action', kind: 'manga' }]);
     expect(typeof res.body.data.server_time).toBe('string');
   });
 });

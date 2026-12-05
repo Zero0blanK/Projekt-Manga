@@ -571,8 +571,21 @@ const chaptersByNumber = async (manga_ids: string[], numbers: number[]) =>
  * chapters so a fresh account doesn't get a default-state row per chapter ever fetched). */
 const listChaptersWithState = async () => {
   return await prisma.chapter.findMany({
-    where: { OR: [{ is_read: true }, { last_page_read: { gt: 0 } }, { is_bookmark: true }] },
-    select: { id: true, is_read: true, is_bookmark: true, last_page_read: true },
+    where: {
+      OR: [
+        { is_read: true },
+        { last_page_read: { gt: 0 } },
+        { last_position_sec: { gt: 0 } },
+        { is_bookmark: true },
+      ],
+    },
+    select: {
+      id: true,
+      is_read: true,
+      is_bookmark: true,
+      last_page_read: true,
+      last_position_sec: true,
+    },
   });
 };
 

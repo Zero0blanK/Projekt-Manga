@@ -107,7 +107,7 @@ export class TTLCache<K, V> {
     }
 
     if (this.isExpired(e)) {
-      if (this.pruneOnGet) {
+      if (this.pruneOnGet && e.expiresAt + this.staleTtlMs <= Date.now()) {
         this.store.delete(key);
       }
       return false;
@@ -123,7 +123,7 @@ export class TTLCache<K, V> {
     }
 
     if (this.isExpired(e)) {
-      if (this.pruneOnGet) {
+      if (this.pruneOnGet && e.expiresAt + this.staleTtlMs <= Date.now()) {
         this.store.delete(key);
       }
       this.stats.misses++;

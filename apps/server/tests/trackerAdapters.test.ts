@@ -238,7 +238,7 @@ describe('Shikimori adapter', () => {
       {
         tracker_media_id: '2',
         title: 'Berserk',
-        cover_image_url: 'https://shikimori.one/system/mangas/preview/2.jpg?1',
+        cover_image_url: 'https://shikimori.io/system/mangas/preview/2.jpg?1',
       },
       { tracker_media_id: '3', title: 'Без обложки', cover_image_url: null },
     ]);
@@ -262,7 +262,7 @@ describe('Shikimori adapter', () => {
     process.env.SHIKIMORI_REDIRECT_URI = 'http://localhost:4000/api/trackers/shikimori/callback';
     expect(shikimoriTracker.isConfigured()).toBe(true);
     const url = new URL(shikimoriTracker.getAuthUrl!('state-1', 'verifier'));
-    expect(url.origin + url.pathname).toBe('https://shikimori.one/oauth/authorize');
+    expect(url.origin + url.pathname).toBe('https://shikimori.io/oauth/authorize');
     expect(url.searchParams.get('state')).toBe('state-1');
     expect(url.searchParams.get('scope')).toBe('user_rates');
   });

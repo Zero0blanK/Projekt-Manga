@@ -3,11 +3,11 @@ import type { Mangas, MangaDetails } from '@projekt-manga/types';
 import { getSetting, SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
 import { libraryActions } from '@/lib/library-store';
 
-/** Settings > Library > Default shelf. "none" leaves the title unfiled, which is the
- * behaviour when nothing has been chosen. */
-function defaultShelf(): ShelfStatus | null {
-  const value = String(getSetting('defaultShelf', 'none'));
-  return SHELF_OPTIONS.some((o) => o.value === value) ? (value as ShelfStatus) : null;
+/** Settings > Library > Default shelf: Reading unless another shelf was chosen. A stored
+ * "none" (from before that option was removed) also means Reading. */
+function defaultShelf(): ShelfStatus {
+  const value = String(getSetting('defaultShelf', 'reading'));
+  return SHELF_OPTIONS.some((o) => o.value === value) ? (value as ShelfStatus) : 'reading';
 }
 
 /** Fetches full details for a source catalog item and adds it to the library, returning
@@ -40,10 +40,9 @@ export async function addSourceMangaToLibrary(
   // Filing is a library concept, so it only applies to a real library add — not to the
   // shadow rows a preview download/read creates.
   if (inLibrary) {
-    const shelf = defaultShelf();
     // Best-effort: the title is already in the library, so a failed filing shouldn't
     // surface as "couldn't add".
-    if (shelf) await libraryActions.setShelf(created.id, shelf).catch(() => {});
+    await libraryActions.setShelf(created.id, defaultShelf()).catch(() => {});
   }
 
   return created.id;

@@ -8,8 +8,8 @@ import { queryClient, queryKeys } from './query-client';
 type AppNotification = {
   title: string;
   body: string;
-  tag: 'library-update' | 'test';
-  destination?: '/notifications';
+  tag: 'library-update' | 'engine-update' | 'app-update' | 'test';
+  destination?: '/notifications' | '/settings#extensions' | '/settings#about';
 };
 
 /** One browser/Electron-renderer notification shape for both automatic and manual checks. */

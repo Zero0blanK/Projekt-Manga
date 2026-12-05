@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { CalendarDays } from 'lucide-react';
 import { getReleaseEstimates, type ReleaseEstimate } from '@projekt-manga/api-client';
+import { metaOf, titleHref } from '@/lib/content-kinds';
 import { Calendar } from '@/components/ui/calendar';
 import { Cover } from '@/components/cover';
 import { EmptyState, PageHeader, PageShell, RowList } from '@/components/page-shell';
@@ -61,7 +62,7 @@ export function UpcomingPageClient() {
     <PageShell>
       <PageHeader
         title="Upcoming"
-        description="Expected release days, estimated from each title's recent chapters."
+        description="Expected release days, estimated from each title's recent chapters and episodes."
       />
 
       {loadError ? (
@@ -78,7 +79,7 @@ export function UpcomingPageClient() {
       ) : days.length === 0 ? (
         <div className="mt-8">
           <EmptyState icon={CalendarDays}>
-            Nothing to predict yet. A title needs at least three dated chapters before its next
+            Nothing to predict yet. A title needs at least three dated releases before its next
             release can be estimated.
           </EmptyState>
         </div>
@@ -107,7 +108,7 @@ export function UpcomingPageClient() {
                   {day.entries.map(({ manga, estimate }) => (
                     <li key={manga.id}>
                       <Link
-                        href={`/manga/${manga.id}`}
+                        href={titleHref(manga)}
                         className="flex items-center gap-3 p-3 transition hover:bg-accent/40"
                       >
                         <Cover
@@ -120,7 +121,8 @@ export function UpcomingPageClient() {
                         <div className="min-w-0">
                           <div className="truncate text-sm font-medium">{manga.title}</div>
                           <div className="truncate text-xs text-muted-foreground">
-                            {cadence(estimate.interval_days)} · last chapter{' '}
+                            {cadence(estimate.interval_days)} · last{' '}
+                            {metaOf(manga).unit.toLowerCase()}{' '}
                             {new Date(estimate.last_chapter_at).toLocaleDateString()}
                           </div>
                         </div>

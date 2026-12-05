@@ -1,4 +1,5 @@
 import prisma from '../configs/prisma.config.js';
+import type { ContentKind } from '@projekt-manga/types';
 
 /** Whose list a category belongs to: an account's id, or null for anonymous use. */
 export type CategoryOwner = string | null;
@@ -14,9 +15,9 @@ export type CategoryOwner = string | null;
 export const canonicalCategoryKey = (category_name: string): string =>
   category_name.trim().toLowerCase().replace(/\s+/g, '-');
 
-const getCategory = async (owner: CategoryOwner) => {
+const getCategory = async (owner: CategoryOwner, kind?: ContentKind) => {
   return await prisma.category.findMany({
-    where: { user_id: owner },
+    where: { user_id: owner, ...(kind ? { kind } : {}) },
     orderBy: { created_at: 'asc' },
   });
 };
@@ -26,29 +27,51 @@ const getCategoryById = async (category_id: string, owner: CategoryOwner) => {
   return await prisma.category.findFirst({ where: { id: category_id, user_id: owner } });
 };
 
-/** `name` keeps the casing the user first typed. */
-const getCategoryByName = async (category_name: string, owner: CategoryOwner) => {
+/** `name` keeps the casing the user first typed. Scoped to one media kind. */
+const getCategoryByName = async (
+  category_name: string,
+  owner: CategoryOwner,
+  kind: ContentKind = 'manga',
+) => {
   return await prisma.category.findFirst({
-    where: { user_id: owner, key: canonicalCategoryKey(category_name) },
+    where: { user_id: owner, kind, key: canonicalCategoryKey(category_name) },
   });
 };
 
-const addCategory = async (category_name: string, owner: CategoryOwner) => {
+const addCategory = async (
+  category_name: string,
+  owner: CategoryOwner,
+  kind: ContentKind = 'manga',
+) => {
   return await prisma.category.create({
     data: {
       user_id: owner,
+      kind,
       key: canonicalCategoryKey(category_name),
       name: category_name.trim(),
     },
   });
 };
 
-/** Sync resolves an incoming category by name rather than trusting a client-supplied id,
- * creating it if this account's devices have never pushed that name before. */
-const findOrCreateByName = async (category_name: string, owner: CategoryOwner) => {
-  return (
-    (await getCategoryByName(category_name, owner)) ?? (await addCategory(category_name, owner))
-  );
+/** Sync resolves an incoming category by name and kind rather than trusting a
+ * client-supplied id, creating it if this account's devices have never pushed that
+ * name for this kind before. */
+const findOrCreateByName = async (
+  category_name: string,
+  owner: CategoryOwner,
+  kind: ContentKind = 'manga',
+) => {
+  const existing = await getCategoryByName(category_name, owner, kind);
+  if (existing) return existing;
+  try {
+    return await addCategory(category_name, owner, kind);
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'P2002') {
+      const raced = await getCategoryByName(category_name, owner, kind);
+      if (raced) return raced;
+    }
+    throw error;
+  }
 };
 
 /** The id stays put, so assignments and other devices' references survive a rename. */
@@ -68,7 +91,7 @@ const deleteCategory = async (category_id: string) => {
 const getAnonymousCategoriesWithAssignments = async () => {
   return await prisma.category.findMany({
     where: { user_id: null },
-    select: { name: true, manga_category: { select: { manga_id: true } } },
+    select: { name: true, kind: true, manga_category: { select: { manga_id: true } } },
   });
 };
 

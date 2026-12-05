@@ -525,7 +525,8 @@ export function registerIpcHandlers(
         // rejected call rather than a thrown IPC error.
         requireMainAppFrame(event);
         const browserSession = await rendererSessionCookie(event);
-        if (browserSession && browserSession !== getCachedSession()?.session_id) {
+        const cached = getCachedSession();
+        if (domain !== 'meta' && cached && browserSession !== cached.session_id) {
           throw new Error('Local data is waiting for the current account session');
         }
         return await dispatchDataInvoke(domain, op, args);

@@ -1,8 +1,8 @@
 'use client';
 
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useRouter } from 'next/navigation';
-import { Download, ImageUp, RotateCcw, X } from 'lucide-react';
+import { Download, ImageOff, ImageUp, RotateCcw, X } from 'lucide-react';
 import { removeMangaCover, uploadMangaCover } from '@projekt-manga/api-client';
 import { MANGA_COVER_MIME_TYPES } from '@projekt-manga/schemas';
 import {
@@ -13,27 +13,38 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { MangaCover } from '@/components/manga-card';
+import { Cover } from '@/components/cover';
+import { useCoverBlur } from '@/components/discover/cover-privacy-provider';
 import { toast } from '@/hooks/use-toast';
 import { coverFileName, coverFileProblem } from '@/lib/cover-file';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import type { Manga } from '@/lib/manga-data';
 
-const actionClass =
-  'inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-black/55 px-3.5 py-2 text-xs font-medium text-white backdrop-blur transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50';
+const secondaryButtonClass =
+  'inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-45';
+
+const primaryButtonClass =
+  'inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:pointer-events-none disabled:opacity-45';
 
 /**
- * Cover art that opens a larger view when clicked, where the cover can be saved and, for a
- * title in the library, changed. The close button sits outside the picture so it never
- * covers the art.
+ * Clean poster cover shared by manga and anime detail & preview pages.
+ * Keeps artwork unobstructed at rest and opens a theme-matched cover viewer dialog
+ * displaying the full-resolution, uncropped cover with save and custom-cover controls.
  */
 export function MangaCoverDialog({ manga }: { manga: Manga }) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState<'save' | 'change' | 'reset' | null>(null);
+  const [imageError, setImageError] = useState(false);
   // Only a title in the library has a local row a custom cover can belong to.
   const editable = manga.editable;
   const hasCustomCover = editable?.override?.has_cover === true;
+  const mangaId = manga.inLibrary ? manga.id : undefined;
+  const blurCover = useCoverBlur(manga.source, mangaId);
+
+  useEffect(() => {
+    setImageError(false);
+  }, [manga.thumbnailUrl]);
 
   const saveCover = async () => {
     if (!manga.thumbnailUrl) return;
@@ -101,81 +112,130 @@ export function MangaCoverDialog({ manga }: { manga: Manga }) {
     }
   };
 
+  const showImage = Boolean(manga.thumbnailUrl) && !imageError;
+
   return (
     <Dialog>
       <DialogTrigger asChild>
         <button
           type="button"
-          className="block w-full cursor-zoom-in text-left transition hover:opacity-90"
+          className="group block w-full cursor-zoom-in rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           aria-label={`View cover for ${manga.title}`}
         >
-          <MangaCover manga={manga} chapterBadge={false} statusBadge={false} />
+          <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-border/50 bg-muted shadow-md transition duration-200 group-hover:border-border group-hover:shadow-lg dark:shadow-lg">
+            <Cover
+              sourceId={manga.source}
+              mangaId={mangaId}
+              src={manga.thumbnailUrl}
+              alt={manga.title}
+              rounded="rounded-xl"
+              className="h-full w-full"
+              priority
+            />
+          </div>
         </button>
       </DialogTrigger>
+
       <DialogContent
         hideClose
-        className="w-[min(26rem,calc(100vw-2rem),calc((100dvh-10rem)*2/3))] max-w-none gap-3 border-none bg-transparent p-0 shadow-none"
+        className="w-[min(30rem,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden rounded-2xl border border-border/70 bg-background/95 p-0 shadow-2xl backdrop-blur-xl sm:rounded-2xl"
       >
         <DialogTitle className="sr-only">{manga.title} cover</DialogTitle>
         <DialogDescription className="sr-only">
           The cover at a larger size, with options to save
           {editable ? ' or change' : ''} it.
         </DialogDescription>
-        {/* Above the picture's corner, never over the art. */}
-        <div className="flex justify-end">
+
+        <div className="flex items-center justify-between gap-3 border-b border-border/50 px-4 py-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-foreground">{manga.title}</p>
+            <p className="text-xs text-muted-foreground">
+              {hasCustomCover ? 'Custom cover' : 'Cover art'}
+            </p>
+          </div>
           <DialogClose
             aria-label="Close cover"
-            className="grid size-9 place-items-center rounded-full border border-white/15 bg-black/55 text-white backdrop-blur transition hover:bg-black/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            title="Close cover"
+            className="grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
           >
             <X className="size-4" aria-hidden="true" />
           </DialogClose>
         </div>
-        <div data-testid="cover-viewer-image">
-          <MangaCover manga={manga} chapterBadge={false} statusBadge={false} />
+
+        <div
+          data-testid="cover-viewer-image"
+          className="relative flex min-h-64 items-center justify-center bg-muted/35 p-4 sm:p-5"
+        >
+          {showImage ? (
+            <div className="relative overflow-hidden rounded-xl border border-border/40 bg-muted shadow-lg">
+              {/* eslint-disable-next-line @next/next/no-img-element -- full-resolution uncropped cover viewer */}
+              <img
+                src={manga.thumbnailUrl!}
+                alt={blurCover ? `Adult cover hidden: ${manga.title}` : manga.title}
+                onError={() => setImageError(true)}
+                className={`block max-h-[min(64dvh,36rem)] max-w-full w-auto object-contain ${
+                  blurCover ? 'blur-xl' : ''
+                }`}
+              />
+              {blurCover && (
+                <span className="absolute inset-0 grid place-items-center bg-background/40 text-xs font-semibold text-foreground">
+                  Adult cover blurred
+                </span>
+              )}
+            </div>
+          ) : (
+            <div className="flex flex-col items-center gap-2 py-12 text-muted-foreground">
+              <ImageOff className="size-7 opacity-50" aria-hidden="true" />
+              <span className="text-xs">No cover image available</span>
+            </div>
+          )}
         </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
+
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/50 bg-surface/40 px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            {editable && (
+              <>
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept={MANGA_COVER_MIME_TYPES.join(',')}
+                  className="sr-only"
+                  aria-label="Choose a new cover image"
+                  tabIndex={-1}
+                  onChange={(event) => void chooseCover(event)}
+                />
+                <button
+                  type="button"
+                  className={secondaryButtonClass}
+                  disabled={busy !== null}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  <ImageUp className="size-3.5" aria-hidden="true" />
+                  {busy === 'change' ? 'Changing…' : 'Change cover…'}
+                </button>
+                {hasCustomCover && (
+                  <button
+                    type="button"
+                    className={secondaryButtonClass}
+                    disabled={busy !== null}
+                    onClick={() => void restoreSourceCover()}
+                  >
+                    <RotateCcw className="size-3.5" aria-hidden="true" />
+                    {busy === 'reset' ? 'Restoring…' : 'Use source cover'}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
           <button
             type="button"
-            className={actionClass}
+            className={primaryButtonClass}
             disabled={!manga.thumbnailUrl || busy !== null}
             onClick={() => void saveCover()}
           >
             <Download className="size-3.5" aria-hidden="true" />
             {busy === 'save' ? 'Saving…' : 'Save image'}
           </button>
-          {editable && (
-            <>
-              <input
-                ref={fileInput}
-                type="file"
-                accept={MANGA_COVER_MIME_TYPES.join(',')}
-                className="sr-only"
-                aria-label="Choose a new cover image"
-                tabIndex={-1}
-                onChange={(event) => void chooseCover(event)}
-              />
-              <button
-                type="button"
-                className={actionClass}
-                disabled={busy !== null}
-                onClick={() => fileInput.current?.click()}
-              >
-                <ImageUp className="size-3.5" aria-hidden="true" />
-                {busy === 'change' ? 'Changing…' : 'Change cover…'}
-              </button>
-              {hasCustomCover && (
-                <button
-                  type="button"
-                  className={actionClass}
-                  disabled={busy !== null}
-                  onClick={() => void restoreSourceCover()}
-                >
-                  <RotateCcw className="size-3.5" aria-hidden="true" />
-                  {busy === 'reset' ? 'Restoring…' : 'Use source cover'}
-                </button>
-              )}
-            </>
-          )}
         </div>
       </DialogContent>
     </Dialog>

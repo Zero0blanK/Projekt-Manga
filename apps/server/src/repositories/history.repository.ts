@@ -1,5 +1,5 @@
 import prisma from '../configs/prisma.config.js';
-import type { MangaHistory } from '@projekt-manga/types';
+import { isContentKind, type MangaHistory } from '@projekt-manga/types';
 import { withBusyRetry } from '../utils/sqliteRetry.js';
 import { DuplicateResourceError } from '../utils/customErrors.js';
 import chapterRepository from './chapter.repository.js';
@@ -22,39 +22,61 @@ const getHistory = async (user_id?: string, page: { limit?: number; offset?: num
           chapter_number: true,
           is_read: true,
           last_page_read: true,
+          last_position_sec: true,
+          duration_sec: true,
           page_count: true,
         },
       },
-      manga: { select: { slug: true, title: true, thumbnail_url: true, in_library: true } },
+      manga: {
+        select: { slug: true, title: true, thumbnail_url: true, in_library: true, kind: true },
+      },
     },
   });
 
   // Rows with a null manga relation (e.g. after the library entry was deleted) fall back
-  // to a title/thumbnail looked up by source + slug.
+  // to a title/thumbnail/kind looked up by source + slug.
   const slugsMissingManga = [...new Set(rows.filter((r) => !r.manga).map((r) => r.manga_slug))];
 
-  const mangaBySlug = new Map<string, { title: string; thumbnail_url: string }>();
+  const mangaBySlug = new Map<string, { title: string; thumbnail_url: string; kind: string }>();
   if (slugsMissingManga.length > 0) {
     const mangas = await prisma.manga.findMany({
       where: { slug: { in: slugsMissingManga } },
-      select: { source: true, slug: true, title: true, thumbnail_url: true },
+      select: { source: true, slug: true, title: true, thumbnail_url: true, kind: true },
     });
     for (const m of mangas) {
-      mangaBySlug.set(`${m.source}\0${m.slug}`, { title: m.title, thumbnail_url: m.thumbnail_url });
+      mangaBySlug.set(`${m.source}\0${m.slug}`, {
+        title: m.title,
+        thumbnail_url: m.thumbnail_url,
+        kind: m.kind,
+      });
     }
   }
 
-  // Logged-in reads overlay is_read/last_page_read from this account's own progress —
-  // the shared chapter row's columns belong to the anonymous state, not any one account.
+  // Logged-in reads overlay is_read/last_page_read/last_position_sec from this account's
+  // own progress — the shared chapter row's columns belong to the anonymous state, not any
+  // one account.
   const chapterIds = rows.map((r) => r.chapter_id).filter((id): id is string => !!id);
-  const stateByChapter = new Map<string, { is_read: boolean; last_page_read: number }>();
+  const stateByChapter = new Map<
+    string,
+    { is_read: boolean; last_page_read: number; last_position_sec: number }
+  >();
   const accountLibraryIds = new Set<string>();
   if (user_id && chapterIds.length > 0) {
     const states = await prisma.user_chapter_state.findMany({
       where: { user_id, chapter_id: { in: chapterIds } },
+      select: {
+        chapter_id: true,
+        is_read: true,
+        last_page_read: true,
+        last_position_sec: true,
+      },
     });
     for (const s of states) {
-      stateByChapter.set(s.chapter_id, { is_read: s.is_read, last_page_read: s.last_page_read });
+      stateByChapter.set(s.chapter_id, {
+        is_read: s.is_read,
+        last_page_read: s.last_page_read,
+        last_position_sec: s.last_position_sec,
+      });
     }
   }
   if (user_id) {
@@ -71,6 +93,13 @@ const getHistory = async (user_id?: string, page: { limit?: number; offset?: num
   return rows.map((row) => {
     const fallback = mangaBySlug.get(`${row.source}\0${row.manga_slug}`);
     const overlay = row.chapter_id ? stateByChapter.get(row.chapter_id) : undefined;
+    const kind = isContentKind(row.manga?.kind)
+      ? row.manga.kind
+      : isContentKind(fallback?.kind)
+        ? fallback.kind
+        : row.source.startsWith('aniyomi-')
+          ? 'anime'
+          : 'manga';
     return {
       id: row.id,
       source: row.source,
@@ -82,6 +111,7 @@ const getHistory = async (user_id?: string, page: { limit?: number; offset?: num
         : false,
       manga_slug: row.manga_slug,
       source_manga_id: row.source_manga_id ?? undefined,
+      kind,
       chapter_id: row.chapter_id ?? undefined,
       source_chapter_key: row.chapter?.source_chapter_key ?? undefined,
       pages_read: row.pages_read,
@@ -98,6 +128,10 @@ const getHistory = async (user_id?: string, page: { limit?: number; offset?: num
       name: row.chapter?.name ?? undefined,
       is_read: user_id ? (overlay?.is_read ?? false) : (row.chapter?.is_read ?? undefined),
       last_page_read: user_id ? (overlay?.last_page_read ?? 0) : (row.chapter?.last_page_read ?? 0),
+      last_position_sec: user_id
+        ? (overlay?.last_position_sec ?? 0)
+        : (row.chapter?.last_position_sec ?? 0),
+      duration_sec: row.chapter?.duration_sec ?? null,
       page_count: row.chapter?.page_count ?? 0,
     };
   });
@@ -276,7 +310,7 @@ const addHistoryBatch = async (
 };
 
 const getHistoryByMangaSlug = async (manga_slug: string, user_id?: string, source?: string) => {
-  return await prisma.history.findMany({
+  const rows = await prisma.history.findMany({
     where: {
       manga_slug: manga_slug,
       ...(source ? { source } : {}),
@@ -292,10 +326,37 @@ const getHistoryByMangaSlug = async (manga_slug: string, user_id?: string, sourc
           name: true,
           is_read: true,
           last_page_read: true,
+          last_position_sec: true,
+          duration_sec: true,
           page_count: true,
         },
       },
     },
+  });
+  if (!user_id || rows.length === 0) return rows;
+
+  const chapterIds = rows
+    .map((r) => r.chapter?.id)
+    .filter((id): id is string => typeof id === 'string');
+  if (chapterIds.length === 0) return rows;
+
+  const states = await prisma.user_chapter_state.findMany({
+    where: { user_id, chapter_id: { in: chapterIds } },
+    select: { chapter_id: true, is_read: true, last_page_read: true, last_position_sec: true },
+  });
+  const byChapter = new Map(states.map((s) => [s.chapter_id, s]));
+  return rows.map((row) => {
+    if (!row.chapter) return row;
+    const state = byChapter.get(row.chapter.id);
+    return {
+      ...row,
+      chapter: {
+        ...row.chapter,
+        is_read: state?.is_read ?? false,
+        last_page_read: state?.last_page_read ?? 0,
+        last_position_sec: state?.last_position_sec ?? 0,
+      },
+    };
   });
 };
 

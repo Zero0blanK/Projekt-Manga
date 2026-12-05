@@ -50,6 +50,20 @@ export const SUPPORTED_EXTENSION_API_VERSION = 1;
  * hostname the source's code is permitted to reach, checked by the parent process
  * before any outbound request the sandboxed code makes is actually performed.
  */
+const allowedHostSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3)
+  .max(253)
+  .refine(
+    (h) =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(h) &&
+      !h.endsWith('.localhost') &&
+      !/^\d+(?:\.\d+){3}$/.test(h),
+    'Allowed host must be a valid public domain name (no wildcards, single labels, or IP literals)',
+  );
+
 export const extensionListingEntrySchema = z.object({
   source_key: z.string().trim().min(1).max(100),
   /** Language editions belonging to the same source, scoped to their repository. */
@@ -62,7 +76,7 @@ export const extensionListingEntrySchema = z.object({
   version: z.string().trim().min(1).max(50),
   entry_url: z.string().trim().url(),
   base_url: z.string().trim().url(),
-  allowed_hosts: z.array(z.string().trim().min(1)).min(1).max(20),
+  allowed_hosts: z.array(allowedHostSchema).min(1).max(20),
   isNSFW: z.boolean(),
 
   /**

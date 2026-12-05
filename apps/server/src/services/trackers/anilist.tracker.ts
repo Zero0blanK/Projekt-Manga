@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ServiceUnavailableError, UpstreamError } from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
@@ -128,9 +128,13 @@ const exchangeCode = async (code: string, _codeVerifier: string): Promise<Tracke
   };
 };
 
+const mediaTypeOf = (kind: ContentKind = 'manga'): 'ANIME' | 'MANGA' =>
+  kind === 'anime' ? 'ANIME' : 'MANGA';
+
 const searchMedia = async (
   accessToken: string,
   query: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
   const data = await graphqlRequest<{
     Page: {
@@ -142,16 +146,16 @@ const searchMedia = async (
     };
   }>(
     accessToken,
-    `query ($search: String) {
+    `query ($search: String, $type: MediaType) {
       Page(perPage: 10) {
-        media(search: $search, type: MANGA) {
+        media(search: $search, type: $type) {
           id
           title { romaji english }
           coverImage { medium }
         }
       }
     }`,
-    { search: query },
+    { search: query, type: mediaTypeOf(kind) },
   );
 
   return data.Page.media.map((m) => ({
@@ -164,6 +168,7 @@ const searchMedia = async (
 const getProgress = async (
   accessToken: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
   const data = await graphqlRequest<{
     Media: {
@@ -176,12 +181,12 @@ const getProgress = async (
     };
   }>(
     accessToken,
-    `query ($id: Int) {
-      Media(id: $id, type: MANGA) {
+    `query ($id: Int, $type: MediaType) {
+      Media(id: $id, type: $type) {
         mediaListEntry { status progress scoreRaw updatedAt }
       }
     }`,
-    { id: Number(mediaId) },
+    { id: Number(mediaId), type: mediaTypeOf(kind) },
   );
 
   const entry = data.Media.mediaListEntry;
@@ -203,6 +208,7 @@ const updateProgress = async (
   accessToken: string,
   mediaId: string,
   progress: number,
+  _kind: ContentKind = 'manga',
 ): Promise<void> => {
   await graphqlRequest(
     accessToken,
@@ -217,6 +223,7 @@ const updateStatus = async (
   accessToken: string,
   mediaId: string,
   status: string,
+  _kind: ContentKind = 'manga',
 ): Promise<void> => {
   await graphqlRequest(
     accessToken,
@@ -227,7 +234,12 @@ const updateStatus = async (
   );
 };
 
-const updateScore = async (accessToken: string, mediaId: string, score: number): Promise<void> => {
+const updateScore = async (
+  accessToken: string,
+  mediaId: string,
+  score: number,
+  _kind: ContentKind = 'manga',
+): Promise<void> => {
   await graphqlRequest(
     accessToken,
     `mutation ($mediaId: Int, $scoreRaw: Int) {
@@ -255,9 +267,10 @@ const FROM_SHELF: Record<ShelfStatus, string> = {
   DROPPED: 'DROPPED',
 };
 
-const mapToShelfStatus = (nativeStatus: string): ShelfStatus | null =>
+const mapToShelfStatus = (nativeStatus: string, _kind: ContentKind = 'manga'): ShelfStatus | null =>
   TO_SHELF[nativeStatus] ?? null;
-const mapFromShelfStatus = (shelf: ShelfStatus): string => FROM_SHELF[shelf];
+const mapFromShelfStatus = (shelf: ShelfStatus, _kind: ContentKind = 'manga'): string =>
+  FROM_SHELF[shelf];
 
 const isConfigured = (): boolean =>
   !!process.env.ANILIST_CLIENT_ID &&
@@ -267,6 +280,7 @@ const isConfigured = (): boolean =>
 const anilistTracker: TrackerAdapter = {
   label: 'AniList',
   authKind: 'oauth',
+  supportedKinds: ['manga', 'anime'],
   isConfigured,
   getAuthUrl,
   exchangeCode,

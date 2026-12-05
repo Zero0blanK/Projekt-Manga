@@ -4,14 +4,16 @@ import { useLatest } from '@/lib/use-latest';
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import type { FilterValue } from '@projekt-manga/types';
+import { isContentKind, type ContentKind, type FilterValue } from '@projekt-manga/types';
+import { sourceKindOf } from '@/lib/content-kinds';
 import {
+  useMangaLibrary,
   useSources,
   useSourceBrowsePaged,
   useSourceFilters,
   useSourceCapabilities,
 } from '@/lib/library-store';
-import { toDisplaySource, type DisplaySource } from '@/lib/manga-data';
+import { toDisplaySource, type DisplaySource, type Manga } from '@/lib/manga-data';
 import { SourceResultCard } from '@/components/discover/popular-section';
 import { useVisibleSourceResults } from '@/lib/library-titles';
 import { readBrowseSnapshot, saveBrowseSnapshot, type BrowseSnapshot } from '@/lib/browse-state';
@@ -22,7 +24,7 @@ import { isChallengeRequired } from '@/lib/source-browser';
 import { countActiveFilters, genreFilterValues, type FilterValues } from '@/lib/filter-values';
 import { Search, Filter, X } from 'lucide-react';
 import { MangaGrid } from '@/components/manga-grid';
-import { MangaGridSkeleton } from '@/components/skeletons';
+import { EmptyState, ErrorState, PosterGridSkeleton } from '@/components/media';
 import { LoadError } from '@/components/load-error';
 import { useInstalledExtensions } from '@/lib/extensions-store';
 import { installedExtensionFor } from '@projekt-manga/types';
@@ -58,22 +60,41 @@ export function DiscoverBrowsePage({
   /** Numbers the first three unfiltered results — only meaningful for a ranking. */
   showRankBadges?: boolean;
 }) {
+  const searchParams = useSearchParams();
+  const rawKind = searchParams.get('kind');
+  const requestedKind: ContentKind | undefined = isContentKind(rawKind) ? rawKind : undefined;
   const {
     sources,
     loading: sourcesLoading,
     error: sourcesError,
     refresh: refreshSources,
-  } = useSources('manga');
+  } = useSources(requestedKind);
   const { installed } = useInstalledExtensions();
+  const { manga: library } = useMangaLibrary();
   const [privacy] = useContentPrivacy();
-  const displaySources: DisplaySource[] = sources
-    .map(toDisplaySource)
-    .filter(
-      (source) =>
-        !privacy.hideAdult ||
-        !isAdultSource(installedExtensionFor(installed, source.id)?.content_rating, source.isNSFW),
-    );
-  const searchParams = useSearchParams();
+  const displaySources = useMemo<DisplaySource[]>(
+    () =>
+      sources
+        .map(toDisplaySource)
+        .filter(
+          (source) =>
+            !privacy.hideAdult ||
+            !isAdultSource(
+              installedExtensionFor(installed, source.id)?.content_rating,
+              source.isNSFW,
+            ),
+        ),
+    [sources, installed, privacy.hideAdult],
+  );
+  const libraryIndex = useMemo(() => {
+    const map = new Map<string, Manga>();
+    for (const entry of library) {
+      if (entry.inLibrary) {
+        map.set(`${entry.source}\0${entry.slug}`, entry);
+      }
+    }
+    return map;
+  }, [library]);
   const requestedSource = searchParams.get('source');
   // A genre pill on a title's page: that source's titles in the genre. Held until the
   // source's filters arrive, so a default list isn't fetched only to be replaced.
@@ -136,6 +157,8 @@ export function DiscoverBrowsePage({
   }, [displaySourceIds, fallbackFor]);
 
   const active = displaySources.find((s) => s.id === sourceId);
+  const resolvedKind: ContentKind = requestedKind ?? (active ? sourceKindOf(active) : 'manga');
+  const discoverHref = `/discover?kind=${encodeURIComponent(resolvedKind)}`;
   const {
     capabilities,
     loading: capabilitiesLoading,
@@ -367,7 +390,7 @@ export function DiscoverBrowsePage({
   return (
     <div className={PAGE_FRAME}>
       <PageHeader
-        back={<BackLink href="/discover">Back to Discover</BackLink>}
+        back={<BackLink href={discoverHref}>Back to Discover</BackLink>}
         // Reflects the chosen ranking rather than always claiming the default title.
         title={query ? `Results for “${query}”` : (activeSortLabel ?? defaultTitle)}
         description={
@@ -527,7 +550,7 @@ export function DiscoverBrowsePage({
                     : 'Install a source to start browsing.'}
                 </p>
                 <Link
-                  href="/discover"
+                  href={discoverHref}
                   className="mt-4 inline-block text-sm text-primary pointer-coarse:min-h-11"
                 >
                   {sources.length ? 'Back to Discover' : 'Browse sources'}
@@ -537,34 +560,47 @@ export function DiscoverBrowsePage({
           </div>
         )}
         {(loading || capabilitiesLoading) && items.length === 0 ? (
-          <MangaGridSkeleton />
+          <PosterGridSkeleton respectGridSize />
         ) : (
           // A restored visit mounts every card the reader had already scrolled through:
           // the grid otherwise reveals large lists in chunks, and a page only one chunk
           // tall can't scroll back down to where they were.
           <MangaGrid revealAtLeast={restorable ? restorable.items.length : 0}>
-            {visibleItems.map((m, i) => (
-              <div key={`${m.source}-${m.id}`} className="relative">
-                {/* Rank badges only make sense on an unfiltered, unsearched ranking. */}
-                {showRankBadges && i < 3 && !query && !sortValue && activeFilterCount === 0 && (
-                  <span className="absolute -left-2 -top-2 z-10 grid h-6 w-6 place-items-center rounded-full bg-primary text-[10px] font-bold text-primary-foreground shadow-glow">
-                    #{i + 1}
-                  </span>
-                )}
-                <SourceResultCard sourceId={m.source} item={m} />
-              </div>
-            ))}
+            {visibleItems.map((m, i) => {
+              const libraryEntry =
+                (m.slug ? libraryIndex.get(`${m.source}\0${m.slug}`) : undefined) ??
+                libraryIndex.get(`${m.source}\0${m.id}`) ??
+                null;
+              return (
+                <SourceResultCard
+                  key={`${m.source}-${m.id}`}
+                  sourceId={m.source}
+                  item={m}
+                  kind={resolvedKind}
+                  libraryEntry={libraryEntry}
+                  priority={i < 6}
+                  rank={
+                    showRankBadges && i < 3 && !query && !sortValue && activeFilterCount === 0
+                      ? i + 1
+                      : undefined
+                  }
+                />
+              );
+            })}
           </MangaGrid>
         )}
 
         {/* A failed source is distinct from one with nothing to show: "no titles match"
             would wrongly send the reader to adjust filters. */}
         {!loading && error !== null && items.length === 0 && (
-          <div className="mt-12 rounded-2xl border border-destructive/40 bg-destructive/5 p-8 text-center">
-            <p className="text-sm font-medium text-foreground">Couldn&apos;t reach this source</p>
-            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-              {error instanceof ApiError ? error.message : "Couldn't load titles from this source."}
-            </p>
+          <ErrorState
+            className="mt-12"
+            title="Couldn't reach this source"
+            message={
+              error instanceof ApiError ? error.message : "Couldn't load titles from this source."
+            }
+            onRetry={retry}
+          >
             {isChallengeRequired(error) && active && (
               <SourceChallengeNotice
                 sourceId={active.id}
@@ -572,14 +608,7 @@ export function DiscoverBrowsePage({
                 onPassed={retry}
               />
             )}
-            <button
-              type="button"
-              onClick={retry}
-              className="mt-4 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent"
-            >
-              Try again
-            </button>
-          </div>
+          </ErrorState>
         )}
 
         {!loading &&
@@ -588,14 +617,15 @@ export function DiscoverBrowsePage({
           supportsBrowse &&
           error === null &&
           items.length === 0 && (
-            <div className="mt-12 rounded-2xl border border-border/60 bg-surface/40 p-8 text-center">
-              <EmptyIcon className="mx-auto h-8 w-8 text-muted-foreground" />
-              <p className="mt-2 text-sm text-muted-foreground">
-                {query
+            <EmptyState
+              className="mt-12"
+              icon={EmptyIcon}
+              description={
+                query
                   ? `No titles found for “${query}” on this source.`
-                  : 'No titles match these filters.'}
-              </p>
-            </div>
+                  : 'No titles match these filters.'
+              }
+            />
           )}
 
         <div ref={sentinelRef} className="h-1" />

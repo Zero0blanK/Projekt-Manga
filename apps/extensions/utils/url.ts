@@ -4,17 +4,22 @@ export function toAbsoluteUrl(url: string, baseUrl: string): string {
     return '';
   }
 
-  if (url.startsWith('http://') || url.startsWith('https://')) {
-    return url;
+  const trimmed = url.trim();
+  if (/^(?:data|javascript|vbscript|blob):/i.test(trimmed)) {
+    return '';
   }
 
-  if (url.startsWith('//')) {
-    return `https:${url}`;
+  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    return trimmed;
   }
 
-  if (url.startsWith('/')) {
-    return `${baseUrl}${url}`;
+  if (trimmed.startsWith('//')) {
+    return `https:${trimmed}`;
   }
 
-  return `${baseUrl}/${url}`;
+  if (trimmed.startsWith('/')) {
+    return `${baseUrl}${trimmed}`;
+  }
+
+  return `${baseUrl}/${trimmed}`;
 }

@@ -119,7 +119,7 @@ function extractChapterKey(url: string): string {
 }
 
 function parseChapterNumber(rawName: string, fallback: number): number {
-  const parsed = Number.parseFloat(rawName.match(/[\d.]+/)?.[0] || '');
+  const parsed = Number.parseFloat(rawName.match(/\d+(?:\.\d+)?/)?.[0] || '');
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 

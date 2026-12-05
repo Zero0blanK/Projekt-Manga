@@ -71,6 +71,7 @@ router.get(
 );
 router.post(
   '/local/download',
+  requireAdmin,
   run(() => localTranslation.download()),
 );
 /** Deletes the models. They are the server's, shared by every reader, so only its admin. */

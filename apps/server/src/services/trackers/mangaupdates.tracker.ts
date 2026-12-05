@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ValidationError } from '../../utils/customErrors.js';
 import { requestWithRetry, statusOf, toCredentialError, toTrackerError } from './httpRetry.js';
 import type {
@@ -177,22 +177,33 @@ const connectWithCredentials = async (credentials: TrackerCredentials): Promise<
   };
 };
 
+function assertMangaOnly(kind: ContentKind = 'manga'): void {
+  if (kind !== 'manga') {
+    throw new ValidationError('MangaUpdates only supports manga tracking');
+  }
+}
+
 const searchMedia = async (
   accessToken: string,
   query: string,
-): Promise<TrackerMediaSearchResult[]> =>
-  mapMangaUpdatesSearch(
+  kind: ContentKind = 'manga',
+): Promise<TrackerMediaSearchResult[]> => {
+  assertMangaOnly(kind);
+  return mapMangaUpdatesSearch(
     await api<MangaUpdatesSearchResponse>('post', accessToken, '/series/search', {
       search: query,
       stype: 'title',
       perpage: 10,
     }),
   );
+};
 
 const getProgress = async (
   accessToken: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
+  assertMangaOnly(kind);
   const entry = await getEntry(accessToken, mediaId);
   if (!entry) return null;
   const rating = await getOrNull<{ rating: number }>(
@@ -202,16 +213,35 @@ const getProgress = async (
   return mapMangaUpdatesEntry(entry, rating);
 };
 
-const updateProgress = (accessToken: string, mediaId: string, progress: number) =>
-  saveEntry(accessToken, mediaId, { status: { chapter: progress } });
+const updateProgress = async (
+  accessToken: string,
+  mediaId: string,
+  progress: number,
+  kind: ContentKind = 'manga',
+) => {
+  assertMangaOnly(kind);
+  await saveEntry(accessToken, mediaId, { status: { chapter: progress } });
+};
 
-const updateStatus = async (accessToken: string, mediaId: string, status: string) => {
+const updateStatus = async (
+  accessToken: string,
+  mediaId: string,
+  status: string,
+  kind: ContentKind = 'manga',
+) => {
+  assertMangaOnly(kind);
   const list_id = Number(status);
   if (!Number.isInteger(list_id)) return;
   await saveEntry(accessToken, mediaId, { list_id });
 };
 
-const updateScore = async (accessToken: string, mediaId: string, score: number) => {
+const updateScore = async (
+  accessToken: string,
+  mediaId: string,
+  score: number,
+  kind: ContentKind = 'manga',
+) => {
+  assertMangaOnly(kind);
   const path = `/series/${encodeURIComponent(String(seriesId(mediaId)))}/rating`;
   if (score <= 0) {
     await api('delete', accessToken, path);
@@ -239,6 +269,7 @@ const FROM_SHELF: Record<ShelfStatus, string> = {
 const mangaUpdatesTracker: TrackerAdapter = {
   label: 'MangaUpdates',
   authKind: 'password',
+  supportedKinds: ['manga'],
   isConfigured: () => true,
   connectWithCredentials,
   searchMedia,

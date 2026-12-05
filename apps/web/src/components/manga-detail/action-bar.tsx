@@ -3,7 +3,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { watchHref } from '@/lib/watch';
+import { metaOf } from '@/lib/content-kinds';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
 import { SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
@@ -82,29 +82,16 @@ function ContinueReadingLink({ manga }: { manga: Manga }) {
   // answer from there must not hide the one the page was given.
   const local = localPosition?.id === manga.id ? localPosition : null;
   const position = local?.currentChapter !== undefined ? local : manga;
-  const hasProgress = position.currentChapter !== undefined;
-  const startChapter = position.currentChapter ?? 1;
-  const pageParam = position.currentPage ? `&page=${position.currentPage}` : '';
-
-  if (manga.kind === 'anime') {
-    return (
-      <Link
-        href={watchHref(manga.id)}
-        className="flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90"
-      >
-        <Play className="h-4 w-4 fill-current" />
-        {hasProgress ? 'Continue Watching' : 'Start Watching'}
-      </Link>
-    );
-  }
+  const at = { unit: position.currentChapter, page: position.currentPage };
+  const meta = metaOf(manga);
 
   return (
     <Link
-      href={`/reader/${manga.id}?ch=${startChapter}${pageParam}`}
+      href={meta.resumeHref(manga.id, at)}
       className="flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90"
     >
       <Play className="h-4 w-4 fill-current" />
-      {hasProgress ? `Continue Ch. ${startChapter}` : 'Start Reading'}
+      {meta.resumeLabel(at)}
     </Link>
   );
 }
@@ -117,6 +104,7 @@ function ContinueReadingLink({ manga }: { manga: Manga }) {
 function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void }) {
   const router = useRouter();
   const { shelf } = useLibraryState();
+  const meta = metaOf(manga);
   const shelfStatus = shelf[manga.id];
   const [removing, setRemoving] = useState(false);
 
@@ -145,7 +133,7 @@ function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void 
       libraryActions.setShelf(manga.id, status),
       "Couldn't move this title — it's been restored.",
     );
-    const label = SHELF_OPTIONS.find((o) => o.value === status)?.label;
+    const label = meta.shelfLabels[status];
     toast({ description: `${manga.title} moved to ${label}` });
   };
 
@@ -168,9 +156,7 @@ function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void 
         }`}
       >
         <BookPlus className="h-4 w-4" />
-        {shelfStatus
-          ? (SHELF_OPTIONS.find((o) => o.value === shelfStatus)?.label ?? 'In Library')
-          : 'No shelf'}
+        {shelfStatus ? (meta.shelfLabels[shelfStatus] ?? 'In Library') : 'No shelf'}
         <ChevronDown className="h-3.5 w-3.5 opacity-50" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
@@ -180,7 +166,7 @@ function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void 
             onSelect={() => setShelf(o.value)}
             className={o.value === shelfStatus ? 'text-primary' : ''}
           >
-            {o.label}
+            {meta.shelfLabels[o.value]}
           </DropdownMenuItem>
         ))}
         {shelfStatus && (
@@ -224,13 +210,14 @@ function BookmarkButton({ manga }: { manga: Manga }) {
       onClick={toggleBookmark}
       aria-pressed={isBookmarked}
       aria-label={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
+      title={isBookmarked ? 'Remove bookmark' : 'Bookmark'}
       className={`grid h-10 w-10 place-items-center rounded-full border transition ${
         isBookmarked
           ? 'border-primary/50 bg-primary/10 text-primary'
           : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
       }`}
     >
-      <Bookmark className={`h-4 w-4 ${isBookmarked ? 'fill-current' : ''}`} />
+      <Bookmark aria-hidden="true" className={`h-4 w-4 ${isBookmarked ? 'fill-current' : ''}`} />
     </button>
   );
 }
@@ -245,6 +232,10 @@ function DownloadMenu({
    * already on screen. */
   knownChapters?: MangaChapterRecord[];
 }) {
+  const meta = metaOf(manga);
+  const unitLower = meta.unit.toLowerCase();
+  const unitsLower = meta.units.toLowerCase();
+  const unreadLower = meta.unreadLabel.toLowerCase();
   const [chapters, setChapters] = useState<MangaChapterRecord[]>(knownChapters ?? []);
   const { data: allDownloads, error: downloadsError } = useDownloads();
   const downloads = useMemo(
@@ -274,9 +265,9 @@ function DownloadMenu({
   }, [downloadsError]);
 
   const unreadChapters = chapters.filter((c) => !c.is_read);
-  // A single downloaded chapter doesn't mean the manga is available offline — the button
-  // only reads as "done" once every chapter is, and shows a count while partway there.
-  // Matched by the source's key: on a source preview these chapters have no row ids.
+  // A single downloaded unit doesn't mean the title is available offline — the button
+  // only reads as "done" once every unit is, and shows a count while partway there.
+  // Matched by the source's key: on a source preview these units have no row ids.
   const completedKeys = new Set(
     downloads.filter((d) => d.status === 'COMPLETED').map((d) => d.source_chapter_key),
   );
@@ -318,13 +309,13 @@ function DownloadMenu({
         toast({
           description:
             mode === 'all'
-              ? `Queued all ${chapters.length} chapters for download`
-              : `Queued ${unreadChapters.length} unread chapter${unreadChapters.length === 1 ? '' : 's'} for download`,
+              ? `Queued all ${chapters.length} ${chapters.length === 1 ? unitLower : unitsLower} for download`
+              : `Queued ${unreadChapters.length} ${unreadLower} ${unreadChapters.length === 1 ? unitLower : unitsLower} for download`,
         });
         refreshDownloads();
         refreshDownloadStore();
       })
-      .catch(() => toast({ description: "Some chapters couldn't be queued — try again" }));
+      .catch(() => toast({ description: `Some ${unitsLower} couldn't be queued — try again` }));
   };
 
   return (
@@ -333,15 +324,17 @@ function DownloadMenu({
         aria-pressed={fullyDownloaded}
         aria-label={
           fullyDownloaded
-            ? 'All chapters downloaded — download options'
+            ? `All ${unitsLower} downloaded — download options`
             : partiallyDownloaded
-              ? `${completedCount} of ${chapters.length} chapters downloaded — download options`
+              ? `${completedCount} of ${chapters.length} ${unitsLower} downloaded — download options`
               : 'Download'
         }
         title={
-          partiallyDownloaded
-            ? `${completedCount} of ${chapters.length} chapters downloaded`
-            : undefined
+          fullyDownloaded
+            ? `All ${unitsLower} downloaded`
+            : partiallyDownloaded
+              ? `${completedCount} of ${chapters.length} ${unitsLower} downloaded`
+              : 'Download'
         }
         className={`relative grid h-10 w-10 place-items-center rounded-full border transition ${
           fullyDownloaded || partiallyDownloaded
@@ -349,7 +342,11 @@ function DownloadMenu({
             : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
         }`}
       >
-        {fullyDownloaded ? <Check className="h-4 w-4" /> : <Download className="h-4 w-4" />}
+        {fullyDownloaded ? (
+          <Check aria-hidden="true" className="h-4 w-4" />
+        ) : (
+          <Download aria-hidden="true" className="h-4 w-4" />
+        )}
         {partiallyDownloaded && (
           <span className="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground">
             {completedCount}
@@ -358,10 +355,10 @@ function DownloadMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuItem onSelect={() => queueDownload('all')}>
-          Download all chapters ({chapters.length})
+          Download all {unitsLower} ({chapters.length})
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => queueDownload('unread')}>
-          Download unread ({unreadChapters.length})
+          Download {unreadLower} ({unreadChapters.length})
         </DropdownMenuItem>
         {downloads.length > 0 && (
           <DropdownMenuItem onSelect={() => queueDownload('remove')} className="text-destructive">
@@ -387,9 +384,10 @@ function ShareButton({ manga }: { manga: Manga }) {
       type="button"
       onClick={share}
       aria-label="Share"
+      title="Share"
       className="grid h-10 w-10 place-items-center rounded-full border border-border/60 bg-surface/60 text-foreground hover:bg-surface"
     >
-      <Share2 className="h-4 w-4" />
+      <Share2 aria-hidden="true" className="h-4 w-4" />
     </button>
   );
 }
@@ -443,6 +441,7 @@ export function MangaActionBar({
   /** Chapters the caller already has, to skip a redundant fetch. */
   knownChapters?: MangaChapterRecord[];
 }) {
+  const meta = metaOf(manga);
   return (
     <>
       <ContinueReadingLink manga={manga} />
@@ -453,7 +452,9 @@ export function MangaActionBar({
         <AddToLibraryButton manga={manga} onAdded={onAdded} />
       )}
       <BookmarkButton manga={manga} />
-      <DownloadMenu manga={manga} knownChapters={knownChapters} />
+      {meta.supportsChapterDownloads && (
+        <DownloadMenu manga={manga} knownChapters={knownChapters} />
+      )}
       <TrackerLinkButton manga={manga} />
       {manga.inLibrary && <SourceSwitch manga={manga} />}
       <ShareButton manga={manga} />

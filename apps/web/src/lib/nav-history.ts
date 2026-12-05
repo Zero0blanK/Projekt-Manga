@@ -9,8 +9,40 @@
  */
 const KEY = 'projekt-manga:nav:previous';
 const NAVIGATED_KEY = 'projekt-manga:nav:navigated';
+const LAST_VISITED_KEY = 'projekt-manga:nav:last-visited';
+
+let lastVisitedPathMemory: string | null = null;
 
 export type PreviousLocation = { href: string; label: string };
+
+export function isPlayerOrReaderPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  return (
+    pathname.startsWith('/watch/') ||
+    pathname.startsWith('/reader/') ||
+    pathname.startsWith('/local-reader/')
+  );
+}
+
+export function setLastVisitedPath(pathname: string) {
+  lastVisitedPathMemory = pathname;
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(LAST_VISITED_KEY, pathname);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function getLastVisitedPath(): string | null {
+  if (lastVisitedPathMemory !== null) return lastVisitedPathMemory;
+  if (typeof window === 'undefined') return null;
+  try {
+    return sessionStorage.getItem(LAST_VISITED_KEY);
+  } catch {
+    return null;
+  }
+}
 
 /** Records that at least one in-app navigation has happened this session, so a screen can
  * tell "go back" (safe, and keeps the history stack tidy) from "there's nothing behind
@@ -38,6 +70,7 @@ const LABELS: Array<{ match: (path: string) => boolean; label: string }> = [
   { match: (p) => p.startsWith('/discover/popular'), label: 'Popular' },
   { match: (p) => p.startsWith('/discover/latest'), label: 'Latest' },
   { match: (p) => p.startsWith('/discover/preview'), label: 'details' },
+  { match: (p) => p.startsWith('/anime/discover'), label: 'details' },
   { match: (p) => p.startsWith('/discover'), label: 'Discover' },
   { match: (p) => p.startsWith('/bookmarks'), label: 'Bookmarks' },
   { match: (p) => p.startsWith('/history'), label: 'History' },
@@ -54,8 +87,9 @@ export function labelForPath(pathname: string): string {
 
 export function setPreviousLocation(href: string) {
   if (typeof window === 'undefined') return;
+  const pathname = href.split('?')[0];
+  if (isPlayerOrReaderPath(pathname)) return;
   try {
-    const pathname = href.split('?')[0];
     sessionStorage.setItem(
       KEY,
       JSON.stringify({ href, label: labelForPath(pathname) } satisfies PreviousLocation),
@@ -80,8 +114,10 @@ export function forgetPreviousLocationIfEnteredDirectly() {
     fromApp = false;
   }
   if (fromApp) return;
+  lastVisitedPathMemory = null;
   try {
     sessionStorage.removeItem(KEY);
+    sessionStorage.removeItem(LAST_VISITED_KEY);
   } catch {
     /* storage unavailable — nothing was recorded either */
   }

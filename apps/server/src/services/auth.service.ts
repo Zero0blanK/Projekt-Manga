@@ -1,19 +1,12 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
 import { SESSION_COOKIE_NAME, type DevicePlatform } from '@projekt-manga/types';
+import prisma from '../configs/prisma.config.js';
 import userRepository from '../repositories/user.repository.js';
 import sessionRepository from '../repositories/session.repository.js';
 import deviceRepository from '../repositories/device.repository.js';
-import mangaRepository from '../repositories/manga.repository.js';
-import chapterRepository from '../repositories/chapter.repository.js';
-import libraryRepository from '../repositories/library.repository.js';
-import { isShelfStatus } from '@projekt-manga/types';
-import categoryRepository from '../repositories/category.repository.js';
-import historyRepository from '../repositories/history.repository.js';
-import userLibraryRepository from '../repositories/userLibrary.repository.js';
-import userMangaStateRepository from '../repositories/userMangaState.repository.js';
-import userChapterStateRepository from '../repositories/userChapterState.repository.js';
-import userMangaCategoryRepository from '../repositories/userMangaCategory.repository.js';
+import { isContentKind, isShelfStatus } from '@projekt-manga/types';
+import { canonicalCategoryKey } from '../repositories/category.repository.js';
 import {
   DuplicateResourceError,
   ForbiddenError,
@@ -73,54 +66,175 @@ function toPublicUser(user: {
   };
 }
 
-/** One-time bulk copy of the shared anonymous state onto a brand-new account — only ever
+/** One-time atomic copy of the shared anonymous state onto a brand-new account — only ever
  * runs for the very first account this server has had (see register's isFirstAccount
  * check), so the person who's been using the app anonymously doesn't lose their library
- * the moment they create an account. Categories are copied into the account's own list. Every write here goes through each domain's own
- * claimFromAnonymous, which is skipDuplicates-safe, so a retry after a partial failure
- * can't double-claim. */
+ * the moment they create an account.
+ *
+ * Runs inside a single Prisma transaction so a mid-claim failure rolls back everything
+ * cleanly (in particular, anonymous `history` rows can never be half-claimed and then
+ * cascade-deleted when rolling back the user row). */
 const claimExistingAnonymousData = async (user_id: string) => {
-  const [libraryMangaIds, mangaStates, chaptersWithState, anonymousCategories] = await Promise.all([
-    mangaRepository.listLibraryMangaIds(),
-    libraryRepository.getAll(),
-    chapterRepository.listChaptersWithState(),
-    categoryRepository.getAnonymousCategoriesWithAssignments(),
-  ]);
+  await prisma.$transaction(
+    async (tx) => {
+      const [
+        libraryMangas,
+        mangaStates,
+        chaptersWithState,
+        anonymousCategories,
+        anonymousOverrides,
+        anonymousLinks,
+        anonymousChannels,
+        anonymousTranslation,
+      ] = await Promise.all([
+        tx.manga.findMany({ where: { in_library: true }, select: { id: true } }),
+        tx.manga_library.findMany(),
+        tx.chapter.findMany({
+          where: {
+            OR: [
+              { is_read: true },
+              { last_page_read: { gt: 0 } },
+              { last_position_sec: { gt: 0 } },
+              { is_bookmark: true },
+            ],
+          },
+          select: {
+            id: true,
+            is_read: true,
+            is_bookmark: true,
+            last_page_read: true,
+            last_position_sec: true,
+          },
+        }),
+        tx.category.findMany({
+          where: { user_id: null },
+          include: { manga_category: { select: { manga_id: true } } },
+        }),
+        Promise.resolve(tx.manga_override?.findMany?.({ where: { user_id: null } })).then(
+          (r) => r ?? [],
+        ),
+        Promise.resolve(tx.manga_link?.findMany?.({ where: { user_id: null } })).then(
+          (r) => r ?? [],
+        ),
+        Promise.resolve(tx.notification_channel?.findMany?.({ where: { user_id: null } })).then(
+          (r) => r ?? [],
+        ),
+        Promise.resolve(tx.translation_setting?.findFirst?.({ where: { user_id: null } })).then(
+          (r) => r ?? null,
+        ),
+      ]);
 
-  const categoryAssignments: { manga_id: string; category_id: string }[] = [];
-  for (const { name, manga_category } of anonymousCategories) {
-    const own = await categoryRepository.findOrCreateByName(name, user_id);
-    for (const { manga_id } of manga_category) {
-      categoryAssignments.push({ manga_id, category_id: own.id });
-    }
-  }
+      const categoryAssignments: { user_id: string; manga_id: string; category_id: string }[] = [];
+      for (const { name, kind, manga_category } of anonymousCategories) {
+        const resolvedKind = isContentKind(kind) ? kind : 'manga';
+        const key = canonicalCategoryKey(name);
+        let own = await tx.category.findFirst({
+          where: { user_id, kind: resolvedKind, key },
+        });
+        if (!own) {
+          own = await tx.category.create({
+            data: { user_id, kind: resolvedKind, key, name: name.trim() },
+          });
+        }
+        for (const { manga_id } of manga_category) {
+          categoryAssignments.push({ user_id, manga_id, category_id: own.id });
+        }
+      }
 
-  await Promise.all([
-    userLibraryRepository.claimFromAnonymous(user_id, libraryMangaIds),
-    userMangaStateRepository.claimFromAnonymous(
-      user_id,
-      mangaStates.map((s) => ({
-        manga_id: s.manga_id,
-        is_bookmarked: s.is_bookmarked,
-        // The column is a String under SQLite, so what comes back is `string | null`.
-        // Anything not in the known set is treated as "no shelf" rather than trusted
-        // through — the alternative is a cast that would let bad data spread silently.
-        shelf_status: isShelfStatus(s.shelf_status) ? s.shelf_status : null,
-        notification_read: s.notification_read,
-      })),
-    ),
-    userChapterStateRepository.claimFromAnonymous(
-      user_id,
-      chaptersWithState.map((c) => ({
-        chapter_id: c.id,
-        is_read: c.is_read,
-        is_bookmark: c.is_bookmark,
-        last_page_read: c.last_page_read,
-      })),
-    ),
-    userMangaCategoryRepository.claimFromAnonymous(user_id, categoryAssignments),
-    historyRepository.claimAllAnonymous(user_id),
-  ]);
+      if (libraryMangas.length > 0) {
+        await tx.user_library.createMany({
+          data: libraryMangas.map((m) => ({ user_id, manga_id: m.id })),
+        });
+      }
+
+      if (mangaStates.length > 0) {
+        await tx.user_manga_state.createMany({
+          data: mangaStates.map((s) => ({
+            user_id,
+            manga_id: s.manga_id,
+            is_bookmarked: s.is_bookmarked,
+            shelf_status: isShelfStatus(s.shelf_status) ? s.shelf_status : null,
+            notification_read: s.notification_read,
+          })),
+        });
+      }
+
+      if (chaptersWithState.length > 0) {
+        await tx.user_chapter_state.createMany({
+          data: chaptersWithState.map((c) => ({
+            user_id,
+            chapter_id: c.id,
+            is_read: c.is_read,
+            is_bookmark: c.is_bookmark,
+            last_page_read: c.last_page_read,
+            ...(c.last_position_sec !== undefined
+              ? { last_position_sec: c.last_position_sec }
+              : {}),
+          })),
+        });
+      }
+
+      if (categoryAssignments.length > 0) {
+        await tx.user_manga_category.createMany({ data: categoryAssignments });
+      }
+
+      if (anonymousOverrides.length > 0) {
+        await tx.manga_override.createMany({
+          data: anonymousOverrides.map((o) => ({
+            manga_id: o.manga_id,
+            user_id,
+            title: o.title,
+            author: o.author,
+            description: o.description,
+            status: o.status,
+            cover_path: o.cover_path,
+            anilist_id: o.anilist_id,
+          })),
+        });
+      }
+
+      if (anonymousLinks.length > 0) {
+        await tx.manga_link.createMany({
+          data: anonymousLinks.map((l) => ({
+            user_id,
+            primary_id: l.primary_id,
+            linked_id: l.linked_id,
+            priority: l.priority,
+          })),
+        });
+      }
+
+      if (anonymousChannels.length > 0) {
+        await tx.notification_channel.createMany({
+          data: anonymousChannels.map((ch) => ({
+            user_id,
+            kind: ch.kind,
+            name: ch.name,
+            target_encrypted: ch.target_encrypted,
+            enabled: ch.enabled,
+          })),
+        });
+      }
+
+      if (anonymousTranslation) {
+        await tx.translation_setting.create({
+          data: {
+            id: `user:${user_id}`,
+            user_id,
+            provider: anonymousTranslation.provider,
+            url: anonymousTranslation.url,
+            key_encrypted: anonymousTranslation.key_encrypted,
+          },
+        });
+      }
+
+      await tx.history.updateMany({
+        where: { user_id: null },
+        data: { user_id, sync_updated_at: new Date() },
+      });
+    },
+    { timeout: 30_000 },
+  );
 };
 
 /** `REGISTRATION=closed` leaves sign-up to the server's own machine or an `ADMIN_TOKEN`
@@ -159,9 +273,11 @@ const register = async (body: RegisterBody, fromHost: boolean, userAgent?: strin
     try {
       await claimExistingAnonymousData(user.id);
     } catch (error) {
-      // Without this the account would exist with none of the library it was meant to
-      // take over, and registering again would only say the email is taken. Removing it
-      // lets the person simply try again; the claim is idempotent.
+      // Belt-and-suspenders: release any history rows before deleting the user so
+      // `history.user` ON DELETE CASCADE can never destroy anonymous reading history.
+      await prisma.history
+        .updateMany({ where: { user_id: user.id }, data: { user_id: null } })
+        .catch(() => undefined);
       await userRepository.deleteById(user.id).catch(() => undefined);
       throw error;
     }

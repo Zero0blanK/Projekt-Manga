@@ -139,7 +139,13 @@ const mergeIncoming = async (
 
 const claimFromAnonymous = async (
   user_id: string,
-  rows: { chapter_id: string; is_read: boolean; is_bookmark: boolean; last_page_read: number }[],
+  rows: {
+    chapter_id: string;
+    is_read: boolean;
+    is_bookmark: boolean;
+    last_page_read: number;
+    last_position_sec?: number;
+  }[],
 ) => {
   if (rows.length === 0) return;
   const existing = await prisma.user_chapter_state.findMany({

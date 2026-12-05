@@ -20,3 +20,5 @@ export * from './sourceNetwork.js';
 export * from './notificationChannel.js';
 export * from './translate.js';
 export * from './suwayomi.js';
+export * from './torrent.js';
+export * from './animeMetadata.js';

@@ -1,14 +1,18 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { getAllMangaLinks, type HistoryEntry } from '@projekt-manga/api-client';
+import { CONTENT_KIND_VALUES, isContentKind, type ContentKind } from '@projekt-manga/types';
 import type { Manga } from '@/lib/manga-data';
-import type { ContentKind } from '@projekt-manga/types';
+import { KIND_META, kindOf } from '@/lib/content-kinds';
+import { DEFAULT_CATEGORY_KIND, categoryMembersForKind } from '@/lib/category-names';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { useAppState, useSetting } from '@/lib/app-store';
 import { SHOW_RECENTLY_UPDATED } from '@/lib/library-layout';
-import { filters, shelfOf as resolveShelf } from '@/components/library/constants';
+import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
+import { filtersForKind, shelfOf as resolveShelf } from '@/components/library/constants';
 import { FilterPills } from '@/components/library/filter-pills';
 import { ViewToggle } from '@/components/library/view-toggle';
 import { SortMenu } from '@/components/library/sort-menu';
@@ -36,23 +40,72 @@ import { useHistory } from '@/lib/shared-queries';
 import { useQuery } from '@tanstack/react-query';
 import { queryClient, queryKeys } from '@/lib/query-client';
 
+export const LIBRARY_KIND_STORAGE_KEY = 'library-kind';
+
+/** Reads the last-used Library kind from localStorage, falling back to the default kind. */
+export function readRememberedLibraryKind(): ContentKind {
+  if (typeof window === 'undefined') return DEFAULT_CATEGORY_KIND;
+  try {
+    const stored = window.localStorage.getItem(LIBRARY_KIND_STORAGE_KEY);
+    return isContentKind(stored) ? stored : DEFAULT_CATEGORY_KIND;
+  } catch {
+    return DEFAULT_CATEGORY_KIND;
+  }
+}
+
+export function rememberLibraryKind(kind: ContentKind): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LIBRARY_KIND_STORAGE_KEY, kind);
+  } catch {
+    // Storage may be unavailable in private browsing.
+  }
+}
+
 const progressOf = (m: Manga) => m.progress ?? 0;
 const unreadOf = (m: Manga) => Math.max(0, m.chapters - Math.round((m.progress ?? 0) * m.chapters));
 
-/** The library, of one kind: manga at `/`, anime at `/anime`. */
-export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {}) {
+/** The unified library at `/`, showing one media kind at a time via `?kind=`. */
+export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } = {}) {
+  const router = useRouter();
+  const [kind, setKind] = useState<ContentKind>(initialKind ?? DEFAULT_CATEGORY_KIND);
+  const [explicitUrlKind, setExplicitUrlKind] = useState<ContentKind | null>(initialKind ?? null);
+  const meta = KIND_META[kind];
   const showRecentlyUpdated = useSetting(SHOW_RECENTLY_UPDATED, false) === true;
   // Settings › Appearance › Library page.
   const showStats = useSetting('showLibraryStats', true) !== false;
-  // The hero opens the manga reader, so the anime library goes without it.
   const continueSetting = useSetting('showContinueReading', true) !== false;
-  const showContinueReading = kind === 'manga' && continueSetting;
+  const showContinueReading = meta.continueHero && continueSetting;
   const [filter, setFilter] = useState<string>('all');
   const { user, loading: sessionLoading } = useCurrentUser();
   const owner = user?.id ?? 'anonymous';
   const [selected, setSelected] = useState<string[]>([]);
   const [actionsRequest, setActionsRequest] = useState(0);
   const [density] = useProfilePreference('library-density', parseDensity, 'comfortable');
+
+  // Read `?kind=` from location rather than `useSearchParams()` so `/` can render without a
+  // Suspense boundary and stays hydration-safe; also sync on browser Back/Forward.
+  const syncKindFromLocation = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const urlKind = new URLSearchParams(window.location.search).get('kind');
+    if (isContentKind(urlKind)) {
+      setKind(urlKind);
+      setExplicitUrlKind(urlKind);
+      rememberLibraryKind(urlKind);
+    } else if (initialKind) {
+      setKind(initialKind);
+      setExplicitUrlKind(initialKind);
+    } else {
+      setExplicitUrlKind(null);
+      setKind(readRememberedLibraryKind());
+    }
+  }, [initialKind]);
+
+  useEffect(() => {
+    syncKindFromLocation();
+    window.addEventListener('popstate', syncKindFromLocation);
+    return () => window.removeEventListener('popstate', syncKindFromLocation);
+  }, [syncKindFromLocation]);
 
   // Linked sources: reading on one counts as reading its library entry. A failed link
   // lookup just leaves history as it is, and failed history only costs the featured card.
@@ -80,19 +133,88 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
   const sort = useAppState((s) => s.sort);
   const sortDir = useAppState((s) => s.sortDir);
   const view = useAppState((s) => s.view);
-  const categoryMembers = useAppState((s) => s.categoryMembers);
+  const categoryMembers = useAppState((s) => categoryMembersForKind(s, kind));
   const { manga: wholeLibrary, loading, filling, error: libraryError, refresh } = useMangaLibrary();
+
+  const countByKind = useMemo(() => {
+    const counts = Object.fromEntries(CONTENT_KIND_VALUES.map((k) => [k, 0])) as Record<
+      ContentKind,
+      number
+    >;
+    for (const item of wholeLibrary) {
+      const itemKind = kindOf(item);
+      counts[itemKind] = (counts[itemKind] ?? 0) + 1;
+    }
+    return counts;
+  }, [wholeLibrary]);
+
+  const nonEmptyKinds = useMemo(
+    () => CONTENT_KIND_VALUES.filter((k) => countByKind[k] > 0),
+    [countByKind],
+  );
+
+  // If only one kind has titles and no other kind was explicitly requested in the URL,
+  // avoid stranding the user on an empty remembered kind when the switch is hidden.
+  useEffect(() => {
+    if (loading || explicitUrlKind !== null) return;
+    if (nonEmptyKinds.length === 1 && countByKind[kind] === 0) {
+      setKind(nonEmptyKinds[0]);
+      setFilter('all');
+      setSelected([]);
+    }
+  }, [loading, explicitUrlKind, nonEmptyKinds, countByKind, kind]);
+
+  const showKindSwitch =
+    nonEmptyKinds.length > 1 ||
+    (explicitUrlKind !== null && !nonEmptyKinds.includes(explicitUrlKind));
+
+  const kindOptions: SegmentedTabOption<ContentKind>[] = useMemo(
+    () =>
+      CONTENT_KIND_VALUES.map((value) => ({
+        value,
+        label: KIND_META[value].label,
+        icon: KIND_META[value].icon,
+        count: countByKind[value],
+      })),
+    [countByKind],
+  );
+
+  const changeKind = (next: ContentKind) => {
+    if (next === kind) return;
+    setKind(next);
+    setExplicitUrlKind(next);
+    setFilter('all');
+    setSelected([]);
+    rememberLibraryKind(next);
+    if (typeof window !== 'undefined') {
+      const search = new URLSearchParams(window.location.search);
+      search.set('kind', next);
+      const nextUrl = `${window.location.pathname}?${search.toString()}`;
+      if (typeof router.replace === 'function') {
+        router.replace(nextUrl, { scroll: false });
+      } else {
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+  };
+
   const mangaLibrary = useMemo(
-    () => wholeLibrary.filter((m) => (m.kind ?? 'manga') === kind),
+    () => wholeLibrary.filter((m) => kindOf(m) === kind),
     [wholeLibrary, kind],
   );
   const { shelf, bookmarks } = useLibraryState();
+
+  const kindBookmarkCount = useMemo(() => {
+    const ids = new Set(mangaLibrary.map((m) => m.id));
+    return bookmarks.filter((id) => ids.has(id)).length;
+  }, [bookmarks, mangaLibrary]);
 
   const shelfOf = (m: Manga) => resolveShelf(m, shelf);
 
   const reading = mangaLibrary.filter((m) => shelfOf(m) === 'reading');
 
-  const isShelfFilter = filter === 'all' || filters.some((f) => f.value === filter);
+  const kindFilters = useMemo(() => filtersForKind(kind), [kind]);
+  const isShelfFilter = filter === 'all' || kindFilters.some((f) => f.value === filter);
 
   // When each title was last opened, for the "Last Read" sort. Titles never read sort last.
   const lastReadAt = useMemo(() => {
@@ -123,7 +245,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
   const visible = useMemo(() => {
     const list = mangaLibrary.filter((m) => {
       if (onlyUnread && unreadOf(m) === 0) return false;
-      if (onlyDownloaded && !downloadedIds.has(m.id)) return false;
+      if (meta.supportsChapterDownloads && onlyDownloaded && !downloadedIds.has(m.id)) return false;
       if (!passesLibraryFilters(m, libraryFilters)) return false;
       if (isShelfFilter) return filter === 'all' || resolveShelf(m, shelf) === filter;
       return (categoryMembers[filter] ?? []).includes(m.id);
@@ -151,6 +273,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
     lastReadAt,
     onlyUnread,
     onlyDownloaded,
+    meta.supportsChapterDownloads,
     libraryFilters,
     downloadedIds,
   ]);
@@ -179,15 +302,27 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
         }, null)
       : null;
 
+  const unitsLower = meta.units.toLowerCase();
+
   return (
     <div className="flex min-w-0">
       <div className={`${PAGE_FRAME} flex-1`}>
+        {showKindSwitch && (
+          <div className="mb-4">
+            <SegmentedTabs
+              label="Media kind"
+              options={kindOptions}
+              value={kind}
+              onChange={changeKind}
+            />
+          </div>
+        )}
         {/* The shelves and categories lead the page; the title and the list's controls
             (sort, filters, view, update, more) share the row below, controls on the right. */}
-        <FilterPills filter={filter} onChange={setFilter} />
+        <FilterPills filter={filter} onChange={setFilter} kind={kind} />
         <div className="mt-6 sm:mt-8">
           <PageHeader
-            title={kind === 'anime' ? 'Anime' : 'Library'}
+            title={meta.libraryTitle}
             description={
               // Counts of 0 while the library is still arriving (slow on a slow connection)
               // read as an empty library.
@@ -207,7 +342,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
                     href="/bookmarks"
                     className="text-foreground underline decoration-border underline-offset-4 hover:text-primary"
                   >
-                    {bookmarks.length} bookmarked
+                    {kindBookmarkCount} bookmarked
                   </Link>
                 </p>
               )
@@ -216,7 +351,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
               // Only the list's own controls; places elsewhere (bookmarks, upcoming, migrate,
               // local comics) are in the More menu.
               <div className="-mx-4 flex max-w-[calc(100%+2rem)] items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:max-w-full sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden [&>*]:shrink-0">
-                <SortMenu />
+                <SortMenu kind={kind} />
                 {mangaLibrary.length > 0 && (
                   <LibraryFilterMenu
                     library={mangaLibrary}
@@ -224,45 +359,41 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
                     onChange={setLibraryFilters}
                     quick={[
                       {
-                        label: 'Unread',
-                        description: 'Show only titles with unread chapters',
+                        label: meta.unreadLabel,
+                        description: `Show only titles with ${meta.unreadLabel.toLowerCase()} ${unitsLower}`,
                         on: onlyUnread,
                         set: setOnlyUnread,
                       },
-                      {
-                        label: 'Downloaded',
-                        description: 'Show only titles with downloaded chapters',
-                        on: onlyDownloaded,
-                        set: setOnlyDownloaded,
-                      },
+                      ...(meta.supportsChapterDownloads
+                        ? [
+                            {
+                              label: 'Downloaded',
+                              description: `Show only titles with downloaded ${unitsLower}`,
+                              on: onlyDownloaded,
+                              set: setOnlyDownloaded,
+                            },
+                          ]
+                        : []),
                     ]}
                   />
                 )}
                 <ViewToggle />
                 {/* With nothing in the library there is nothing to update; finding a first title
-                is the one useful next step. */}
-                {kind === 'anime' && (
+                is the one useful next step. A kind whose Discover isn't in the navigation
+                keeps the way there in view regardless. */}
+                {(mangaLibrary.length === 0 || !meta.discoverInNav) && (
                   <Link
-                    href="/anime/discover"
+                    href={meta.discoverHref}
                     className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
                   >
-                    Discover anime
+                    {meta.findLabel}
                   </Link>
                 )}
-                {mangaLibrary.length > 0 ? (
-                  <UpdateLibraryButton />
-                ) : (
-                  kind === 'manga' && (
-                    <Link
-                      href="/discover"
-                      className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground"
-                    >
-                      Find manga
-                    </Link>
-                  )
+                {mangaLibrary.length > 0 && <UpdateLibraryButton />}
+                {meta.hasReadingGoal && historyRows && (
+                  <ReadingGoalProgress history={historyRows} compact />
                 )}
-                {historyRows && <ReadingGoalProgress history={historyRows} compact />}
-                <LibraryMoreMenu library={mangaLibrary} />
+                <LibraryMoreMenu library={mangaLibrary} kind={kind} />
               </div>
             }
           />
@@ -279,12 +410,13 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
           setSelected={setSelected}
           refresh={refresh}
           actionsRequest={actionsRequest}
+          kind={kind}
         />
 
         <div className="mt-10">
           <div className="mb-4 flex items-baseline justify-between">
             <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-              {filters.find((f) => f.value === filter)?.label ?? filter} Titles
+              {kindFilters.find((f) => f.value === filter)?.label ?? filter} Titles
             </h3>
             <span className="text-xs text-muted-foreground">
               {loading ? 'Loading…' : `Showing ${visible.length}`}
@@ -300,11 +432,8 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
           ) : !loading && mangaLibrary.length === 0 ? (
             <EmptyState>
               Your library is empty — add a title from{' '}
-              <Link
-                href={kind === 'anime' ? '/anime/discover' : '/discover'}
-                className="text-primary hover:opacity-80"
-              >
-                {kind === 'anime' ? 'Discover anime' : 'Discover'}
+              <Link href={meta.discoverHref} className="text-primary hover:opacity-80">
+                {meta.discoverLabel}
               </Link>{' '}
               to get started.
             </EmptyState>
@@ -322,7 +451,9 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
               }}
               onContextOpen={() => setSelected([])}
               density={density}
+              kind={kind}
               resetKey={[
+                kind,
                 filter,
                 sort,
                 sortDir,
@@ -337,7 +468,7 @@ export function LibraryPageClient({ kind = 'manga' }: { kind?: ContentKind } = {
       </div>
 
       {/* Settings › Library › Show Recently Updated; off unless turned on. */}
-      {showRecentlyUpdated && <RecentlyUpdatedRail />}
+      {showRecentlyUpdated && <RecentlyUpdatedRail kind={kind} />}
     </div>
   );
 }

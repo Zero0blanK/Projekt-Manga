@@ -105,9 +105,7 @@ describe('loading the library', () => {
         throw new DOMException('Aborted', 'AbortError');
       },
     );
-    await expect(
-      fetchLibraryProgressively(client, new AbortController().signal),
-    ).rejects.toThrow();
+    await expect(fetchLibraryProgressively(client, new AbortController().signal)).rejects.toThrow();
     expect(ids(client)).toEqual(['a']);
     expect(saved.filling).toBe(true);
 

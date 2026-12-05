@@ -153,10 +153,19 @@ export const getEpisodeStreams = async (
     `/source/${encode(sourceId)}/episode/${encode(episodeId)}/streams`,
     { query: { manga_slug: mangaSlug }, signal, timeoutMs: sourceTimeout(sourceId) },
   );
-  const absolute = (path: string) =>
-    buildApiUrl('/source/media-proxy', {
+  const absolute = (path: string) => {
+    if (path.startsWith('/api/torrents/stream/')) {
+      const parsed = new URL(path, 'http://ticket.invalid');
+      const query: Record<string, string> = {};
+      parsed.searchParams.forEach((value, key) => {
+        query[key] = value;
+      });
+      return buildApiUrl(parsed.pathname.slice('/api'.length), query);
+    }
+    return buildApiUrl('/source/media-proxy', {
       t: new URL(path, 'http://ticket.invalid').searchParams.get('t') ?? '',
     });
+  };
   return {
     streams: result.streams.map((stream) => ({ ...stream, url: absolute(stream.url) })),
     subtitles: (result.subtitles ?? []).map((track) => ({ ...track, url: absolute(track.url) })),

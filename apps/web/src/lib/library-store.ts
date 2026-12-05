@@ -23,7 +23,14 @@ import {
   type UpdateLibraryStatePayload,
 } from '@projekt-manga/api-client';
 import { toast } from '@/hooks/use-toast';
-import type { Mangas, MangaFilter, FilterValue, SourceCapabilities } from '@projekt-manga/types';
+import type {
+  ContentKind,
+  Mangas,
+  MangaFilter,
+  FilterValue,
+  SourceCapabilities,
+} from '@projekt-manga/types';
+import { sourceKindOf } from './content-kinds';
 import { fromMangaListItem, type Manga } from './manga-data';
 import type { ShelfStatus } from './app-store';
 import { queryClient, queryKeys } from './query-client';
@@ -113,20 +120,16 @@ export function useMangaLibrary() {
   };
 }
 
-/** Whether a source serves anime: an anime engine source, or one that says so. */
-export const isAnimeSource = (source: { kind?: string; provider?: string }) =>
-  source.kind === 'anime' || source.provider === 'anime-engine';
-
-/** The installed sources; with `kind`, only those serving manga or only anime. Manga screens
- * (Discover, source switching, migration) ask for manga so anime never lands there. */
-export function useSources(kind?: 'manga' | 'anime') {
+/** The installed sources; with `kind`, only those serving that kind. Kinds never share a
+ * screen, so manga screens (Discover, source switching, migration) ask for manga. */
+export function useSources(kind?: ContentKind) {
   const hydrated = useHydrated();
   const { data, isPending, error, refetch } = useQuery({
     ...staticDataQueries.sources,
   });
   const all = hydrated ? (data ?? EMPTY_SOURCES) : EMPTY_SOURCES;
   const sources = useMemo(
-    () => (kind ? all.filter((source) => isAnimeSource(source) === (kind === 'anime')) : all),
+    () => (kind ? all.filter((source) => sourceKindOf(source) === kind) : all),
     [all, kind],
   );
 
@@ -203,13 +206,71 @@ export function useSourceBrowse(
 
   // Tagging happens here rather than in queryFn so the cached rows don't go stale when
   // the source list finishes loading after the catalog does.
-  const nameOf = (id: string) => sources.find((s) => s.id === id)?.name ?? id;
-  const items: TaggedMangas[] = mergeSourceResults([], data ?? []).map((m) => ({
-    ...m,
-    sourceName: nameOf(m.source),
-  }));
+  const items: TaggedMangas[] = useMemo(() => {
+    const names = new Map(sources.map((s) => [s.id, s.name]));
+    return mergeSourceResults([], data ?? []).map((m) => ({
+      ...m,
+      sourceName: names.get(m.source) ?? m.source,
+    }));
+  }, [data, sources]);
 
   return { items, loading: isFetching, error };
+}
+
+interface SourceBrowseCacheEntry {
+  items: Mangas[];
+  hasMore: boolean;
+  nextCursor?: string;
+  usedCursors: string[];
+  cachedAt: number;
+}
+
+const SOURCE_BROWSE_CACHE_MAX = 30;
+const SOURCE_BROWSE_CACHE_TTL_MS = 3 * 60_000;
+/** Tracks `queryClient.clear()` and `invalidateSourceDependentQueries()` so cached pages
+ * never outlive a test reset or an extension install/removal. */
+const SOURCE_BROWSE_CACHE_SENTINEL = ['source-browse', '__paged_cache_epoch__'] as const;
+const sourceBrowseCache = new Map<string, SourceBrowseCacheEntry>();
+
+function ensureSourceBrowseCacheValid(): void {
+  const state = queryClient.getQueryState(SOURCE_BROWSE_CACHE_SENTINEL);
+  if (!state || state.data !== true || state.isInvalidated) {
+    sourceBrowseCache.clear();
+  }
+}
+
+function readSourceBrowseCache(key: string): SourceBrowseCacheEntry | null {
+  ensureSourceBrowseCacheValid();
+  const entry = sourceBrowseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.cachedAt > SOURCE_BROWSE_CACHE_TTL_MS) {
+    sourceBrowseCache.delete(key);
+    return null;
+  }
+  // Refresh LRU recency.
+  sourceBrowseCache.delete(key);
+  sourceBrowseCache.set(key, entry);
+  return entry;
+}
+
+function writeSourceBrowseCache(
+  key: string,
+  entry: Omit<SourceBrowseCacheEntry, 'cachedAt'>,
+): void {
+  ensureSourceBrowseCacheValid();
+  queryClient.setQueryData(SOURCE_BROWSE_CACHE_SENTINEL, true);
+  sourceBrowseCache.delete(key);
+  sourceBrowseCache.set(key, { ...entry, cachedAt: Date.now() });
+  while (sourceBrowseCache.size > SOURCE_BROWSE_CACHE_MAX) {
+    const oldest = sourceBrowseCache.keys().next().value;
+    if (oldest === undefined) break;
+    sourceBrowseCache.delete(oldest);
+  }
+}
+
+/** Clears cached paged browse results (e.g. after source changes or in tests). */
+export function clearSourceBrowseCache(): void {
+  sourceBrowseCache.clear();
 }
 
 /**
@@ -277,6 +338,7 @@ export function useSourceBrowsePaged(
       setError(null);
       return;
     }
+    let bypassCache = false;
     if (pendingRestore.current) {
       const restored = pendingRestore.current;
       pendingRestore.current = null;
@@ -289,6 +351,32 @@ export function useSourceBrowsePaged(
         setHasMore(restored.hasMore);
         setNextCursor(restored.nextCursor);
         setLoadMoreError(false);
+        writeSourceBrowseCache(queryIdentity, {
+          items: currentItems.current,
+          hasMore: restored.hasMore,
+          nextCursor: restored.nextCursor,
+          usedCursors: [],
+        });
+        return;
+      }
+      // An invalid/legacy snapshot (e.g. pageable without a cursor) must refetch cleanly.
+      bypassCache = true;
+    }
+    if (!bypassCache) {
+      const cached = readSourceBrowseCache(queryIdentity);
+      if (cached) {
+        hasLoadedOnce.current = true;
+        requestId.current += 1;
+        currentItems.current = cached.items;
+        setItems(cached.items);
+        usedCursors.current = new Set(cached.usedCursors);
+        setItemsQueryIdentity(queryIdentity);
+        setHasMore(cached.hasMore);
+        setNextCursor(cached.nextCursor);
+        setLoading(false);
+        setLoadingMore(false);
+        setLoadMoreError(false);
+        setError(null);
         return;
       }
     }
@@ -315,6 +403,12 @@ export function useSourceBrowsePaged(
         setItemsQueryIdentity(queryIdentity);
         setHasMore(result.hasMore);
         setNextCursor(result.nextCursor);
+        writeSourceBrowseCache(queryIdentity, {
+          items: currentItems.current,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          usedCursors: [...usedCursors.current],
+        });
       })
       .catch((err) => {
         if (id !== requestId.current || controller.signal.aborted) return;
@@ -379,6 +473,12 @@ export function useSourceBrowsePaged(
           setHasMore(result.hasMore);
           setNextCursor(result.nextCursor);
           setLoadMoreError(false);
+          writeSourceBrowseCache(queryIdentity, {
+            items: merged,
+            hasMore: result.hasMore,
+            nextCursor: result.nextCursor,
+            usedCursors: [...cursors],
+          });
         })
         .catch((err) => {
           if (id !== requestId.current || controller.signal.aborted) return;
@@ -397,6 +497,7 @@ export function useSourceBrowsePaged(
       category,
       filters,
       query,
+      queryIdentity,
       nextCursor,
       hasMore,
       loadMoreError,
@@ -408,11 +509,12 @@ export function useSourceBrowsePaged(
 
   /** Re-runs the current query. Bound to the retry affordance on the browse page. */
   const retry = useCallback(() => {
+    sourceBrowseCache.delete(queryIdentity);
     hasLoadedOnce.current = false;
     pendingRestore.current = null;
     setError(null);
     setRetryToken((n) => n + 1);
-  }, []);
+  }, [queryIdentity]);
 
   return {
     items,
@@ -450,8 +552,10 @@ function requestCapabilities(sourceId: string, signal: AbortSignal): Promise<Sou
       const batch = new Map(capabilityRequests);
       capabilityRequests.clear();
       if (batch.size === 1) {
-        for (const done of batch.values().next().value!)
-          done(getSourceCapabilities(sourceId, signal));
+        const waiters = batch.values().next().value!;
+        // Share a single network call; only bind to a caller's AbortSignal when there is one caller.
+        const single = getSourceCapabilities(sourceId, waiters.length === 1 ? signal : undefined);
+        for (const done of waiters) done(single);
         return;
       }
       const all = getAllSourceCapabilities().catch(
@@ -502,7 +606,7 @@ const SHELF_TO_API: Record<ShelfStatus, ApiShelfStatus> = {
   dropped: 'DROPPED',
 };
 
-const SHELF_FROM_API: Record<ApiShelfStatus, ShelfStatus> = {
+export const SHELF_FROM_API: Record<ApiShelfStatus, ShelfStatus> = {
   READING: 'reading',
   COMPLETED: 'completed',
   ON_HOLD: 'on-hold',

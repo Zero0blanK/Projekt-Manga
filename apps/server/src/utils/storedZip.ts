@@ -25,7 +25,33 @@ const DOS_TIME = 0;
 const DOS_DATE = (0 << 9) | (1 << 5) | 1;
 
 async function write(out: Writable, chunk: Buffer): Promise<void> {
-  if (!out.write(chunk)) await once(out, 'drain');
+  if (out.destroyed || out.writableEnded) {
+    throw new Error('Client disconnected during CBZ export');
+  }
+  if (!out.write(chunk)) {
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        out.off('drain', onDrain);
+        out.off('close', onClose);
+        out.off('error', onError);
+      };
+      const onDrain = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error('Client disconnected during CBZ export'));
+      };
+      const onError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
+      out.once('drain', onDrain);
+      out.once('close', onClose);
+      out.once('error', onError);
+    });
+  }
 }
 
 export async function writeStoredZip(entries: StoredZipEntry[], out: Writable): Promise<void> {

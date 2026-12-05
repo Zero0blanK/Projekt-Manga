@@ -185,11 +185,21 @@ const setEpisodePosition = async (
 
     if (user_id) {
       await chapterRepository.setEpisodeDuration(chapter.id, duration_sec);
+      const previous = watched
+        ? await userChapterStateRepository.getEntry(user_id, chapter.id)
+        : null;
       const result = await userChapterStateRepository.upsert(user_id, chapter.id, {
         last_position_sec: position_sec,
         ...(watched ? { is_read: true } : {}),
       });
-      if (watched) await shareReadState(chapter.manga_id, [chapter.chapter_number], true, user_id);
+      if (watched) {
+        await shareReadState(chapter.manga_id, [chapter.chapter_number], true, user_id);
+        if (!previous?.is_read && chapter.manga_id) {
+          trackerService.pushProgressIfLinked(user_id, chapter.manga_id).catch((error) => {
+            console.error('[chapter.service] Tracker progress push failed:', error);
+          });
+        }
+      }
       return result;
     }
 

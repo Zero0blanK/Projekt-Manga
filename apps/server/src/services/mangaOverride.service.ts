@@ -33,6 +33,7 @@ const toView = (row: manga_override | null) =>
         description: row.description,
         status: row.status,
         has_cover: row.cover_path != null,
+        anilist_id: row.anilist_id,
         updated_at: row.updated_at,
       }
     : null;

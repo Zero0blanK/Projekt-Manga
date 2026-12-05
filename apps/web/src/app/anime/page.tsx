@@ -1,11 +1,6 @@
-import type { Metadata } from 'next';
-import { LibraryPageClient } from '../client';
+import { redirect } from 'next/navigation';
 
-export const metadata: Metadata = {
-  title: 'Anime — Projekt Manga',
-  description: 'The anime in your library.',
-};
-
+/** `/anime` is retired: the unified library at `/` holds every kind under `?kind=`. */
 export default function AnimeLibraryPage() {
-  return <LibraryPageClient kind="anime" />;
+  redirect('/?kind=anime');
 }

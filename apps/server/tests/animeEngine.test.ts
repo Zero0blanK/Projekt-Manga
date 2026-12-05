@@ -126,7 +126,12 @@ describe('an anime engine source', () => {
       { url: 'https://cdn/x.mp4', type: 'mp4', quality: undefined, headers: {} },
     ]);
     expect(result.subtitles).toEqual([
-      { url: 'https://cdn/en.srt', lang: 'English', format: 'srt' },
+      {
+        url: 'https://cdn/en.srt',
+        lang: 'English',
+        format: 'srt',
+        headers: { Referer: 'https://site/' },
+      },
     ]);
   });
 
@@ -224,5 +229,57 @@ describe('installing Aniyomi extensions', () => {
       installed_version: '16.11',
       version: '16.12',
     });
+  });
+
+  it('passes isNSFW through on anime SourceSummary entries', async () => {
+    prismaMock.installed_extension.findMany.mockResolvedValueOnce([]);
+    engine.mockResolvedValueOnce(
+      answer([
+        {
+          pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
+          name: 'AdultAnime',
+          version: '1.0',
+          lib: '16',
+          nsfw: true,
+          sources: [
+            {
+              id: '1001',
+              name: 'AdultSource',
+              lang: 'en',
+              baseUrl: 'https://adult.example',
+              supportsLatest: true,
+              pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
+            },
+          ],
+        },
+        {
+          pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
+          name: 'SafeAnime',
+          version: '1.0',
+          lib: '16',
+          nsfw: false,
+          sources: [
+            {
+              id: '1002',
+              name: 'SafeSource',
+              lang: 'en',
+              baseUrl: 'https://safe.example',
+              supportsLatest: false,
+              pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
+            },
+          ],
+        },
+      ]),
+    );
+
+    const res = await request(app).get('/api/source/sources');
+    expect(res.status).toBe(200);
+    const animeSources = (
+      res.body.data as Array<{ id: string; isNSFW: boolean; kind?: string }>
+    ).filter((item) => item.kind === 'anime');
+    expect(animeSources).toEqual([
+      expect.objectContaining({ id: 'aniyomi-1001', isNSFW: true, provider: 'anime-engine' }),
+      expect.objectContaining({ id: 'aniyomi-1002', isNSFW: false, provider: 'anime-engine' }),
+    ]);
   });
 });

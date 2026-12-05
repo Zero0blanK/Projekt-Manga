@@ -12,6 +12,7 @@
  * back to the parent rather than crashing the *parent* process.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { pathToFileURL } from 'node:url';
 import type {
   Source,
   SourceCapabilities,
@@ -178,7 +179,9 @@ function installFetchShim(): void {
       throw new TypeError(response.error);
     }
     const bodyBytes = Buffer.from(response.bodyBase64, 'base64');
-    return new Response(bodyBytes, {
+    const isNullBodyStatus =
+      response.status === 204 || response.status === 205 || response.status === 304;
+    return new Response(isNullBodyStatus ? null : bodyBytes, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
@@ -189,7 +192,7 @@ function installFetchShim(): void {
 }
 
 function pathToFileUrl(filePath: string): string {
-  return new URL(`file://${filePath.replace(/\\/g, '/')}`).href;
+  return pathToFileURL(filePath).href;
 }
 
 let sourcePromise: Promise<Source> | null = null;

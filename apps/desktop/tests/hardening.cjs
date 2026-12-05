@@ -362,7 +362,11 @@ test('source browser policy keeps cookies for allowed hosts only, on a local ser
   assert.throws(() => policy.startUrlFor('file:///etc/passwd', ['site.example']), /no usable/);
   assert.throws(() => policy.startUrlFor('javascript:alert(1)', ['site.example']), /no usable/);
 
-  assert.equal(policy.partitionFor('Manga.Site'), 'persist:source-browser-manga-site');
+  assert.match(
+    policy.partitionFor('Manga.Site'),
+    /^persist:source-browser-manga-site-[0-9a-f]{8}$/,
+  );
+  assert.notEqual(policy.partitionFor('foo.bar'), policy.partitionFor('foo-bar'));
   assert.notEqual(policy.partitionFor('a'), policy.partitionFor('b'));
 
   assert.equal(
@@ -969,4 +973,97 @@ test('state copied from the server is not pushed back as a new edit', async () =
     assert.equal(pending.manga_state.length, 0);
     assert.equal(pending.chapter_state.length, 0);
   });
+});
+
+test('window permission policy allows fullscreen on the app origin and denies it on foreign origins', () => {
+  let requestHandler = null;
+  let checkHandler = null;
+  class FakeBrowserWindow {
+    constructor() {
+      this.webContents = {
+        on() {},
+        setWindowOpenHandler() {},
+        getURL: () => WEB_URL,
+      };
+    }
+    setContentProtection() {}
+    once() {}
+    on() {}
+    isDestroyed() {
+      return false;
+    }
+  }
+  FakeBrowserWindow.getAllWindows = () => [];
+  FakeBrowserWindow.getFocusedWindow = () => null;
+
+  const electron = {
+    app: { isPackaged: false },
+    BrowserWindow: FakeBrowserWindow,
+    net: { fetch: async () => ({ body: { cancel: async () => {} } }) },
+    session: {
+      defaultSession: {
+        webRequest: { onHeadersReceived() {} },
+        setPermissionRequestHandler(fn) {
+          requestHandler = fn;
+        },
+        setPermissionCheckHandler(fn) {
+          checkHandler = fn;
+        },
+      },
+    },
+    shell: { openExternal: async () => {} },
+  };
+  const stubs = {
+    electron,
+    '../shared/config': {
+      resolveWebUrl: () => WEB_URL,
+      resolveApiUrl: () => 'http://localhost:4000/api',
+    },
+    './window-state': {
+      savedMainWindowBounds: () => null,
+      trackMainWindowState() {},
+    },
+    './app-lock': {
+      isAppLocked: () => false,
+      whenUnlocked() {},
+    },
+    './desktop-preferences': {
+      getDesktopPreferences: () => ({ hideFromCapture: false }),
+      setDesktopPreferences() {},
+    },
+  };
+  const originalLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (parent?.filename.endsWith(path.join('main', 'window.js')) && request in stubs) {
+      return stubs[request];
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  const windowPath = require.resolve('../dist/main/window.js');
+  delete require.cache[windowPath];
+  try {
+    const { createMainWindow } = require(windowPath);
+    createMainWindow({ startHidden: true });
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[windowPath];
+  }
+
+  assert.equal(typeof requestHandler, 'function');
+  assert.equal(typeof checkHandler, 'function');
+
+  const ask = (permission, url) => {
+    let granted = null;
+    requestHandler({ getURL: () => url }, permission, (allowed) => {
+      granted = allowed;
+    });
+    return granted;
+  };
+
+  assert.equal(ask('fullscreen', `${WEB_URL}/watch/anime-1`), true);
+  assert.equal(checkHandler(null, 'fullscreen', WEB_URL), true);
+  assert.equal(ask('fullscreen', 'https://evil.example/watch'), false);
+  assert.equal(checkHandler(null, 'fullscreen', 'https://evil.example'), false);
+  assert.equal(ask('geolocation', WEB_URL), false);
+  assert.equal(checkHandler(null, 'geolocation', WEB_URL), false);
 });

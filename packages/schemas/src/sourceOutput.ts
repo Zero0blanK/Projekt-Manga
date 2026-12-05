@@ -163,8 +163,17 @@ const httpUrl = z
   .url()
   .refine((value) => /^https?:\/\//i.test(value), 'Only http(s) URLs are playable');
 
+/** A server-signed torrent stream proxy path emitted by the built-in torrent source. */
+const signedTorrentStreamPath = z
+  .string()
+  .trim()
+  .regex(
+    /^\/api\/torrents\/stream\/[a-f0-9]{40}\/\d+\?t=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/,
+    'Invalid torrent stream path',
+  );
+
 export const sourceEpisodeStreamSchema = z.object({
-  url: httpUrl,
+  url: z.union([httpUrl, signedTorrentStreamPath]),
   type: z.enum(['hls', 'mp4']),
   quality: z.string().trim().max(40).optional().catch(undefined),
   // Dropped rather than rejected when malformed; the proxy picks the few it forwards.
@@ -180,6 +189,7 @@ export const sourceEpisodeStreamsSchema = z.object({
         url: httpUrl,
         lang: z.string().trim().min(1).max(40),
         format: z.enum(['vtt', 'srt']),
+        headers: z.record(z.string(), z.string().max(2048)).optional().catch(undefined),
       }),
     )
     .max(40)

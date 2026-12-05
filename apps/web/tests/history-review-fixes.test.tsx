@@ -16,6 +16,7 @@ vi.mock('@projekt-manga/api-client', () => ({
 }));
 vi.mock('@/lib/library-store', () => ({
   useMangaLibrary: () => ({ manga: [], loading: false }),
+  useSources: () => ({ sources: [], loading: false }),
 }));
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }));
 
@@ -72,8 +73,8 @@ describe('history recovery', () => {
       },
     ]);
     render(<HistoryPageClient />);
-    expect(await screen.findByText(/Couldn't load your reading history/)).toBeInTheDocument();
-    expect(screen.queryByText(/Nothing read yet/)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Couldn't load your history/)).toBeInTheDocument();
+    expect(screen.queryByText(/Nothing read or watched yet/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(await screen.findByText('Recovered title')).toBeInTheDocument();
   });
@@ -134,7 +135,7 @@ describe('history recovery', () => {
 
     const trigger = await screen.findByRole('button', { name: 'Clear history' });
     await user.click(trigger);
-    expect(await screen.findByRole('alertdialog', { name: 'Clear reading history' })).toBeVisible();
+    expect(await screen.findByRole('alertdialog', { name: 'Clear history' })).toBeVisible();
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(trigger).toHaveFocus());
