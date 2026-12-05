@@ -512,14 +512,14 @@ const api = createServer((request, response) => {
             index: index + 1,
             image_url: `https://example.invalid/fixture/${size}.png?page=${index + 1}`,
           })),
-          pagination: { limit: 100, offset: 0, total: shaped.length },
+          total: shaped.length,
         }
       : {
           items: [1, 2].map((index) => ({
             index,
             image_url: `https://example.invalid/page-${index}.jpg`,
           })),
-          pagination: { limit: 100, offset: 0, total: 2 },
+          total: 2,
         };
   }
   if (url.pathname === '/api/notification-channels' && request.method === 'GET')
@@ -527,6 +527,26 @@ const api = createServer((request, response) => {
   if (url.pathname === '/api/history' && request.method === 'GET') data = fixtureHistory;
   if (url.pathname === '/api/translate/status')
     data = { enabled: true, provider: 'libretranslate', source: 'ja' };
+  // No AniList match: the title page keeps the source's own details.
+  if (url.pathname === '/api/source/anime-metadata') data = null;
+  // Settings › Extensions shows the anime engine's state; the default `[]` has none.
+  if (url.pathname === '/api/anime-engine')
+    data = {
+      state: 'not-installed',
+      supported: true,
+      external: false,
+      version: null,
+      runtime: null,
+      update: null,
+      download: null,
+      error: null,
+      lastLines: [],
+      diskBytes: 0,
+      startWithServer: null,
+      autoUpdate: null,
+      repository: '',
+      licenses: [],
+    };
   if (url.pathname === '/api/translate' && request.method === 'POST') {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
@@ -1489,7 +1509,7 @@ try {
       .waitFor({ timeout: 30_000 });
     await page.goto(`${webUrl}/year`);
     await page
-      .getByRole('heading', { name: `Your ${new Date().getFullYear()} in manga` })
+      .getByRole('region', { name: `Your ${new Date().getFullYear()} in manga` })
       .waitFor({ timeout: 60_000 });
     await page.getByText('Smoke Manga 1').first().waitFor();
     assert.equal(

@@ -78,6 +78,7 @@ describe('animeMetadata.service', () => {
       cleanHtmlDescription('<p>Hero &amp; friends<br/>go on a <i>journey</i> &quot;now&quot;.</p>'),
     ).toBe('Hero & friends\ngo on a journey "now".');
     expect(cleanHtmlDescription('It&#039;s&nbsp;clean')).toBe("It's clean");
+    expect(cleanHtmlDescription('<<b>script>alert(1)</script>')).not.toContain('<');
     expect(cleanHtmlDescription('')).toBeNull();
     expect(cleanHtmlDescription(null)).toBeNull();
   });

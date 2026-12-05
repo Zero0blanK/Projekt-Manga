@@ -212,12 +212,13 @@ function decodeHtmlEntities(text: string): string {
 /** Strips HTML tags and entities from AniList descriptions into clean plain text. */
 export function cleanHtmlDescription(raw: string | null | undefined): string | null {
   if (!raw) return null;
-  const text = decodeHtmlEntities(
-    raw
-      .replace(/<\s*br\s*\/?\s*>/gi, '\n')
-      .replace(/<\/\s*p\s*>/gi, '\n\n')
-      .replace(/<[^>]+>/g, ''),
-  )
+  let stripped = raw.replace(/<\s*br\s*\/?\s*>/gi, '\n').replace(/<\/\s*p\s*>/gi, '\n\n');
+  // Repeat until stable, so no nesting trick can leave a tag behind.
+  for (let previous = ''; previous !== stripped;) {
+    previous = stripped;
+    stripped = stripped.replace(/<[^>]*>/g, '');
+  }
+  const text = decodeHtmlEntities(stripped)
     .replace(/\r\n/g, '\n')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
