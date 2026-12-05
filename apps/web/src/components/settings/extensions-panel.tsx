@@ -9,6 +9,7 @@ import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
 import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { ExtensionEngine } from '@/components/settings/extension-engine';
+import { AnimeExtensions } from '@/components/settings/anime-extensions';
 import { getExtensionEngine } from '@projekt-manga/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
@@ -159,7 +160,7 @@ export function ExtensionsPanel() {
                       </a>
                     )}
                     {repo.format === 'mihon' || repo.format === 'aniyomi' ? (
-                      <ApkRepositoryNote format={repo.format} />
+                      <ApkRepositoryNote format={repo.format} repositoryId={repo.id} />
                     ) : repo.fetchError ? (
                       <div className="mt-1 text-xs text-destructive">
                         Couldn&apos;t fetch listing: {repo.fetchError}
@@ -230,10 +231,16 @@ export function ExtensionsPanel() {
 
 /**
  * What an APK repository needs before its extensions can be used. Mihon ones are handed to
- * the extension engine and installed from Discover once it runs; Aniyomi (anime) ones need
- * an engine the app doesn't have yet, so they are kept until it does.
+ * the extension engine and installed from Discover once it runs; Aniyomi (anime) ones list
+ * their extensions here, installed into the anime engine.
  */
-function ApkRepositoryNote({ format }: { format: 'mihon' | 'aniyomi' }) {
+function ApkRepositoryNote({
+  format,
+  repositoryId,
+}: {
+  format: 'mihon' | 'aniyomi';
+  repositoryId: string;
+}) {
   const engine = useQuery(
     {
       // Shared with Settings › Extension engine, which keeps it current.
@@ -244,13 +251,7 @@ function ApkRepositoryNote({ format }: { format: 'mihon' | 'aniyomi' }) {
     },
     queryClient,
   );
-  if (format === 'aniyomi') {
-    return (
-      <div className="mt-1 text-xs text-muted-foreground">
-        Aniyomi anime extensions · saved for the anime engine, which isn&apos;t available yet
-      </div>
-    );
-  }
+  if (format === 'aniyomi') return <AnimeExtensions repositoryId={repositoryId} />;
   return (
     <div className="mt-1 text-xs text-muted-foreground">
       Mihon extensions ·{' '}

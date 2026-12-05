@@ -40,7 +40,8 @@ const sourceSummarySchema = z.object({
   lang: z.string(),
   base_url: z.string(),
   isNSFW: z.boolean(),
-  provider: z.enum(['extension', 'suwayomi']).optional(),
+  provider: z.enum(['extension', 'suwayomi', 'anime-engine']).optional(),
+  kind: z.enum(['manga', 'anime']).optional(),
   icon_url: z.string().nullable().optional(),
   // Only fields named here survive a round trip through the stored copy.
   repo: z.string().nullable().optional(),
@@ -56,6 +57,7 @@ const repositoryWithListingSchema = z.object({
   added_at: z.string(),
   last_fetched_at: z.string().nullable(),
   enabled: z.boolean(),
+  format: z.enum(['projekt', 'mihon', 'aniyomi']).optional(),
   sources: z.array(extensionListingEntrySchema),
   fetchError: z.string().nullable(),
 });
