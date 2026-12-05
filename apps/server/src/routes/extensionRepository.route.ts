@@ -5,6 +5,7 @@ import { requireAdmin } from '../middleware/admin.middleware.js';
 import {
   addExtensionRepositoryBodySchema,
   installExtensionBodySchema,
+  installAnimeExtensionBodySchema,
 } from '@projekt-manga/schemas';
 
 const router = express.Router();
@@ -22,6 +23,16 @@ router.post(
   extensionRepositoryController.refreshRepository,
 );
 router.delete('/repositories/:id', requireAdmin, extensionRepositoryController.deleteRepository);
+
+// Aniyomi anime extensions, run by the anime engine.
+router.get('/anime', extensionRepositoryController.listAnimeExtensions);
+router.post(
+  '/anime/install',
+  requireAdmin,
+  validateBody(installAnimeExtensionBodySchema),
+  extensionRepositoryController.installAnimeExtension,
+);
+router.delete('/anime/:pkg', requireAdmin, extensionRepositoryController.removeAnimeExtension);
 
 router.get('/installed', extensionRepositoryController.listInstalledExtensions);
 router.post(

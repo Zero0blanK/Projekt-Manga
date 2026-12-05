@@ -192,6 +192,27 @@ const fetchRepositoryIndex = async (
   };
 };
 
+/** A Mihon or Aniyomi repository's packages, read through the same guarded fetch. */
+export const fetchApkIndex = async (url: string) => {
+  let raw: Buffer;
+  try {
+    raw = await fetchWithSizeCap(url, MAX_INDEX_BYTES);
+  } catch {
+    throw new UpstreamError('Could not fetch the repository index');
+  }
+  const parsed = apkRepositoryIndexSchema.safeParse(
+    (() => {
+      try {
+        return JSON.parse(raw.toString('utf-8'));
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  if (!parsed.success) throw new ValidationError('The repository index is not an APK index');
+  return parsed.data;
+};
+
 const addRepository = async (url: string) => {
   const existing = await extensionRepositoryRepository.getRepositoryByUrl(url);
   if (existing) {

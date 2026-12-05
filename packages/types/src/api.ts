@@ -650,7 +650,9 @@ export interface SourceSummary {
   isNSFW: boolean;
   /** Where the source runs: an installed extension, or a connected Suwayomi server. Older
    * servers omit it, which means an extension. */
-  provider?: 'extension' | 'suwayomi';
+  provider?: 'extension' | 'suwayomi' | 'anime-engine';
+  /** What the source serves; absent means manga. */
+  kind?: 'manga' | 'anime';
   /** The source's own icon, for sources without an installed extension record. */
   icon_url?: string | null;
   /** A Suwayomi source: the repository its extension came from (its index address), when

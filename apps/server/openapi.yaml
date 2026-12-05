@@ -2407,6 +2407,55 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /extensions/anime:
+    get:
+      tags: [Extensions]
+      summary: Anime extensions the Aniyomi repositories offer, and what the anime engine has installed
+      description: >
+        engine is false when no anime engine is set up (ANIME_ENGINE_URL and
+        ANIME_ENGINE_TOKEN); available still lists what the repositories offer.
+      responses:
+        '200':
+          description: OK
+
+  /extensions/anime/install:
+    post:
+      tags: [Extensions]
+      summary: Install an Aniyomi extension into the anime engine
+      description: >
+        The APK is taken from the repository's own index (its apk/ folder), never from the
+        request, and the engine refuses an APK that is not the named anime package.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repository_id, pkg]
+              properties:
+                repository_id: { type: string }
+                pkg: { type: string }
+      responses:
+        '201':
+          description: Installed
+        '404':
+          description: No such Aniyomi repository, or it does not list the package
+        '502':
+          description: The anime engine refused or failed the install
+
+  /extensions/anime/{pkg}:
+    delete:
+      tags: [Extensions]
+      summary: Remove an anime extension from the anime engine
+      parameters:
+        - name: pkg
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Removed
+
   /extensions/installed:
     get:
       tags: [Extensions]

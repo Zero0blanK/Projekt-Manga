@@ -11,6 +11,16 @@ export const installExtensionBodySchema = z.object({
   /** Confirms the caller knows this repository is not signed by a key the operator trusts. */
   acknowledge_unsigned: z.boolean().optional(),
 });
+/** An Aniyomi package to install from an Aniyomi repository in the list. */
+export const installAnimeExtensionBodySchema = z.object({
+  repository_id: z.string().min(1).max(64),
+  pkg: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z0-9_]+)+$/)
+    .max(255),
+});
+export type InstallAnimeExtensionBody = z.infer<typeof installAnimeExtensionBodySchema>;
+
 /** Prefix of the 409 message returned when an install needs `acknowledge_unsigned`. */
 export const UNSIGNED_REPOSITORY_ERROR = 'Unsigned repository';
 export type InstallExtensionBody = z.infer<typeof installExtensionBodySchema>;
