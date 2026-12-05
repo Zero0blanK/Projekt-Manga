@@ -1,25 +1,42 @@
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import type { ShelfStatus } from '@/lib/app-store';
+import { KIND_META } from '@/lib/content-kinds';
 import type { Manga } from '@/lib/manga-data';
 
-export const filters: Array<{ label: string; value: 'all' | ShelfStatus }> = [
-  { label: 'All', value: 'all' },
-  { label: 'Reading', value: 'reading' },
-  { label: 'Completed', value: 'completed' },
-  { label: 'On Hold', value: 'on-hold' },
-  { label: 'Plan to Read', value: 'plan' },
-  { label: 'Dropped', value: 'dropped' },
-];
+const DEFAULT_KIND: ContentKind = CONTENT_KIND_VALUES[0];
 
-export const sorts = [
-  { value: 'latest', label: 'Latest Chapter' },
-  { value: 'title', label: 'Title' },
-  { value: 'rating', label: 'Rating' },
-  { value: 'progress', label: 'Progress' },
-  { value: 'lastRead', label: 'Last Read' },
-] as const;
+const SHELF_ORDER: readonly ShelfStatus[] = ['reading', 'completed', 'on-hold', 'plan', 'dropped'];
+
+export type LibraryFilterOption = { label: string; value: 'all' | ShelfStatus };
+
+export function filtersForKind(kind: ContentKind = DEFAULT_KIND): LibraryFilterOption[] {
+  const labels = KIND_META[kind].shelfLabels;
+  return [
+    { label: 'All', value: 'all' },
+    ...SHELF_ORDER.map((value) => ({ label: labels[value], value })),
+  ];
+}
+
+export type LibrarySortValue = 'latest' | 'title' | 'rating' | 'progress' | 'lastRead';
+export type LibrarySortOption = { value: LibrarySortValue; label: string };
+
+export function sortsForKind(kind: ContentKind = DEFAULT_KIND): LibrarySortOption[] {
+  const { latest, lastRead } = KIND_META[kind].sortLabels;
+  return [
+    { value: 'latest', label: latest },
+    { value: 'title', label: 'Title' },
+    { value: 'rating', label: 'Rating' },
+    { value: 'progress', label: 'Progress' },
+    { value: 'lastRead', label: lastRead },
+  ];
+}
+
+export const filters: LibraryFilterOption[] = filtersForKind(DEFAULT_KIND);
+
+export const sorts: readonly LibrarySortOption[] = sortsForKind(DEFAULT_KIND);
 
 /**
- * A manga's shelf, or null when it hasn't been put on one. Library membership and shelf
+ * A title's shelf, or null when it hasn't been put on one. Library membership and shelf
  * are separate: everything added shows under "All", and a shelf is an explicit extra
  * choice. Nothing is inferred, so untouched titles never appear under a shelf the user
  * didn't pick.

@@ -1,7 +1,7 @@
 import { Suspense } from 'react';
 import { Loader2 } from 'lucide-react';
 import { SourcePreviewShell } from '@/components/discover/source-preview-shell';
-import { MangaDetailHeaderSkeleton } from '@/components/skeletons';
+import { TitlePageSkeleton } from '@/components/layout-skeletons';
 import { DETAIL_FRAME_X } from '@/components/manga-detail/detail-frame';
 
 /** Shown while the preview page's own server-side fetch (getSourceMangaDetails, a live
@@ -22,7 +22,7 @@ export default function Loading() {
               Loading details from the source…
             </p>
           </div>
-          <MangaDetailHeaderSkeleton />
+          <TitlePageSkeleton />
         </>
       }
     >

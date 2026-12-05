@@ -545,3 +545,172 @@ test('a pulled state for a chapter this device never stored stands up a row by i
     assert.equal(store.getPendingChanges().chapter_state[0].source_chapter_key, 'chapter-9');
   });
 });
+
+test('desktop episode position resumes, marks watched at 90%, and does not queue a sync push', async () => {
+  await withStore((store, db) => {
+    store.upsertManga({
+      id: 'manga-1',
+      slug: 'slug-1',
+      title: 'A show',
+      source: 'source-a',
+      kind: 'anime',
+    });
+    store.upsertChapter(serverChapter('ep-1', 1));
+
+    store.updateEpisodePosition(ref('ep-1'), 600, 1440, false);
+    let details = store.getMangaDetails('manga-1');
+    assert.equal(details.kind, 'anime');
+    assert.equal(details.chapters[0].last_position_sec, 600);
+    assert.equal(details.chapters[0].duration_sec, 1440);
+    assert.equal(details.chapters[0].is_read, false);
+    const stamp = db.prepare('SELECT updated_at FROM chapter_state').get().updated_at;
+    assert.equal(stamp, '1970-01-01T00:00:00.000Z');
+
+    store.updateEpisodePosition(ref('ep-1'), 1300, 1440, true);
+    details = store.getMangaDetails('manga-1');
+    assert.equal(details.chapters[0].last_position_sec, 1300);
+    assert.equal(details.chapters[0].is_read, true);
+  });
+});
+
+test('desktop listHistory returns kind, last_position_sec, and duration_sec for anime entries', async () => {
+  await withStore((store) => {
+    store.upsertManga({
+      id: 'anime-1',
+      slug: 'slug-anime',
+      title: 'Frieren',
+      source: 'aniyomi-1',
+      kind: 'anime',
+    });
+    store.upsertChapter(
+      serverChapter('ep-1', 1, {
+        source: 'aniyomi-1',
+        manga_slug: 'slug-anime',
+        manga_id: 'anime-1',
+        source_chapter_key: 'ep-1',
+      }),
+    );
+    store.updateEpisodePosition(
+      { source: 'aniyomi-1', manga_slug: 'slug-anime', source_chapter_key: 'ep-1' },
+      540,
+      1440,
+      false,
+    );
+    store.addHistory({
+      source: 'aniyomi-1',
+      manga_id: 'anime-1',
+      manga_slug: 'slug-anime',
+      title: 'Frieren',
+      source_chapter_key: 'ep-1',
+      pages_read: 1,
+      time_read: 540,
+    });
+    // Source-only aniyomi read without a local manga row resolves kind via source prefix.
+    store.addHistory({
+      source: 'aniyomi-2',
+      manga_slug: 'preview-show',
+      title: 'Preview Show',
+      source_chapter_key: 'ep-preview',
+      pages_read: 1,
+      time_read: 30,
+    });
+
+    const entries = store.listHistory();
+    const linked = entries.find((entry) => entry.manga_slug === 'slug-anime');
+    const preview = entries.find((entry) => entry.manga_slug === 'preview-show');
+    assert.equal(linked.kind, 'anime');
+    assert.equal(linked.last_position_sec, 540);
+    assert.equal(linked.duration_sec, 1440);
+    assert.equal(preview.kind, 'anime');
+    assert.equal(preview.last_position_sec, 0);
+    assert.equal(preview.duration_sec, null);
+  });
+});
+
+test('local categories are scoped by kind, reject mismatched assignments, and round-trip via sync', async () => {
+  await withStore((store) => {
+    store.upsertManga({
+      id: 'manga-1',
+      slug: 'slug-m',
+      title: 'A manga',
+      source: 'source-a',
+      kind: 'manga',
+    });
+    store.upsertManga({
+      id: 'anime-1',
+      slug: 'slug-a',
+      title: 'An anime',
+      source: 'aniyomi-1',
+      kind: 'anime',
+    });
+
+    const mangaFav = store.addCategory('Favorites', 'manga');
+    const animeFav = store.addCategory('Favorites', 'anime');
+    assert.notEqual(mangaFav.id, animeFav.id);
+    assert.throws(() => store.addCategory('favorites', 'manga'), /already exists/i);
+
+    assert.deepEqual(
+      store.listCategories('manga').map((c) => [c.name, c.kind]),
+      [['Favorites', 'manga']],
+    );
+    assert.deepEqual(
+      store.listCategories('anime').map((c) => [c.name, c.kind]),
+      [['Favorites', 'anime']],
+    );
+
+    store.assignMangaToCategory('manga-1', mangaFav.id);
+    store.assignMangaToCategory('anime-1', animeFav.id);
+    assert.throws(() => store.assignMangaToCategory('anime-1', mangaFav.id), /Cannot assign/i);
+    assert.throws(() => store.assignMangaToCategory('manga-1', animeFav.id), /Cannot assign/i);
+
+    const pending = store.getPendingChanges().manga_category;
+    assert.deepEqual(
+      pending
+        .map((row) => [row.manga_id, row.category_name, row.category_kind])
+        .sort((a, b) => a[0].localeCompare(b[0])),
+      [
+        ['anime-1', 'Favorites', 'anime'],
+        ['manga-1', 'Favorites', 'manga'],
+      ],
+    );
+
+    // Pull renumbered server ids for the same (kind, name) pairs without colliding across kinds.
+    const pulledAt = new Date(Date.now() + 10_000).toISOString();
+    store.applyPulledChanges({
+      server_time: pulledAt,
+      library: [],
+      manga_state: [],
+      chapter_state: [],
+      manga_category: [
+        {
+          manga_id: 'manga-1',
+          category_id: 'server-manga-fav',
+          deleted_at: null,
+          updated_at: pulledAt,
+        },
+        {
+          manga_id: 'anime-1',
+          category_id: 'server-anime-fav',
+          deleted_at: null,
+          updated_at: pulledAt,
+        },
+      ],
+      history: [],
+      categories: [
+        { id: 'server-manga-fav', name: 'Favorites', kind: 'manga' },
+        { id: 'server-anime-fav', name: 'Favorites', kind: 'anime' },
+      ],
+    });
+
+    assert.deepEqual(
+      store
+        .listCategories()
+        .map((c) => [c.id, c.name, c.kind])
+        .sort(),
+      [
+        ['server-anime-fav', 'Favorites', 'anime'],
+        ['server-manga-fav', 'Favorites', 'manga'],
+      ],
+    );
+  });
+});

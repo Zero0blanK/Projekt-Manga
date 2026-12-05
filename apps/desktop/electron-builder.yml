@@ -58,6 +58,7 @@ extraResources:
   - from: staging
     to: .
     filter:
+      - 'runtime-manifest.json'
       - 'server/**/*'
       - 'web/**/*'
       - '!server/data/**'
@@ -101,7 +102,7 @@ win:
   # one the build is unsigned and SmartScreen warns on first run. See docs/releasing.md.
   signtoolOptions:
     signingHashAlgorithms: [sha256]
-    rfc3161TimeStampServer: http://timestamp.digicert.com
+    rfc3161TimeStampServer: https://timestamp.digicert.com
   # Once releases are signed, uncomment so updates are only accepted from your certificate.
   # The name must match the certificate's subject exactly.
   # publisherName: Your Name As On The Certificate
@@ -119,6 +120,9 @@ nsis:
   # *Assisted installer only* — ignored while oneClick is true, which is why setting this
   # alone previously did nothing.
   allowToChangeInstallationDirectory: true
+  # Always emit the `.blockmap` alongside the installer so full-runtime updates only
+  # download changed blocks instead of the entire installer.
+  differentialPackage: true
   # Lists each file as it is unpacked (see build/installer.nsh and
   # scripts/prepare-installer-script.mjs).
   include: build/installer.nsh

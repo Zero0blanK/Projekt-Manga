@@ -1,36 +1,170 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { isProxyPlaceholder, sourceIconUrl } from '@/lib/source-url';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentType,
+  type ReactNode,
+} from 'react';
+import { sourceIconUrl } from '@/lib/source-url';
 import { engineErrorText, type useSuwayomiExtensions } from '@/lib/engine-extensions';
+import { ExtensionAvatar } from '@/components/media';
 
 /**
  * The pieces Discover › Extensions draws the extension engine's rows with. Its data and
  * actions are in lib/engine-extensions.ts.
  */
 
-export function ExtensionIcon({ url }: { url: string | null }) {
-  const [failed, setFailed] = useState(false);
-  const src = sourceIconUrl(url);
-  if (!src || failed) return <span aria-hidden className="size-5 shrink-0 rounded bg-secondary" />;
-  return (
-    // eslint-disable-next-line @next/next/no-img-element -- the server's own image proxy
-    <img
-      src={src}
-      alt=""
-      aria-hidden
-      width={20}
-      height={20}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      onLoad={(event) => setFailed(isProxyPlaceholder(event.currentTarget))}
-      className="mt-0.5 size-5 shrink-0 rounded object-contain"
-    />
-  );
+export function ExtensionIcon({ url, name = '' }: { url: string | null; name?: string }) {
+  return <ExtensionAvatar name={name || '?'} iconUrl={sourceIconUrl(url)} />;
 }
 
 /** Rows added at a time: the engine can list well over a thousand extensions. */
-const ROW_STEP = 60;
+export const INITIAL_EXTENSION_BATCH = 30;
+export const EXTENSION_BATCH_STEP = 30;
+const ROW_STEP = EXTENSION_BATCH_STEP;
+
+export interface ExtensionLanguageBucket<T> {
+  languageKey: string;
+  languageLabel: string;
+  items: T[];
+}
+
+export interface ExtensionSectionGroup<T> {
+  label: string;
+  Icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
+  totalCount: number;
+  languages: ExtensionLanguageBucket<T>[];
+}
+
+/**
+ * Renders grouped extension sections (Updates / Installed / Available → language groups → cards)
+ * under a single global visible budget so large catalogs don't mount hundreds of cards and icon
+ * requests at once. Automatically appends more items via IntersectionObserver as the reader
+ * scrolls, with a fallback button for keyboard users and environments without IntersectionObserver.
+ */
+export function InfiniteGroupedExtensions<T>({
+  sections,
+  resetKey,
+  cardGridClassName,
+  renderItem,
+  initialBatch = INITIAL_EXTENSION_BATCH,
+  batchStep = EXTENSION_BATCH_STEP,
+}: {
+  sections: ExtensionSectionGroup<T>[];
+  resetKey: string;
+  cardGridClassName: string;
+  renderItem: (item: T) => ReactNode;
+  initialBatch?: number;
+  batchStep?: number;
+}) {
+  const totalItems = useMemo(
+    () => sections.reduce((sum, section) => sum + section.totalCount, 0),
+    [sections],
+  );
+  const [paging, setPaging] = useState(() => ({ resetKey, visibleCount: initialBatch }));
+  const visibleCount = paging.resetKey === resetKey ? paging.visibleCount : initialBatch;
+
+  const loadMore = useCallback(() => {
+    setPaging((current) => {
+      const base = current.resetKey === resetKey ? current.visibleCount : initialBatch;
+      return { resetKey, visibleCount: Math.min(totalItems, base + batchStep) };
+    });
+  }, [resetKey, initialBatch, batchStep, totalItems]);
+
+  const { visibleSections, shownCount } = useMemo(() => {
+    let remaining = visibleCount;
+    let shown = 0;
+    const sliced: ExtensionSectionGroup<T>[] = [];
+    for (const section of sections) {
+      if (remaining <= 0) break;
+      const slicedLanguages: ExtensionLanguageBucket<T>[] = [];
+      for (const bucket of section.languages) {
+        if (remaining <= 0) break;
+        if (bucket.items.length === 0) continue;
+        const take = bucket.items.slice(0, remaining);
+        slicedLanguages.push({ ...bucket, items: take });
+        remaining -= take.length;
+        shown += take.length;
+      }
+      if (slicedLanguages.length > 0) {
+        sliced.push({ ...section, languages: slicedLanguages });
+      }
+    }
+    return { visibleSections: sliced, shownCount: shown };
+  }, [sections, visibleCount]);
+
+  const hasMore = shownCount < totalItems;
+  const sentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = sentinelRef.current;
+    if (!hasMore || !element) return;
+    if (typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          loadMore();
+        }
+      },
+      { rootMargin: '600px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [hasMore, shownCount, loadMore]);
+
+  if (visibleSections.length === 0) return null;
+
+  const remainingCount = totalItems - shownCount;
+
+  return (
+    <div className="space-y-6">
+      {visibleSections.map((section) => (
+        <section
+          key={section.label}
+          aria-label={`${section.label} extensions`}
+          className="space-y-4"
+        >
+          <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+            <section.Icon aria-hidden="true" className="size-4 text-primary" />
+            {section.label}
+            <span className="text-xs font-normal text-muted-foreground">{section.totalCount}</span>
+          </h3>
+          {section.languages.map((bucket) => (
+            <section
+              key={bucket.languageKey}
+              aria-label={`${bucket.languageLabel} sources`}
+              className="space-y-3"
+            >
+              <h4 className="text-sm font-semibold text-foreground">{bucket.languageLabel}</h4>
+              <ul className={cardGridClassName}>{bucket.items.map(renderItem)}</ul>
+            </section>
+          ))}
+        </section>
+      ))}
+      {hasMore && (
+        <div
+          ref={sentinelRef}
+          className="flex flex-col items-center justify-center gap-2.5 pt-2 text-center"
+        >
+          <p className="text-xs text-muted-foreground">
+            Showing {shownCount} of {totalItems}
+          </p>
+          <button
+            type="button"
+            onClick={loadMore}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-surface/40 px-4 py-1.5 text-xs font-medium text-foreground transition hover:border-primary/50 hover:text-primary"
+          >
+            Load more ({remainingCount} remaining)
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** Renders the first rows of a long list and adds more as the end nears the screen. */
 export function GrowingList<T>({
@@ -67,7 +201,7 @@ export function GrowingList<T>({
     <ul className={className}>
       {rows.slice(0, shown).map(render)}
       {more && (
-        <li ref={end} className="px-5 py-3 text-xs text-muted-foreground">
+        <li ref={end} className="col-span-full px-5 py-3 text-xs text-muted-foreground">
           {rows.length - shown} more…
         </li>
       )}

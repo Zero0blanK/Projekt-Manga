@@ -15,9 +15,8 @@ const api = {
   stopExtensionEngine: vi.fn(),
   removeExtensionEngine: vi.fn(),
   saveExtensionEngineSettings: vi.fn(),
-  setExtensionEngineCloudflareBypass: vi.fn(),
-  getExtensionEngineRepositories: vi.fn(),
-  saveExtensionEngineRepositories: vi.fn(),
+  installExtensionEngineCloudflareBypass: vi.fn(),
+  uninstallExtensionEngineCloudflareBypass: vi.fn(),
 };
 vi.mock('@projekt-manga/api-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@projekt-manga/api-client')>();
@@ -89,7 +88,6 @@ beforeEach(() => {
   vi.clearAllMocks();
   queryClient.clear();
   api.getSuwayomiSettings.mockResolvedValue(settings('built-in'));
-  api.getExtensionEngineRepositories.mockResolvedValue([]);
 });
 afterEach(cleanup);
 
@@ -164,6 +162,18 @@ describe('Settings › Extensions › Extension engine', () => {
     expect(api.updateExtensionEngine).toHaveBeenCalledOnce();
   });
 
+  it('names FlareSolverr when only it has a newer version', async () => {
+    api.getExtensionEngine.mockResolvedValue(
+      installed({
+        update: { server: 'v2.4.2366', runtime: 'jdk-21.0.13.1+2', flareSolverr: 'v3.6.0' },
+      }),
+    );
+    render(<ExtensionEngine />);
+    expect(
+      await screen.findByRole('button', { name: 'Update FlareSolverr to v3.6.0' }),
+    ).toBeInTheDocument();
+  });
+
   it('shows the last output when the engine is not working', async () => {
     api.getExtensionEngine.mockResolvedValue(
       installed({
@@ -178,14 +188,14 @@ describe('Settings › Extensions › Extension engine', () => {
     expect(alert).toHaveTextContent('line one');
   });
 
-  it('saves the memory limit and start-with-the-app setting', async () => {
+  it('saves the memory limit and start-with-the-server setting', async () => {
     const user = userEvent.setup();
     api.getExtensionEngine.mockResolvedValue(installed({ state: 'stopped' }));
     api.saveExtensionEngineSettings.mockResolvedValue(
       installed({ state: 'stopped', startWithServer: false }),
     );
     render(<ExtensionEngine />);
-    await user.click(await screen.findByRole('switch', { name: 'Start with the app' }));
+    await user.click(await screen.findByRole('checkbox', { name: 'Start with the server' }));
     expect(api.saveExtensionEngineSettings).toHaveBeenCalledWith({ start_with_server: false });
     await user.click(screen.getByRole('button', { name: /Memory limit/ }));
     await user.click(await screen.findByRole('menuitem', { name: '1024 MB' }));
@@ -195,22 +205,73 @@ describe('Settings › Extensions › Extension engine', () => {
   it('turns the Cloudflare bypass on, with its download size and license', async () => {
     const user = userEvent.setup();
     api.getExtensionEngine.mockResolvedValue(installed());
-    api.setExtensionEngineCloudflareBypass.mockResolvedValue(
+    api.installExtensionEngineCloudflareBypass.mockResolvedValue(
       installed({
         cloudflareBypass: {
           ...status().cloudflareBypass,
           installed: 'v3.5.2',
+          enabled: true,
           running: true,
         },
       }),
     );
     render(<ExtensionEngine />);
-    const toggle = await screen.findByRole('switch', { name: 'Cloudflare bypass' });
+    const toggle = await screen.findByRole('checkbox', { name: /Cloudflare bypass/ });
     expect(screen.getByText(/about 378 MB/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'FlareSolverr (MIT)' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Uninstall FlareSolverr' })).toBeNull();
     await user.click(toggle);
-    expect(api.setExtensionEngineCloudflareBypass).toHaveBeenCalledWith(true);
+    expect(api.installExtensionEngineCloudflareBypass).toHaveBeenCalledOnce();
     expect(await screen.findByText(/FlareSolverr v3\.5\.2 is running/)).toBeInTheDocument();
+  });
+
+  it('has its own automatic-update setting for an installed FlareSolverr', async () => {
+    const user = userEvent.setup();
+    const bypass = { ...status().cloudflareBypass, installed: 'v3.5.2', enabled: true };
+    api.getExtensionEngine.mockResolvedValue(
+      installed({ cloudflareBypass: { ...bypass, autoUpdate: true } }),
+    );
+    api.saveExtensionEngineSettings.mockResolvedValue(
+      installed({ cloudflareBypass: { ...bypass, autoUpdate: false } }),
+    );
+    render(<ExtensionEngine />);
+    const box = await screen.findByRole('checkbox', { name: /Update FlareSolverr automatically/ });
+    expect(box).toBeChecked();
+    await user.click(box);
+    expect(api.saveExtensionEngineSettings).toHaveBeenCalledWith({
+      flaresolverr_auto_update: false,
+    });
+    await waitFor(() =>
+      expect(
+        screen.getByRole('checkbox', { name: /Update FlareSolverr automatically/ }),
+      ).not.toBeChecked(),
+    );
+  });
+
+  it('turns an installed bypass off without uninstalling it, and uninstalls it on request', async () => {
+    const user = userEvent.setup();
+    const bypass = (enabled: boolean) => ({
+      ...status().cloudflareBypass,
+      installed: 'v3.5.2',
+      enabled,
+      running: enabled,
+    });
+    api.getExtensionEngine.mockResolvedValue(installed({ cloudflareBypass: bypass(true) }));
+    api.saveExtensionEngineSettings.mockResolvedValue(
+      installed({ cloudflareBypass: bypass(false) }),
+    );
+    api.uninstallExtensionEngineCloudflareBypass.mockResolvedValue(installed());
+    render(<ExtensionEngine />);
+    await user.click(await screen.findByRole('checkbox', { name: /Cloudflare bypass/ }));
+    expect(api.saveExtensionEngineSettings).toHaveBeenCalledWith({ cloudflare_bypass: false });
+    expect(await screen.findByText(/installed but off/)).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: /Cloudflare bypass/ })).not.toBeChecked();
+    expect(api.installExtensionEngineCloudflareBypass).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Uninstall FlareSolverr' }));
+    expect(api.uninstallExtensionEngineCloudflareBypass).toHaveBeenCalledOnce();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Uninstall FlareSolverr' })).toBeNull(),
+    );
   });
 
   it('says why the bypass is unavailable on a computer FlareSolverr has no build for', async () => {
@@ -218,49 +279,35 @@ describe('Settings › Extensions › Extension engine', () => {
       installed({ cloudflareBypass: { ...status().cloudflareBypass, supported: false } }),
     );
     render(<ExtensionEngine />);
-    expect(await screen.findByRole('switch', { name: 'Cloudflare bypass' })).toBeDisabled();
+    expect(await screen.findByRole('checkbox', { name: /Cloudflare bypass/ })).toBeDisabled();
     expect(screen.getByText(/publishes no build for this computer/)).toBeInTheDocument();
   });
 
-  it('removes the engine after asking, keeping its extensions unless told otherwise', async () => {
+  it('uninstalls the engine after asking, keeping its extensions unless told otherwise', async () => {
     const user = userEvent.setup();
     api.getExtensionEngine.mockResolvedValue(installed({ state: 'stopped' }));
     api.removeExtensionEngine.mockResolvedValue(status());
     render(<ExtensionEngine />);
-    await user.click(await screen.findByRole('button', { name: 'Remove engine' }));
+    await user.click(await screen.findByRole('button', { name: 'Uninstall' }));
     const dialog = await screen.findByRole('alertdialog');
     expect(dialog).toHaveTextContent('Its extensions and their settings are kept');
-    await user.click(within(dialog).getByRole('button', { name: 'Remove engine' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Uninstall' }));
     await waitFor(() => expect(api.removeExtensionEngine).toHaveBeenCalledWith(true));
   });
 
-  it('removes its extensions too when that box is ticked', async () => {
+  it('removes its extensions too when keeping them is unticked', async () => {
     const user = userEvent.setup();
     api.getExtensionEngine.mockResolvedValue(installed({ state: 'stopped' }));
     api.removeExtensionEngine.mockResolvedValue(status());
     render(<ExtensionEngine />);
-    await user.click(await screen.findByRole('checkbox', { name: /Also remove its extensions/ }));
-    await user.click(screen.getByRole('button', { name: 'Remove engine' }));
     await user.click(
-      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Remove engine' }),
+      await screen.findByRole('checkbox', { name: 'Keep installed manga extensions' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'Uninstall' }));
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Uninstall' }),
     );
     await waitFor(() => expect(api.removeExtensionEngine).toHaveBeenCalledWith(false));
-  });
-
-  it('adds and removes extension repositories while the engine runs', async () => {
-    const user = userEvent.setup();
-    api.getExtensionEngine.mockResolvedValue(installed());
-    const repo = { url: 'https://repo.example/index.min.json', name: 'Example' };
-    api.saveExtensionEngineRepositories.mockResolvedValueOnce([repo]).mockResolvedValueOnce([]);
-    render(<ExtensionEngine />);
-    expect(await screen.findByText('No repositories yet.')).toBeInTheDocument();
-    await user.type(screen.getByRole('textbox', { name: 'Repository URL' }), repo.url);
-    await user.click(screen.getByRole('button', { name: 'Add' }));
-    expect(api.saveExtensionEngineRepositories).toHaveBeenCalledWith([repo.url]);
-    expect(await screen.findByText('Example')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Remove' }));
-    expect(api.saveExtensionEngineRepositories).toHaveBeenLastCalledWith([]);
-    expect(await screen.findByText('No repositories yet.')).toBeInTheDocument();
   });
 
   it('switches between the built-in engine, your own server and off', async () => {

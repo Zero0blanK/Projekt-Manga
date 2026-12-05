@@ -5,7 +5,6 @@ import trackerController from '../controllers/tracker.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import {
-  trackerCallbackQuerySchema,
   trackerSearchQuerySchema,
   linkTrackerBodySchema,
   connectTrackerBodySchema,
@@ -32,11 +31,7 @@ router.get('/:tracker/authorize', requireAuth, trackerController.getAuthorizeUrl
 // No requireAuth on purpose: this is a full-page redirect from the tracker's site, so an
 // unauthenticated user must be redirected rather than shown a bare 401. The handler
 // checks req.user itself.
-router.get(
-  '/:tracker/callback',
-  validateQuery(trackerCallbackQuerySchema),
-  trackerController.handleCallback,
-);
+router.get('/:tracker/callback', trackerController.handleCallback);
 router.post(
   '/:tracker/connect',
   requireAuth,

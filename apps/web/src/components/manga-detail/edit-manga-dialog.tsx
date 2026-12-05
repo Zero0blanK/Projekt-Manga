@@ -25,6 +25,9 @@ import {
 import { toast } from '@/hooks/use-toast';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import type { Manga } from '@/lib/manga-data';
+import { kindOf } from '@/lib/content-kinds';
+import { useTitleMetadata } from '@/lib/use-anime-metadata';
+import { AniListMatchField, type AniListChoice } from './anilist-match';
 
 const STATUS_OPTIONS = [
   { value: 'ONGOING', label: 'Ongoing' },
@@ -104,7 +107,14 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
   const [cover, setCover] = useState<{ file: File; preview: string } | null>(null);
   const [removeCover, setRemoveCover] = useState(false);
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null);
+  const [anilist, setAnilist] = useState<AniListChoice | undefined>(undefined);
   const fileInput = useRef<HTMLInputElement | null>(null);
+  const kind = kindOf(manga);
+  // The same query the page uses, so this is the entry the page shows.
+  const { data: currentMatch } = useTitleMetadata(
+    { title: manga.title, kind, mangaId: manga.id },
+    open,
+  );
 
   useEffect(() => {
     return () => {
@@ -129,6 +139,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
       }
     : current;
   const form = values ?? current;
+  const savedAnilist: AniListChoice = override?.anilist_id ?? null;
 
   const onOpenChange = (next: boolean) => {
     if (busy) return;
@@ -137,6 +148,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
       setValues(current);
       setCover(null);
       setRemoveCover(false);
+      setAnilist(undefined);
     }
   };
 
@@ -158,6 +170,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
 
   const finish = (message: string) => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.titleMetadataAll });
     router.refresh();
     setOpen(false);
     toast({ description: message });
@@ -165,6 +178,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
 
   const save = async () => {
     const payload = changedFields(form, current, original);
+    if (anilist !== undefined && anilist !== savedAnilist) payload.anilist_id = anilist;
     if (Object.keys(payload).length === 0 && !cover && !removeCover) {
       setOpen(false);
       return;
@@ -332,6 +346,15 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
                 />
               )}
             </EditField>
+            <AniListMatchField
+              title={original.title}
+              kind={kind}
+              current={currentMatch}
+              saved={savedAnilist}
+              choice={anilist}
+              onChoose={setAnilist}
+              disabled={busy !== null}
+            />
           </div>
         </div>
 

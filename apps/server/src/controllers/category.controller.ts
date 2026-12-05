@@ -1,14 +1,20 @@
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import categoryService from '../services/category.service.js';
-import type { CategoryImportBody, CategoryNameBody } from '@projekt-manga/schemas';
+import type {
+  CategoryCreateBody,
+  CategoryImportBody,
+  CategoryNameBody,
+  CategoryQuery,
+} from '@projekt-manga/schemas';
 
 /** Whose list a request acts on: the signed-in account's, or the anonymous one. */
 const ownerOf = (req: Request) => req.user?.id ?? null;
 
 const getCategory = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const categories = await categoryService.getCategory(ownerOf(req));
+    const { kind } = (req.validated as CategoryQuery | undefined) ?? {};
+    const categories = await categoryService.getCategory(ownerOf(req), kind);
     return HTTPSuccessResponse(res, 200, 'Categories retrieved successfully', categories);
   } catch (error) {
     return next(error);
@@ -28,9 +34,9 @@ const getCategoryById = async (req: Request, res: Response, next: NextFunction) 
 
 const addCategory = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const { category_name } = req.validated as CategoryNameBody;
+    const { category_name, kind } = req.validated as CategoryCreateBody;
 
-    const newCategory = await categoryService.addCategory(category_name, ownerOf(req));
+    const newCategory = await categoryService.addCategory(category_name, kind, ownerOf(req));
     return HTTPSuccessResponse(res, 201, 'Category added successfully', newCategory);
   } catch (error) {
     return next(error);
@@ -66,7 +72,8 @@ const deleteCategory = async (req: Request, res: Response, next: NextFunction) =
 
 const getCategoryState = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const state = await categoryService.getCategoryState(ownerOf(req));
+    const { kind } = (req.validated as CategoryQuery | undefined) ?? {};
+    const state = await categoryService.getCategoryState(ownerOf(req), kind);
     return HTTPSuccessResponse(res, 200, 'Categories retrieved successfully', state);
   } catch (error) {
     return next(error);

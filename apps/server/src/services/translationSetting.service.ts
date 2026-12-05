@@ -72,18 +72,34 @@ const get = async (user_id: string | null): Promise<TranslationSettingSummary | 
   return row ? summarize(row) : null;
 };
 
+function sameUrlOrigin(a: string | null, b: string | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
 const save = async (
   body: TranslateSettingsBody,
   user_id: string | null,
 ): Promise<TranslationSettingSummary> => {
   const existing = await translationSettingRepository.find(user_id);
-  const keepKey = !body.api_key && !body.clear_api_key;
+  const url = body.url ?? null;
+  // Never carry a saved write-only API key over to a different provider or different host origin;
+  // otherwise switching DeepL -> custom LibreTranslate URL or another host exfiltrates the saved key.
+  const sameDestination =
+    existing !== null &&
+    existing.provider === body.provider &&
+    sameUrlOrigin(existing.url ?? null, url);
+  const keepKey = !body.api_key && !body.clear_api_key && sameDestination;
   const key_encrypted = body.api_key
     ? encryptKey(body.api_key)
     : keepKey
       ? (existing?.key_encrypted ?? null)
       : null;
-  const url = body.url ?? null;
 
   if (body.provider === 'libretranslate' && !url)
     throw new ValidationError('LibreTranslate needs the address of the service');

@@ -37,6 +37,8 @@ import {
   type OrphanedDownloadFolder,
 } from '../utils/downloadOrphans.js';
 import { isRestorableChapterFolder, sanitizePathSegment } from '../utils/downloadIdentity.js';
+import type { DownloadedEpisodeMedia } from '@projekt-manga/types';
+import { isSafeMediaFilename, readEpisodeMediaManifest } from './episodeDownload.service.js';
 
 /** HTTP status off an axios-shaped rejection, or undefined for anything else (a DNS
  * failure, an abort, a non-axios throw). Replaces an `as any` reach into `.response` —
@@ -206,19 +208,23 @@ class DownloadService {
   }
 
   setDownloadDir(dir: string) {
-    this.downloadDir = path.resolve(dir);
+    const resolved = path.resolve(dir);
+    fs.mkdirSync(resolved, { recursive: true });
+    const approved = this.pathPolicy.approve(resolved);
+    this.downloadDir = approved;
     this.storageUsageBytes = null;
-    this.ensureDownloadDir();
-    this.downloadDir = this.pathPolicy.approve(this.downloadDir);
     this.saveDownloadDirChoice(this.downloadDir);
     return this.downloadDir;
   }
 
   resetDownloadDir() {
-    this.downloadDir = process.env.DOWNLOAD_DIR || DownloadService.resolveDefaultDownloadDir();
+    const resolved = path.resolve(
+      process.env.DOWNLOAD_DIR || DownloadService.resolveDefaultDownloadDir(),
+    );
+    fs.mkdirSync(resolved, { recursive: true });
+    const approved = this.pathPolicy.approve(resolved);
+    this.downloadDir = approved;
     this.storageUsageBytes = null;
-    this.ensureDownloadDir();
-    this.downloadDir = this.pathPolicy.approve(this.downloadDir);
     this.saveDownloadDirChoice(null);
     return this.downloadDir;
   }
@@ -264,6 +270,19 @@ class DownloadService {
   /** A cancellation removes files outside the page writer, so discard the cached total. */
   invalidateDownloadStorageUsage(): void {
     this.storageUsageBytes = null;
+  }
+
+  /** Verifies that writing `additionalBytes` will not exceed the configured storage limit. */
+  async assertStorageCapacity(additionalBytes: number): Promise<void> {
+    if (additionalBytes <= 0) return;
+    await this.withStorageWriteLock(async () => {
+      const usage = await this.getDownloadStorageUsage();
+      if (usage + additionalBytes > this.getDownloadStorageLimitBytes()) {
+        throw new ValidationError(
+          'Download storage limit reached. Increase the limit in Settings or remove downloads to free space.',
+        );
+      }
+    });
   }
 
   private async getDownloadStorageUsage(): Promise<number> {
@@ -845,7 +864,9 @@ class DownloadService {
   ): Promise<boolean> {
     const now = Date.now();
     if ((this.verifiedFolders.get(downloadId) ?? 0) > now) return true;
-    const complete = await this.hasExpectedDownloadedPages(directory, expectedCount);
+    const hasEpisodeMedia = Boolean(await readEpisodeMediaManifest(directory));
+    const complete =
+      hasEpisodeMedia || (await this.hasExpectedDownloadedPages(directory, expectedCount));
     if (complete) {
       this.verifiedFolders.set(downloadId, now + DownloadService.VERIFIED_FOLDER_TTL_MS);
     }
@@ -996,8 +1017,116 @@ class DownloadService {
     }
   }
 
+  private async resolveCompletedChapterDir(chapterId: string): Promise<string> {
+    const download = await downloadRepository.getDownloadByChapterId(chapterId);
+    if (download?.status !== 'COMPLETED' || !download.downloaded_path) {
+      throw new NotFoundError('Chapter not downloaded or path not available');
+    }
+    const downloadPath = this.pathPolicy.resolveAllowedExistingPath(download.downloaded_path);
+    if (!downloadPath) {
+      throw new NotFoundError('Downloaded chapter path is outside the configured download folders');
+    }
+    return downloadPath;
+  }
+
+  async getDownloadedEpisodeMedia(chapterId: string): Promise<DownloadedEpisodeMedia> {
+    try {
+      const downloadPath = await this.resolveCompletedChapterDir(chapterId);
+      const manifest = await readEpisodeMediaManifest(downloadPath);
+      if (!manifest) {
+        throw new NotFoundError('Downloaded episode media not found');
+      }
+
+      const buildFileUrl = (filename: string) =>
+        `/api/downloads/chapter/${encodeURIComponent(chapterId)}/file/${encodeURIComponent(filename)}`;
+
+      return {
+        chapterId,
+        offline: true,
+        remuxed: manifest.remuxed,
+        streams: [
+          {
+            url: buildFileUrl(manifest.mediaFile),
+            type: manifest.kind,
+            ...(manifest.quality ? { quality: manifest.quality } : {}),
+          },
+        ],
+        subtitles: manifest.subtitles.map((sub) => ({
+          url: buildFileUrl(sub.file),
+          lang: sub.lang,
+          format: 'vtt' as const,
+        })),
+      };
+    } catch (error) {
+      rethrowKnownOrWrap(error, new PrismaError('Failed to get downloaded episode media'));
+    }
+  }
+
+  async getDownloadedMediaFile(
+    chapterId: string,
+    filename: string,
+  ): Promise<{ filePath: string; contentType: string; size: number }> {
+    try {
+      if (!isSafeMediaFilename(filename)) {
+        throw new ValidationError('Invalid media filename');
+      }
+
+      const downloadPath = await this.resolveCompletedChapterDir(chapterId);
+      const canonicalDir = await fsp.realpath(downloadPath).catch(() => {
+        throw new NotFoundError('Downloaded episode files not found');
+      });
+
+      const candidate = path.resolve(canonicalDir, filename);
+      if (!candidate.startsWith(canonicalDir + path.sep)) {
+        throw new ValidationError('Resolved media path escapes chapter directory');
+      }
+
+      const stat = await fsp.lstat(candidate).catch(() => {
+        throw new NotFoundError('Downloaded media file not found');
+      });
+      if (!stat.isFile()) {
+        throw new NotFoundError('Downloaded media file not found');
+      }
+
+      const realFile = await fsp.realpath(candidate).catch(() => {
+        throw new NotFoundError('Downloaded media file not found');
+      });
+      if (!realFile.startsWith(canonicalDir + path.sep)) {
+        throw new ValidationError('Resolved media path escapes chapter directory');
+      }
+
+      const ext = path.extname(filename).toLowerCase();
+      const contentType =
+        ext === '.mp4'
+          ? 'video/mp4'
+          : ext === '.m4s'
+            ? 'video/iso.segment'
+            : ext === '.ts'
+              ? 'video/mp2t'
+              : ext === '.m3u8'
+                ? 'application/vnd.apple.mpegurl'
+                : ext === '.vtt'
+                  ? 'text/vtt; charset=utf-8'
+                  : 'application/octet-stream';
+
+      return { filePath: realFile, contentType, size: stat.size };
+    } catch (error) {
+      rethrowKnownOrWrap(error, new PrismaError('Failed to read downloaded media file'));
+    }
+  }
+
   async isChapterDownloaded(chapterId: string): Promise<boolean> {
-    return await downloadRepository.isChapterDownloaded(chapterId);
+    const completed = await downloadRepository.isChapterDownloaded(chapterId);
+    if (!completed) return false;
+    const download = await downloadRepository.getDownloadByChapterId(chapterId).catch(() => null);
+    if (!download?.downloaded_path) return true;
+    const safePath = this.pathPolicy.resolveAllowedExistingPath(download.downloaded_path);
+    if (!safePath) return false;
+    if (await readEpisodeMediaManifest(safePath)) return true;
+    return this.hasExpectedDownloadedPages(
+      safePath,
+      Math.max(download.pages_downloaded, download.pages_total),
+    );
   }
 
   async getDownloadStats() {

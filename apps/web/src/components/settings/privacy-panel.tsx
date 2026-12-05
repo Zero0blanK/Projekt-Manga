@@ -293,7 +293,17 @@ export function PrivacyPanel() {
     event.preventDefault();
     if (!backup || restoring || sessionLoading) return;
     setRestoring(true);
-    const jobId = crypto.randomUUID();
+    const jobId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : (() => {
+            const bytes = new Uint8Array(16);
+            crypto.getRandomValues(bytes);
+            bytes[6] = (bytes[6] & 0x0f) | 0x40;
+            bytes[8] = (bytes[8] & 0x3f) | 0x80;
+            const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+            return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+          })();
     const recoveryExport =
       mode === 'replace'
         ? exportReadingData(user?.id ?? 'anonymous').catch(() => {
@@ -332,7 +342,7 @@ export function PrivacyPanel() {
         if (!result) {
           toast({
             description:
-              'Restoring in the background. Keep reading if you like: anything you read meanwhile is kept, and the library refreshes when it finishes.',
+              'Restoring in the background. Keep reading or watching if you like: anything you open meanwhile is kept, and the library refreshes when it finishes.',
           });
           setRestoreOpen(false);
           setBackup(null);
@@ -356,7 +366,10 @@ export function PrivacyPanel() {
 
   return (
     <div className="space-y-6">
-      <Panel title="Private reading" subtitle="What reading leaves behind on this device">
+      <Panel
+        title="Private sessions"
+        subtitle="What reading and watching leave behind on this device"
+      >
         <Field
           label="Incognito mode"
           hint="No history, saved progress or tracker updates while it's on; also the mask in the header"
@@ -369,10 +382,10 @@ export function PrivacyPanel() {
         <ContentPrivacyControls />
       </Panel>
       <Panel title="Your data" subtitle="Browser preferences and self-hosted server data">
-        <div className="rounded-xl border border-border/60 bg-background/40 p-4 text-xs text-muted-foreground">
-          Projekt Manga runs against your configured server. Your library, reading history, and
-          downloads are stored there; preferences are kept in this browser. Desktop also keeps an
-          offline copy. There is no analytics or telemetry in this build.
+        <div className="border-l-2 border-border pl-3.5 py-0.5 text-xs leading-relaxed text-muted-foreground">
+          Projekt Manga runs against your configured server. Your library, history, and downloads
+          are stored there; preferences are kept in this browser. Desktop also keeps an offline
+          copy. There is no analytics or telemetry in this build.
           <p className="mt-2">
             Exports include the current profile's preferences. Importing applies those preferences
             to the selected profile and keeps other profiles' preferences.
@@ -391,7 +404,7 @@ export function PrivacyPanel() {
         <Group label="Reset" />
         <Field
           label="Reset preferences"
-          hint="Theme, reader and layout options; your library is kept"
+          hint="Theme, reader, player and layout options; your library is kept"
         >
           <AlertDialog>
             <AlertDialogTrigger asChild>
@@ -406,8 +419,8 @@ export function PrivacyPanel() {
               <AlertDialogHeader>
                 <AlertDialogTitle>Reset all preferences?</AlertDialogTitle>
                 <AlertDialogDescription>
-                  Theme, accent, reader settings, custom categories, and layout choices go back to
-                  their defaults. Your library, reading history, and downloaded chapters are not
+                  Theme, accent, reader and player settings, custom categories, and layout choices
+                  go back to their defaults. Your library, history, and downloaded files are not
                   affected.
                 </AlertDialogDescription>
               </AlertDialogHeader>
@@ -654,9 +667,9 @@ export function PrivacyPanel() {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Delete your account?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    This permanently deletes {user.email}, your synced library, reading progress,
-                    and history from the server. This can&apos;t be undone. Any device signed into
-                    this account keeps its own local data until it syncs again.
+                    This permanently deletes {user.email}, your synced library, progress, and
+                    history from the server. This can&apos;t be undone. Any device signed into this
+                    account keeps its own local data until it syncs again.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <label className="grid gap-1.5 text-xs text-muted-foreground">

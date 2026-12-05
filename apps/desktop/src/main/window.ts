@@ -6,7 +6,7 @@ import path from 'node:path';
 import { app, BrowserWindow, net, session, shell } from 'electron';
 import { resolveApiUrl, resolveWebUrl } from '../shared/config';
 import { savedMainWindowBounds, trackMainWindowState } from './window-state';
-import { isAppLocked, whenUnlocked } from './app-lock';
+import { isAppLocked, revealLockIfLocked, whenUnlocked } from './app-lock';
 import { getDesktopPreferences, setDesktopPreferences } from './desktop-preferences';
 
 const PRELOAD_PATH = path.join(__dirname, '..', 'preload', 'index.js');
@@ -172,6 +172,11 @@ function hardenNavigation(win: BrowserWindow, webUrl: string, retryLoad: () => v
       retryLoad();
       return;
     }
+    if (isTrackerSignIn(targetUrl)) {
+      event.preventDefault();
+      openTrackerSignIn(win, targetUrl, allowedOrigin);
+      return;
+    }
     // Includes file: URLs, which go nowhere. A dropped comic arrives through the page's
     // drop handler and importDropped, which only a real drag can reach: treating a
     // navigation as a drop would let any script in the page pull in a local file.
@@ -202,10 +207,68 @@ function hardenNavigation(win: BrowserWindow, webUrl: string, retryLoad: () => v
   // window, the desktop version of a new tab; anything else goes to the OS browser. Denied
   // either way, so Electron never creates a window with options the page chose.
   win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAppLocked()) {
+      revealLockIfLocked();
+      return { action: 'deny' };
+    }
     if (isAllowed(url)) openContentWindow(url);
     else openExternalThrottled(url);
     return { action: 'deny' };
   });
+}
+
+/** The OAuth trackers' sign-in pages (apps/server/src/services/trackers/*). */
+const TRACKER_SIGN_IN_PAGES = [
+  'https://anilist.co/api/v2/oauth/authorize?',
+  'https://myanimelist.net/v1/oauth2/authorize?',
+  'https://shikimori.io/oauth/authorize?',
+  'https://bgm.tv/oauth/authorize?',
+];
+const isTrackerSignIn = (url: string) => TRACKER_SIGN_IN_PAGES.some((page) => url.startsWith(page));
+
+/**
+ * A tracker's sign-in, in its own window. Not the OS browser: the tracker sends the reader
+ * back to this app's callback, which needs the app's session cookie, and only this app's
+ * session has it. Not the main window either: a third-party site never gets the preload.
+ * The callback finishes the connection; the Settings page it then sends the reader to
+ * opens in the main window, and this one closes.
+ */
+function openTrackerSignIn(main: BrowserWindow, url: string, appOrigin: string): void {
+  const popup = new BrowserWindow({
+    parent: main,
+    width: 560,
+    height: 780,
+    title: 'Connect a tracker',
+    backgroundColor: '#16130f',
+    autoHideMenuBar: true,
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  let finished = false;
+  const backToApp = (event: Electron.Event, target: string) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(target);
+    } catch {
+      return;
+    }
+    // The tracker's own pages (its login included), and the callback, stay here.
+    if (parsed.origin !== appOrigin || parsed.pathname.startsWith('/api/trackers/')) return;
+    event.preventDefault();
+    finished = true;
+    if (!main.isDestroyed()) void main.loadURL(target).catch(() => undefined);
+    popup.close();
+  };
+  popup.webContents.on('will-navigate', backToApp);
+  popup.webContents.on('will-redirect', backToApp);
+  popup.webContents.setWindowOpenHandler(({ url: opened }) => {
+    openExternalThrottled(opened);
+    return { action: 'deny' };
+  });
+  // Closed before finishing: the Settings page is still waiting on the connect button.
+  popup.on('closed', () => {
+    if (!finished && !main.isDestroyed()) main.webContents.reload();
+  });
+  void popup.loadURL(url).catch(() => undefined);
 }
 
 /** A page can ask for the OS browser with no click behind it, and a loop of those would bury
@@ -410,6 +473,7 @@ function applyContentSecurityPolicy(webUrl: string): void {
           // that needs a test that nothing else depends on the wider allowance.
           `connect-src 'self' ${origin} http: https: ws: wss:`,
           `media-src 'self' ${origin} ${apiOrigin} data: blob:`,
+          `worker-src 'self' ${origin} blob:`,
           `frame-src 'none'`,
           `object-src 'none'`,
         ].join('; '),
@@ -422,12 +486,13 @@ function applyContentSecurityPolicy(webUrl: string): void {
  * Permissions this app actually asks the browser for. Everything else is refused.
  *
  * `notifications` is requested by the Settings → Notifications panel from a user gesture
- * (see notifications-panel.tsx's useNotificationPermission), and clipboard writes come
+ * (see notifications-panel.tsx's useNotificationPermission), clipboard writes come
  * from the copy buttons on manga and download rows — in the packaged app those go through
  * the preload bridge instead (`desktop:clipboard:write`), but the web code falls back to
- * `navigator.clipboard` and Chromium asks for a grant when it does.
+ * `navigator.clipboard` and Chromium asks for a grant when it does, and `fullscreen` is
+ * required so the HTML5 video player's `requestFullscreen()` works on the app's own origin.
  */
-const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-sanitized-write']);
+const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-sanitized-write', 'fullscreen']);
 
 /**
  * Denies every permission request and check this app has no use for.
@@ -438,7 +503,7 @@ const ALLOWED_PERMISSIONS = new Set(['notifications', 'clipboard-sanitized-write
  * a user to undo a grant with. Nothing here loads remote content today: the renderer is
  * this project's own Next.js app and `hardenNavigation` keeps it that way. But that is a
  * property of two other functions rather than of this one, and the cost of not relying on
- * it is an allowlist of two strings.
+ * it is an allowlist of three strings.
  *
  * Also scoped by origin, not just by permission name: a grant is only considered for the
  * web app's own origin, so a page that somehow ended up loaded from anywhere else gets

@@ -1,15 +1,17 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { reportError } from '@/lib/report-error';
-import Link, { useLinkStatus } from 'next/link';
+import { useLinkStatus } from 'next/link';
 import { toast } from '@/hooks/use-toast';
-import type { Mangas } from '@projekt-manga/types';
+import type { ContentKind, Mangas } from '@projekt-manga/types';
+import { KIND_META } from '@/lib/content-kinds';
 import { useDuplicateCheckedAdd } from '@/components/discover/duplicate-manga-dialog';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
 import { useMangaLibrary } from '@/lib/library-store';
+import type { Manga } from '@/lib/manga-data';
 import { isInLibrary } from '@/lib/library-titles';
-import { Cover } from '@/components/cover';
+import { PosterCard } from '@/components/media';
 import { Check, Loader2, Plus } from 'lucide-react';
 import { rememberSourcePreview } from '@/lib/source-preview-seed';
 
@@ -60,13 +62,25 @@ function OpeningOverlay({ opening }: { opening: boolean }) {
   );
 }
 
-export function SourceResultCard({ sourceId, item }: { sourceId: string; item: Mangas }) {
+export function SourceResultCard({
+  sourceId,
+  item,
+  kind = 'manga',
+  rank,
+  priority = false,
+  libraryEntry: preindexedLibraryEntry,
+}: {
+  sourceId: string;
+  item: Mangas;
+  kind?: ContentKind;
+  rank?: number;
+  priority?: boolean;
+  /** Optional pre-indexed library match from the parent grid (`null` = verified absent). */
+  libraryEntry?: Manga | null;
+}) {
   const [adding, setAdding] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
-  // Either of the card's two links (cover or title) being clicked opens the same page.
-  const [coverOpening, setCoverOpening] = useState(false);
-  const [titleOpening, setTitleOpening] = useState(false);
-  const opening = coverOpening || titleOpening;
+  const [opening, setOpening] = useState(false);
   const { manga: library } = useMangaLibrary();
   // Routed through the duplicate check rather than adding straight away — the same guard
   // the preview page uses, so it can't be present on one add path and missing here.
@@ -74,7 +88,16 @@ export function SourceResultCard({ sourceId, item }: { sourceId: string; item: M
 
   // A title added in an earlier session (or from its preview page) must read as "In
   // library" here too, so this is derived from the library rather than local add state.
-  const alreadyInLibrary = isInLibrary(library, sourceId, item);
+  const hasPreindexedEntry = preindexedLibraryEntry !== undefined;
+  const libraryEntry = useMemo(() => {
+    if (hasPreindexedEntry) return preindexedLibraryEntry ?? undefined;
+    return library.find(
+      (m) => m.source === sourceId && m.inLibrary && (m.slug === item.slug || m.slug === item.id),
+    );
+  }, [hasPreindexedEntry, preindexedLibraryEntry, library, sourceId, item.slug, item.id]);
+  const alreadyInLibrary = hasPreindexedEntry
+    ? Boolean(libraryEntry)
+    : Boolean(libraryEntry) || isInLibrary(library, sourceId, item);
   const added = alreadyInLibrary || justAdded;
 
   // Stays put rather than navigating away — adding from a grid shouldn't cost you your
@@ -96,67 +119,56 @@ export function SourceResultCard({ sourceId, item }: { sourceId: string; item: M
   const thumbnailUrl = item.thumbnail_url
     ? buildImageProxyUrl(item.thumbnail_url, item.source)
     : null;
-  const previewHref = `/discover/preview/${encodeURIComponent(sourceId)}/${encodeURIComponent(item.id)}`;
+  const previewHref = libraryEntry
+    ? KIND_META[kind].detailHref(libraryEntry.id)
+    : KIND_META[kind].previewHref(sourceId, item.id);
   // The title page shows this card's title and cover while the source sends the rest.
   const seedPreview = () =>
     rememberSourcePreview(sourceId, item.id, { title: item.title, thumbnailUrl });
 
   return (
-    <div className="group relative flex flex-col gap-3">
+    <>
       {dialog}
-      <Link
+      <PosterCard
         href={previewHref}
+        title={item.title}
+        coverSrc={thumbnailUrl}
+        sourceId={sourceId}
+        rank={rank}
+        priority={priority}
         onClick={seedPreview}
-        aria-label={`Preview "${item.title}"`}
-        aria-busy={opening || undefined}
-        className="relative block aspect-2/3 w-full overflow-hidden rounded-xl shadow-cover outline-none transition-transform active:scale-[0.98] focus-visible:ring-2 focus-visible:ring-primary"
-      >
-        <Cover
-          sourceId={sourceId}
-          src={thumbnailUrl}
-          alt={item.title}
-          rounded="rounded-xl"
-          className="absolute inset-0 h-full w-full"
-        />
-        <OpeningOverlay opening={opening} />
-        <LinkPending onChange={setCoverOpening} />
-      </Link>
-
-      {/* Sits outside the Link so adding never navigates; nesting a button inside an anchor
-          would swallow one of the two. `pointer-events-none` while hidden is required: a
-          transparent button still captures clicks and would block the cover's top-right
-          corner. */}
-      <button
-        type="button"
-        onClick={add}
-        disabled={added || adding}
-        aria-label={added ? `"${item.title}" is in your library` : `Add "${item.title}" to library`}
-        className={`pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium backdrop-blur transition focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${
-          added
-            ? 'bg-primary/90 text-primary-foreground opacity-100'
-            : 'bg-background/85 text-foreground opacity-0 hover:bg-background'
-        }`}
-      >
-        {added ? (
-          <>
-            <Check className="h-3.5 w-3.5" /> In library
-          </>
-        ) : (
-          <>
-            <Plus className="h-3.5 w-3.5" /> Add
-          </>
-        )}
-      </button>
-
-      <Link
-        href={previewHref}
-        onClick={seedPreview}
-        aria-busy={opening || undefined}
-        className="line-clamp-2 text-sm font-semibold text-foreground transition hover:text-primary"
-      >
-        {item.title}
-        <LinkPending onChange={setTitleOpening} />
-      </Link>
-    </div>
+        linkProps={{
+          'aria-label': `Preview "${item.title}"`,
+          'aria-busy': opening || undefined,
+        }}
+        overlay={<OpeningOverlay opening={opening} />}
+        linkChildren={<LinkPending onChange={setOpening} />}
+        action={
+          <button
+            type="button"
+            onClick={add}
+            disabled={added || adding}
+            aria-label={
+              added ? `"${item.title}" is in your library` : `Add "${item.title}" to library`
+            }
+            className={`pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium backdrop-blur transition focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${
+              added
+                ? 'bg-primary/90 text-primary-foreground opacity-100'
+                : 'bg-background/85 text-foreground opacity-0 hover:bg-background'
+            }`}
+          >
+            {added ? (
+              <>
+                <Check className="h-3.5 w-3.5" /> In library
+              </>
+            ) : (
+              <>
+                <Plus className="h-3.5 w-3.5" /> Add
+              </>
+            )}
+          </button>
+        }
+      />
+    </>
   );
 }

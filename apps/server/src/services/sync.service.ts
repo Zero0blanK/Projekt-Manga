@@ -4,10 +4,16 @@ import userChapterStateRepository from '../repositories/userChapterState.reposit
 import userMangaCategoryRepository from '../repositories/userMangaCategory.repository.js';
 import historyRepository from '../repositories/history.repository.js';
 import chapterRepository from '../repositories/chapter.repository.js';
+import mangaRepository from '../repositories/manga.repository.js';
 import { shareReadState } from './chapter.service.js';
 import categoryRepository from '../repositories/category.repository.js';
 import type { SyncPushBody } from '@projekt-manga/schemas';
-import { SYNC_CONFLICT, type SyncConflictCode } from '@projekt-manga/types';
+import {
+  isContentKind,
+  SYNC_CONFLICT,
+  type ContentKind,
+  type SyncConflictCode,
+} from '@projekt-manga/types';
 import { ValidationError } from '../utils/customErrors.js';
 import userRepository from '../repositories/user.repository.js';
 import restoreJobRepository from '../repositories/restoreJob.repository.js';
@@ -187,7 +193,11 @@ const pull = async (user_id: string, since?: string) => {
     chapter_state: chapter_state.rows,
     manga_category: manga_category.rows,
     history: history.rows,
-    categories,
+    categories: categories.map((category) => ({
+      id: category.id,
+      name: category.name,
+      kind: isContentKind(category.kind) ? category.kind : 'manga',
+    })),
   };
 };
 
@@ -330,13 +340,24 @@ const push = async (user_id: string, body: SyncPushBody) =>
       body.manga_category ?? [],
       (row) => `${row.manga_id}:${row.category_name}`,
       async (row) => {
+        const categoryKind: ContentKind = row.category_kind ?? 'manga';
+        if (!row.deleted_at) {
+          const manga = await mangaRepository.getMangaById(row.manga_id);
+          if (!manga) {
+            throw new Error('Unknown manga');
+          }
+          const mangaKind: ContentKind = isContentKind(manga.kind) ? manga.kind : 'manga';
+          if (mangaKind !== categoryKind) {
+            throw new Error('Manga kind does not match category kind');
+          }
+        }
         // A tombstone only ever removes an assignment, so resolve the category instead of
         // creating it: `findOrCreateByName` here would resurrect a category deleted on
         // another device just to mark the assignment deleted, leaving an orphaned empty
         // category behind. No category means there is no assignment left to delete.
         const category = row.deleted_at
-          ? await categoryRepository.getCategoryByName(row.category_name, user_id)
-          : await categoryRepository.findOrCreateByName(row.category_name, user_id);
+          ? await categoryRepository.getCategoryByName(row.category_name, user_id, categoryKind)
+          : await categoryRepository.findOrCreateByName(row.category_name, user_id, categoryKind);
 
         if (!category) {
           return;

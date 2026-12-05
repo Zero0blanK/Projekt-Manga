@@ -1,3 +1,5 @@
+import type { ContentKind } from './enums.js';
+
 export interface Mangas {
   /** The *source's own* identifier for this title — pass it back into that same source's
    * `fetchMangaDetails`/`fetchChapters`, not into an endpoint expecting a database id. This
@@ -84,17 +86,56 @@ export interface MangaFilter {
   options?: Option[];
 }
 
+/** What a source serves. Titles, chapters (episodes, for anime) and library state are shared
+ * across kinds; only how one unit's content is fetched differs, so each kind has its own
+ * contract below. A light-novel kind would add a third. `ContentKind` lives in enums.ts. */
+
+/** Separate audio track for demuxed HLS/video streams (e.g. Aniyomi `Video.audioTracks`). */
+export interface EpisodeAudioTrack {
+  url: string;
+  lang: string;
+  /** Headers required by the audio host (e.g. Referer/Origin); sent by the media proxy. */
+  headers?: Record<string, string>;
+}
+
+/** One playable rendition of an episode. `headers` are what the source's host requires
+ * (usually Referer); the server's media proxy sends them, never the browser. */
+export interface EpisodeStream {
+  url: string;
+  type: 'hls' | 'mp4';
+  /** Display label such as "1080p"; absent for a single rendition. */
+  quality?: string;
+  headers?: Record<string, string>;
+  /** Separate audio renditions paired with a video-only playlist. */
+  audioTracks?: EpisodeAudioTrack[];
+}
+
+export interface EpisodeSubtitle {
+  url: string;
+  lang: string;
+  format: 'vtt' | 'srt';
+  /** Headers required by the subtitle host (e.g. Referer/Origin); sent by the media proxy. */
+  headers?: Record<string, string>;
+}
+
+export interface EpisodeStreams {
+  streams: EpisodeStream[];
+  subtitles?: EpisodeSubtitle[];
+}
+
 /**
- * The manga-source extension contract. Implemented by apps/extensions/sources/*,
- * consumed by apps/server. Kept type-only on both sides (`import type`) so this
- * package never needs a build step for either app to run in production.
+ * What every source has in common, whatever it serves: identity, browse/search, title
+ * details and the list of units (chapters or episodes). Implemented by
+ * apps/extensions/sources/*, consumed by apps/server.
  */
-export interface Source {
+export interface SourceBase {
   id: string;
   name: string;
   lang: string;
   base_url: string;
   isNSFW: boolean;
+  /** Absent means `'manga'`: every source written before anime existed is one. */
+  kind?: ContentKind;
 
   getCapabilities?(): Promise<SourceCapabilities>;
   fetchMangaPage?(
@@ -134,13 +175,8 @@ export interface Source {
 
   fetchMangaThumbnail?(manga_id: string): Promise<string>;
 
+  /** Chapters, or episodes for an anime source (`chapter_number` is the episode number). */
   fetchChapters(manga_id: string): Promise<Chapters[]>;
-
-  fetchChapterPages(
-    chapter_id: string,
-    manga_slug?: string,
-    pagination?: Pagination,
-  ): Promise<ChapterPagesResult<Page>>;
 
   getFilters(): Promise<MangaFilter[]>;
 
@@ -150,6 +186,29 @@ export interface Source {
    */
   fetchMangaUpdates(manga_slug: string): Promise<Chapters[]>;
 }
+
+/** A source of manga: a chapter's content is its page images. */
+export interface MangaSource extends SourceBase {
+  kind?: 'manga';
+  fetchChapterPages(
+    chapter_id: string,
+    manga_slug?: string,
+    pagination?: Pagination,
+  ): Promise<ChapterPagesResult<Page>>;
+}
+
+/** A source of anime: an episode's content is one or more video streams. */
+export interface AnimeSource extends SourceBase {
+  kind: 'anime';
+  fetchEpisodeStreams(episode_id: string, manga_slug?: string): Promise<EpisodeStreams>;
+}
+
+/** Any installed source. Narrow on `kind` (`source.kind === 'anime'`) before fetching content. */
+export type Source = MangaSource | AnimeSource;
+
+/** The kind a source serves, reading absent as manga. */
+export const sourceKind = (source: Pick<SourceBase, 'kind'>): ContentKind =>
+  source.kind === 'anime' ? 'anime' : 'manga';
 
 /**
  * Classifies why a source call failed, so the server (and ultimately the end user) can

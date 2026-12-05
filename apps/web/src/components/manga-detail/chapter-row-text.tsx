@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { Check, Users } from 'lucide-react';
-import { titleShowsNumber } from './chapter-row';
+import { stripNumberPrefix, titleShowsNumber } from './chapter-row';
 
 /** How far into a chapter the reader got, when partway through it. */
 export interface ChapterRowProgress {
@@ -24,6 +24,9 @@ export function ChapterRowText({
   group,
   read,
   progress,
+  progressTextOverride,
+  unitShort = 'Ch.',
+  showGroup = true,
   children,
 }: {
   number: number;
@@ -32,16 +35,32 @@ export function ChapterRowText({
   group?: string | null;
   read: boolean;
   progress?: ChapterRowProgress | null;
+  /** Optional pre-formatted progress label (e.g. playback time for anime episodes). */
+  progressTextOverride?: string | null;
+  /** Short unit prefix ("Ch." / "Ep."). */
+  unitShort?: string;
+  /** Whether to show the scanlation group column. */
+  showGroup?: boolean;
   /** Badges (New, Offline…) shown right after the title. */
   children?: ReactNode;
 }) {
-  const numberLabel = titleShowsNumber(title, number) ? null : `Ch. ${number}`;
-  const groupName = group?.trim() || 'Unknown group';
-  const progressText = progress
-    ? progress.total >= progress.page && progress.total > 0
-      ? `Page ${progress.page} of ${progress.total}`
-      : `Page ${progress.page}`
-    : null;
+  // "Episode 1 : Name" reads as "Name" with "Ep. 1" under it; "Episode 1" alone stays.
+  const named = stripNumberPrefix(title, number);
+  const shownTitle = named || title;
+  const numberLabel =
+    named && named !== title.trim()
+      ? `${unitShort} ${number}`
+      : titleShowsNumber(title, number)
+        ? null
+        : `${unitShort} ${number}`;
+  const groupName = showGroup ? group?.trim() || 'Unknown group' : null;
+  const progressText =
+    progressTextOverride ??
+    (progress
+      ? progress.total >= progress.page && progress.total > 0
+        ? `Page ${progress.page} of ${progress.total}`
+        : `Page ${progress.page}`
+      : null);
   // Always shown: where the reader got to, and the number when the title doesn't say it.
   const lead = [progressText, numberLabel].filter((part): part is string => !!part);
   // Under the title on narrow screens only; wide screens give these their own columns.
@@ -50,7 +69,7 @@ export function ChapterRowText({
   return (
     <div className="flex min-w-0 flex-1 items-center gap-3">
       {/* Read is the muted title and the marker; the details stay readable (4.5:1). */}
-      <ReadMarker read={read} progress={progress} />
+      <ReadMarker read={read} progress={progress} hasProgress={!!progressText} />
       <div className="min-w-0 flex-1 leading-tight">
         <div className="flex min-w-0 items-center gap-2">
           <span
@@ -58,7 +77,7 @@ export function ChapterRowText({
               read ? 'text-muted-foreground' : 'font-medium text-foreground'
             }`}
           >
-            {title}
+            {shownTitle}
           </span>
           {children}
         </div>
@@ -70,20 +89,22 @@ export function ChapterRowText({
           {progressText && <span className="font-medium text-primary">{progressText}</span>}
           {numberLabel && (progressText ? ` · ${numberLabel}` : numberLabel)}
           <span className="lg:hidden">
-            {lead.length ? ' · ' : ''}
+            {lead.length && narrow.length ? ' · ' : ''}
             {narrow.join(' · ')}
           </span>
         </div>
       </div>
-      <span
-        title={group ? `Scanlation group: ${group}` : 'The source doesn’t name a group'}
-        className={`hidden w-52 shrink-0 items-center gap-1.5 text-xs lg:flex ${
-          group ? 'text-foreground/75' : 'text-muted-foreground'
-        }`}
-      >
-        <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{groupName}</span>
-      </span>
+      {showGroup && (
+        <span
+          title={group ? `Scanlation group: ${group}` : 'The source doesn’t name a group'}
+          className={`hidden w-52 shrink-0 items-center gap-1.5 text-xs lg:flex ${
+            group ? 'text-foreground/75' : 'text-muted-foreground'
+          }`}
+        >
+          <Users className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">{groupName}</span>
+        </span>
+      )}
       <span
         className={`hidden w-28 shrink-0 text-right text-xs tabular-nums text-muted-foreground lg:block`}
       >
@@ -95,7 +116,15 @@ export function ChapterRowText({
 
 const RING = 2 * Math.PI * 6;
 
-function ReadMarker({ read, progress }: { read: boolean; progress?: ChapterRowProgress | null }) {
+function ReadMarker({
+  read,
+  progress,
+  hasProgress = false,
+}: {
+  read: boolean;
+  progress?: ChapterRowProgress | null;
+  hasProgress?: boolean;
+}) {
   if (read) {
     return (
       <span aria-hidden="true" className="grid w-4 shrink-0 place-items-center">
@@ -103,9 +132,10 @@ function ReadMarker({ read, progress }: { read: boolean; progress?: ChapterRowPr
       </span>
     );
   }
-  if (progress) {
-    // An unknown page count still shows a started ring, a quarter round.
-    const share = progress.total > 0 ? Math.min(1, progress.page / progress.total) : 0.25;
+  if (progress || hasProgress) {
+    // An unknown page count (or playback timestamp without duration) still shows a started ring.
+    const share =
+      progress && progress.total > 0 ? Math.min(1, progress.page / progress.total) : 0.25;
     return (
       <svg
         aria-hidden="true"

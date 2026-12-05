@@ -150,7 +150,7 @@ const manga = (overrides: Partial<Manga> = {}) =>
 describe('continue reading from the library cover', () => {
   it('opens the reader at the chapter and page in progress', () => {
     render(<MangaCard manga={manga({ currentChapter: 12, currentPage: 4 })} />);
-    fireEvent.click(screen.getByText(/Continue · Ch 12/));
+    fireEvent.click(screen.getByText(/Continue Ch\. 12/));
     expect(push).toHaveBeenCalledWith('/reader/title-1?ch=12&page=4');
   });
 

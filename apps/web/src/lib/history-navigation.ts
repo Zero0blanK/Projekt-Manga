@@ -1,4 +1,6 @@
 import type { HistoryEntry } from '@projekt-manga/api-client';
+import { isContentKind, type ContentKind } from '@projekt-manga/types';
+import { KIND_META, toContentKind } from '@/lib/content-kinds';
 
 type HistoryLocation = Pick<
   HistoryEntry,
@@ -11,29 +13,32 @@ type HistoryLocation = Pick<
   | 'source_chapter_key'
   | 'chapter_number'
   | 'last_page_read'
->;
+> & {
+  kind?: unknown;
+};
 
-export function historyTitleHref(entry: HistoryLocation): string {
-  if (entry.manga_id && entry.in_library !== false) {
-    return `/manga/${encodeURIComponent(entry.manga_id)}`;
-  }
-  return `/discover/preview/${encodeURIComponent(entry.source)}/${encodeURIComponent(entry.source_manga_id || entry.manga_slug)}`;
+/**
+ * Resolves the content kind of a history entry from its explicit `kind` field, falling back
+ * to a caller-supplied kind (e.g. from the library or installed sources) and finally manga.
+ */
+export function historyEntryKind(
+  entry: { kind?: unknown; source?: string; manga_id?: string },
+  fallbackKind?: ContentKind,
+): ContentKind {
+  if (isContentKind(entry.kind)) return entry.kind;
+  if (fallbackKind) return fallbackKind;
+  return toContentKind(entry.kind);
 }
 
-export function historyResumeHref(entry: HistoryLocation): string {
-  const page = entry.last_page_read > 0 ? `&page=${entry.last_page_read}` : '';
+export function historyTitleHref(entry: HistoryLocation, fallbackKind?: ContentKind): string {
   if (entry.manga_id && entry.in_library !== false) {
-    const chapter = entry.chapter_number;
-    if (entry.chapter_id)
-      return `/reader/${encodeURIComponent(entry.manga_id)}?${chapter !== undefined ? `ch=${chapter}&` : ''}chapterId=${encodeURIComponent(entry.chapter_id)}${page}`;
-    return `/reader/${encodeURIComponent(entry.manga_id)}${chapter !== undefined ? `?ch=${chapter}${page}` : ''}`;
+    return KIND_META[historyEntryKind(entry, fallbackKind)].detailHref(entry.manga_id);
   }
+  const kind = historyEntryKind(entry, fallbackKind);
+  return KIND_META[kind].previewHref(entry.source, entry.source_manga_id || entry.manga_slug);
+}
 
-  const base = `${historyTitleHref(entry)}/read`;
-  // Chapter identity survives even when an older history row's placeholder metadata
-  // says Chapter 0. The source reader resolves the source's key against its current list.
-  if (entry.source_chapter_key)
-    return `${base}?chapterId=${encodeURIComponent(entry.source_chapter_key)}${page}`;
-  if (entry.chapter_number !== undefined) return `${base}?ch=${entry.chapter_number}${page}`;
-  return base;
+export function historyResumeHref(entry: HistoryLocation, fallbackKind?: ContentKind): string {
+  const kind = historyEntryKind(entry, fallbackKind);
+  return KIND_META[kind].historyResumeHref(entry);
 }

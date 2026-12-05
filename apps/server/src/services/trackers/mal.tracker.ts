@@ -1,5 +1,5 @@
 import axios from 'axios';
-import type { ShelfStatus } from '@projekt-manga/types';
+import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
 import { ServiceUnavailableError } from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
@@ -149,13 +149,25 @@ const refreshTokens = async (refreshToken: string): Promise<TrackerRefreshResult
   };
 };
 
+const resourceOf = (kind: ContentKind = 'manga'): 'anime' | 'manga' =>
+  kind === 'anime' ? 'anime' : 'manga';
+
+const progressFieldOf = (
+  kind: ContentKind = 'manga',
+): 'num_episodes_watched' | 'num_chapters_read' =>
+  kind === 'anime' ? 'num_episodes_watched' : 'num_chapters_read';
+
 const searchMedia = async (
   accessToken: string,
   query: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
   const data = await apiGet<{
     data: { node: { id: number; title: string; main_picture?: { medium: string } } }[];
-  }>(accessToken, `/manga?q=${encodeURIComponent(query)}&limit=10&fields=id,title,main_picture`);
+  }>(
+    accessToken,
+    `/${resourceOf(kind)}?q=${encodeURIComponent(query)}&limit=10&fields=id,title,main_picture`,
+  );
   return data.data.map((entry) => ({
     tracker_media_id: String(entry.node.id),
     title: entry.node.title,
@@ -166,23 +178,27 @@ const searchMedia = async (
 const getProgress = async (
   accessToken: string,
   mediaId: string,
+  kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
   const data = await apiGet<{
     my_list_status?: {
       status: string;
-      num_chapters_read: number;
+      num_chapters_read?: number;
+      num_episodes_watched?: number;
       score: number;
       updated_at: string;
     };
-  }>(accessToken, `/manga/${encodeURIComponent(mediaId)}?fields=my_list_status`);
+  }>(accessToken, `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}?fields=my_list_status`);
 
   const entry = data.my_list_status;
   if (!entry) {
     return null;
   }
+  const progress =
+    kind === 'anime' ? (entry.num_episodes_watched ?? 0) : (entry.num_chapters_read ?? 0);
   return {
     status: entry.status,
-    progress: entry.num_chapters_read,
+    progress,
     // MAL's score is a plain 0-10 integer (no per-account format like AniList) —
     // normalized to this app's fixed 0-100 scale.
     score: entry.score > 0 ? Math.round((entry.score / 10) * 100) : null,
@@ -194,51 +210,82 @@ const updateProgress = async (
   accessToken: string,
   mediaId: string,
   progress: number,
+  kind: ContentKind = 'manga',
 ): Promise<void> => {
-  await apiPatch(accessToken, `/manga/${encodeURIComponent(mediaId)}/my_list_status`, {
-    num_chapters_read: String(progress),
-  });
+  await apiPatch(
+    accessToken,
+    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
+    { [progressFieldOf(kind)]: String(progress) },
+  );
 };
 
 const updateStatus = async (
   accessToken: string,
   mediaId: string,
   status: string,
+  kind: ContentKind = 'manga',
 ): Promise<void> => {
-  await apiPatch(accessToken, `/manga/${encodeURIComponent(mediaId)}/my_list_status`, { status });
+  await apiPatch(
+    accessToken,
+    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
+    { status },
+  );
 };
 
-const updateScore = async (accessToken: string, mediaId: string, score: number): Promise<void> => {
+const updateScore = async (
+  accessToken: string,
+  mediaId: string,
+  score: number,
+  kind: ContentKind = 'manga',
+): Promise<void> => {
   const malScore = Math.round((score / 100) * 10);
-  await apiPatch(accessToken, `/manga/${encodeURIComponent(mediaId)}/my_list_status`, {
-    score: String(malScore),
-  });
+  await apiPatch(
+    accessToken,
+    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
+    { score: String(malScore) },
+  );
 };
 
-const TO_SHELF: Record<string, ShelfStatus | undefined> = {
+const MANGA_TO_SHELF: Record<string, ShelfStatus | undefined> = {
   reading: 'READING',
   completed: 'COMPLETED',
   on_hold: 'ON_HOLD',
   dropped: 'DROPPED',
   plan_to_read: 'PLAN',
 };
-const FROM_SHELF: Record<ShelfStatus, string> = {
+const ANIME_TO_SHELF: Record<string, ShelfStatus | undefined> = {
+  watching: 'READING',
+  completed: 'COMPLETED',
+  on_hold: 'ON_HOLD',
+  dropped: 'DROPPED',
+  plan_to_watch: 'PLAN',
+};
+const MANGA_FROM_SHELF: Record<ShelfStatus, string> = {
   READING: 'reading',
   COMPLETED: 'completed',
   ON_HOLD: 'on_hold',
   PLAN: 'plan_to_read',
   DROPPED: 'dropped',
 };
+const ANIME_FROM_SHELF: Record<ShelfStatus, string> = {
+  READING: 'watching',
+  COMPLETED: 'completed',
+  ON_HOLD: 'on_hold',
+  PLAN: 'plan_to_watch',
+  DROPPED: 'dropped',
+};
 
-const mapToShelfStatus = (nativeStatus: string): ShelfStatus | null =>
-  TO_SHELF[nativeStatus] ?? null;
-const mapFromShelfStatus = (shelf: ShelfStatus): string => FROM_SHELF[shelf];
+const mapToShelfStatus = (nativeStatus: string, kind: ContentKind = 'manga'): ShelfStatus | null =>
+  (kind === 'anime' ? ANIME_TO_SHELF : MANGA_TO_SHELF)[nativeStatus] ?? null;
+const mapFromShelfStatus = (shelf: ShelfStatus, kind: ContentKind = 'manga'): string =>
+  (kind === 'anime' ? ANIME_FROM_SHELF : MANGA_FROM_SHELF)[shelf];
 
 const isConfigured = (): boolean => !!process.env.MAL_CLIENT_ID && !!process.env.MAL_REDIRECT_URI;
 
 const malTracker: TrackerAdapter = {
   label: 'MyAnimeList',
   authKind: 'oauth',
+  supportedKinds: ['manga', 'anime'],
   isConfigured,
   getAuthUrl,
   exchangeCode,

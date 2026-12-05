@@ -48,6 +48,13 @@ export interface ChapterMarkingAdapter<Row> {
   onManyMarked?: () => void;
   /** Takes back a bulk mark of exactly these rows. A rejection tells the reader. */
   undoMany: (rows: Row[], read: boolean, still: () => boolean) => Promise<void>;
+  /** Optional kind-specific unit & completion labels for toasts. */
+  labels?: {
+    unit: string;
+    units: string;
+    pastVerb: string;
+    unreadLabel: string;
+  };
 }
 
 export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
@@ -101,7 +108,8 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
       .catch(() => {
         if (!still()) return;
         if (owned(versions).length > 0) a.setRead(new Map([[id, wasRead]]));
-        toast({ description: "Couldn't update chapter — try again" });
+        const unit = a.labels?.unit ?? 'chapter';
+        toast({ description: `Couldn't update ${unit} — try again` });
       })
       .finally(() => {
         if (still()) release(versions);
@@ -110,23 +118,33 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
   };
 
   /**
-   * Marks the chapter and everything before it: inclusive, matching "I've read up to
-   * here". Only chapters that would change are sent, so going over an already-read run is
-   * a no-op and not a burst of redundant writes.
+   * Marks the chapter and every one below it in the list: inclusive, matching "I've read
+   * up to here". Below is older in a newest-first list (`'older'`) and newer in an
+   * oldest-first one (`'newer'`). Only chapters that would change are sent, so going over
+   * an already-read run is a no-op and not a burst of redundant writes.
    */
-  const markPrevious = (row: Row, read: boolean): void => {
+  const markPrevious = (row: Row, read: boolean, direction: 'older' | 'newer' = 'older'): void => {
     const a = adapterRef.current;
     const still = a.begin();
     if (!still) return;
-    const upTo = a.chapterNumber(row);
+    const from = a.chapterNumber(row);
     const targets = a
       .rows()
-      .filter((other) => a.chapterNumber(other) <= upTo && a.isRead(other) !== read);
+      .filter(
+        (other) =>
+          (direction === 'older'
+            ? a.chapterNumber(other) <= from
+            : a.chapterNumber(other) >= from) && a.isRead(other) !== read,
+      );
+    const unit = a.labels?.unit ?? 'chapter';
+    const units = a.labels?.units ?? 'chapters';
+    const pastVerb = a.labels?.pastVerb ?? 'read';
+    const unreadLabel = a.labels?.unreadLabel ?? 'unread';
     if (targets.length === 0) {
       toast({
-        description: read
-          ? 'Everything up to here is already read'
-          : 'Everything up to here is already unread',
+        description: `Everything ${direction === 'older' ? 'up to' : 'from'} here is already ${
+          read ? pastVerb : unreadLabel
+        }`,
       });
       return;
     }
@@ -150,13 +168,13 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
           );
           putBack(owned(versions).filter((id) => failedIds.has(id)));
           toast({
-            description: `Updated ${result?.count ?? targets.length - failedKeys.size} chapters; ${failedKeys.size} failed`,
+            description: `Updated ${result?.count ?? targets.length - failedKeys.size} ${units}; ${failedKeys.size} failed`,
           });
           return;
         }
         toastWithUndo(
-          `Marked ${targets.length} chapter${targets.length === 1 ? '' : 's'} as ${
-            read ? 'read' : 'unread'
+          `Marked ${targets.length} ${targets.length === 1 ? unit : units} as ${
+            read ? pastVerb : unreadLabel
           }`,
           () => a.undoMany(targets, read, still),
         );
@@ -164,7 +182,7 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
       .catch(() => {
         if (!still()) return;
         putBack(owned(versions));
-        toast({ description: "Couldn't mark previous chapters — try again" });
+        toast({ description: `Couldn't mark previous ${units} — try again` });
       })
       .finally(() => {
         if (still()) release(versions);

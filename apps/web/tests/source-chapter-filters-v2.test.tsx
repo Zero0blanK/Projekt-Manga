@@ -60,13 +60,16 @@ describe('Source chapter filters', () => {
     });
     expect(screen.getAllByRole('link').length).toBeLessThan(250);
     expect(screen.queryByRole('button', { name: 'Reset chapter filters' })).not.toBeInTheDocument();
+    // Search is an icon until clicked open, and folds back into one once cleared.
+    fireEvent.click(screen.getByRole('button', { name: 'Find a chapter' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Find a chapter' }), {
       target: { value: 'Release 250' },
     });
     expect(screen.getAllByRole('link')).toHaveLength(1);
     expect(screen.getByRole('link')).toHaveAttribute('href', '/read?ch=250&chapterId=chapter-250');
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));
-    expect(screen.getByRole('textbox', { name: 'Find a chapter' })).toHaveValue('');
+    expect(screen.queryByRole('textbox', { name: 'Find a chapter' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Find a chapter' })).toBeInTheDocument();
     expect(screen.getAllByRole('link').length).toBeGreaterThan(1);
     expect(screen.queryByRole('button', { name: 'Reset chapter filters' })).not.toBeInTheDocument();
   });

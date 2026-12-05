@@ -57,6 +57,10 @@ export type TrackerService = (typeof TRACKER_SERVICE_VALUES)[number];
 export const NOTIFICATION_CHANNEL_KIND_VALUES = ['ntfy', 'discord', 'telegram', 'webhook'] as const;
 export type NotificationChannelKind = (typeof NOTIFICATION_CHANNEL_KIND_VALUES)[number];
 
+/** What a title or source serves. Stored on `mangas.kind` and `installed_extensions.kind`. */
+export const CONTENT_KIND_VALUES = ['manga', 'anime'] as const;
+export type ContentKind = (typeof CONTENT_KIND_VALUES)[number];
+
 export const TRANSLATE_PROVIDER_VALUES = ['libretranslate', 'deepl'] as const;
 export type TranslateProvider = (typeof TRANSLATE_PROVIDER_VALUES)[number];
 
@@ -76,3 +80,4 @@ export const isDevicePlatform = (v: unknown): v is DevicePlatform =>
   isMember(DEVICE_PLATFORM_VALUES, v);
 export const isTrackerService = (v: unknown): v is TrackerService =>
   isMember(TRACKER_SERVICE_VALUES, v);
+export const isContentKind = (v: unknown): v is ContentKind => isMember(CONTENT_KIND_VALUES, v);

@@ -12,7 +12,9 @@ import type {
   SourceCapabilities,
   SourceCataloguePage,
   SourcePageRequest,
+  EpisodeStreams,
 } from '@projekt-manga/types';
+import { sourceKind, type ContentKind } from '@projekt-manga/types';
 import { z } from 'zod';
 import {
   sourceMangaListSchema,
@@ -22,6 +24,7 @@ import {
   sourceMangaFilterListSchema,
   sourceCapabilitiesSchema,
   sourceCataloguePageSchema,
+  sourceEpisodeStreamsSchema,
 } from '@projekt-manga/schemas';
 import type { SandboxedSource, UrlKeysResult } from '@projekt-manga/extensions/sandbox';
 import type { SourceUrlKeysBody } from '@projekt-manga/schemas';
@@ -168,6 +171,13 @@ const requireSource = async (sourceId: string): Promise<SourceInfo> => {
   return { id: sourceId, base_url: source.base_url };
 };
 
+/** What the source serves, without calling it. A source that isn't installed (any more)
+ * reads as manga, the default. */
+const kindOf = async (sourceId: string): Promise<ContentKind> => {
+  const source = await resolveSource(sourceId).catch(() => undefined);
+  return source ? sourceKind(source) : 'manga';
+};
+
 /** Whether the source is installed, without calling it. */
 const isInstalled = async (sourceId: string): Promise<boolean> =>
   Boolean(await resolveSource(sourceId));
@@ -289,13 +299,34 @@ const getChapterPages = (
   manga_slug?: string,
   pagination?: Pagination,
 ): Promise<ChapterPagesResult<Page>> =>
-  call(source_id, 'browse', async (source, parse) =>
-    parse(
+  call(source_id, 'browse', async (source, parse) => {
+    if (source.kind === 'anime') {
+      throw new ValidationError('This source serves anime episodes, not chapter pages.');
+    }
+    return parse(
       sourceChapterPagesSchema,
       await source.fetchChapterPages(chapter_id, manga_slug, pagination),
       'fetchChapterPages',
-    ),
-  );
+    );
+  });
+
+/** The playable streams of one episode of an anime source, validated. Not proxied yet:
+ * the caller rewrites the URLs before anything reaches a browser. */
+const getEpisodeStreams = (
+  source_id: string,
+  episode_id: string,
+  manga_slug?: string,
+): Promise<EpisodeStreams> =>
+  call(source_id, 'browse', async (source, parse) => {
+    if (source.kind !== 'anime') {
+      throw new ValidationError('This source serves manga chapters, not episode streams.');
+    }
+    return parse(
+      sourceEpisodeStreamsSchema,
+      await source.fetchEpisodeStreams(episode_id, manga_slug),
+      'fetchEpisodeStreams',
+    );
+  });
 
 const getFilters = (source_id: string): Promise<MangaFilter[]> =>
   call(source_id, 'browse', async (source, parse) =>
@@ -355,6 +386,7 @@ const keysFromUrls = async (sourceId: string, body: SourceUrlKeysBody): Promise<
 
 const verifiedSource = {
   isInstalled,
+  kindOf,
   requireSource,
   getCapabilities,
   getCataloguePage,
@@ -363,6 +395,7 @@ const verifiedSource = {
   getMangaDetails,
   getMangaThumbnail,
   getChapterPages,
+  getEpisodeStreams,
   getFilters,
   readChapterList,
   keysFromUrls,

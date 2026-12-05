@@ -158,6 +158,54 @@ describe('POST /api/chapter/:manga_slug/:source_chapter_key/:last_page_read/mark
   });
 });
 
+describe('POST /api/chapter/:manga_slug/:source_chapter_key/position', () => {
+  const storedEpisode = () => {
+    prismaMock.manga.findUnique.mockResolvedValueOnce({ id: 'anime-1' });
+    prismaMock.chapter.findUnique.mockResolvedValueOnce({
+      id: 'ep-row',
+      manga_id: 'anime-1',
+      chapter_number: 3,
+    });
+    prismaMock.chapter.update.mockResolvedValueOnce({ id: 'ep-row' });
+  };
+
+  it('saves the position and length without marking a half-watched episode', async () => {
+    storedEpisode();
+    const res = await request(app)
+      .post('/api/chapter/show/ep-3/position')
+      .send({ source: 'anime-src', position_sec: 600, duration_sec: 1440 });
+
+    expect(res.status).toBe(200);
+    expect(prismaMock.chapter.update).toHaveBeenLastCalledWith({
+      where: { id: 'ep-row' },
+      data: { last_position_sec: 600, duration_sec: 1440 },
+    });
+  });
+
+  it('marks an episode watched once 90% of it has played', async () => {
+    storedEpisode();
+    const res = await request(app)
+      .post('/api/chapter/show/ep-3/position')
+      .send({ source: 'anime-src', position_sec: 1300, duration_sec: 1440 });
+
+    expect(res.status).toBe(200);
+    expect(prismaMock.chapter.update).toHaveBeenLastCalledWith({
+      where: { id: 'ep-row' },
+      data: { last_position_sec: 1300, duration_sec: 1440, is_read: true },
+    });
+  });
+
+  it('refuses a negative or fractional position', async () => {
+    for (const position_sec of [-1, 1.5]) {
+      const res = await request(app)
+        .post('/api/chapter/show/ep-3/position')
+        .send({ source: 'anime-src', position_sec });
+      expect(res.status).toBe(400);
+    }
+    expect(prismaMock.chapter.update).not.toHaveBeenCalled();
+  });
+});
+
 describe('GET /api/chapter/recent', () => {
   it('returns the global recent-chapters list (route no longer shadowed by /:manga_slug)', async () => {
     prismaMock.chapter.findMany.mockResolvedValueOnce([

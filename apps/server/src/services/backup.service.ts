@@ -9,6 +9,7 @@ import mangaService from './manga.service.js';
 import libraryService from './library.service.js';
 import historyService from './history.service.js';
 import downloadService from './download.service.js';
+import categoryService from './category.service.js';
 import userRepository from '../repositories/user.repository.js';
 import mangaLinkRepository from '../repositories/mangaLink.repository.js';
 import { NotFoundError } from '../utils/customErrors.js';
@@ -33,11 +34,12 @@ import {
  * current preferences".
  */
 export async function buildExport(userId?: string): Promise<ReadingDataExport> {
-  const [libraryManga, library, history, downloads] = await Promise.all([
+  const [libraryManga, library, history, downloads, categoryState] = await Promise.all([
     mangaService.getManga({}, userId),
     libraryService.getLibraryState(userId),
     historyService.getHistory(userId),
     downloadService.getAllDownloads(),
+    categoryService.getCategoryState(userId ?? null),
   ]);
   // A title removed between the list and this read is left out: it's no longer in the library.
   const found = await mangaService.getMangaDetailsByIds(
@@ -69,6 +71,9 @@ export async function buildExport(userId?: string): Promise<ReadingDataExport> {
   // Restore refuses library state for a title the file does not carry, so a state row
   // left over for a title outside the library would make the whole backup unrestorable.
   const exported = new Set(manga.map((entry) => entry.id));
+  // For signed-in user exports, never leak host-wide download records for other users' titles
+  // or raw server filesystem paths.
+  const safeDownloads = userId ? [] : downloads;
   const payload: ReadingDataExport = {
     exportedAt: new Date().toISOString(),
     version: 2,
@@ -77,7 +82,12 @@ export async function buildExport(userId?: string): Promise<ReadingDataExport> {
       exported.has(state.manga_id),
     ),
     history,
-    downloads,
+    downloads: safeDownloads,
+    categories: categoryState.map((category) => ({
+      name: category.name,
+      kind: category.kind,
+      manga_ids: category.manga_ids.filter((id) => exported.has(id)),
+    })),
     settings: null,
   };
   // Through JSON once so Dates are ISO strings here exactly as they are in a downloaded

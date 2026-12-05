@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const REQUIRED = [
+  'runtime-manifest.json',
   'server/package.json',
   // The API is one esbuild bundle (scripts/bundle-server.mjs): a loader, the bundle, and
   // the source map that keeps file names and lines in stack traces.

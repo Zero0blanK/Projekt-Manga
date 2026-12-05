@@ -14,7 +14,10 @@ import {
   enginePaths,
   engineRoot,
   readRecord,
+  REMOVE_FOLDER,
+  renameWithRetry,
   writeRecord,
+  patchRecord,
   type EngineRecord,
   type InstalledVersions,
 } from './layout.js';
@@ -68,11 +71,11 @@ async function moveIntoPlace(staged: string, target: string): Promise<void> {
   await fsp.mkdir(path.dirname(target), { recursive: true });
   if (await exists(target)) {
     const old = `${target}.old-${process.pid}`;
-    await fsp.rename(target, old);
-    await fsp.rename(staged, target);
-    await fsp.rm(old, { recursive: true, force: true });
+    await renameWithRetry(target, old);
+    await renameWithRetry(staged, target);
+    await fsp.rm(old, REMOVE_FOLDER);
   } else {
-    await fsp.rename(staged, target);
+    await renameWithRetry(staged, target);
   }
 }
 
@@ -171,6 +174,7 @@ export async function installEngine(options: InstallOptions = {}): Promise<Engin
         login: newLogin(),
         memoryMb: DEFAULT_MEMORY_MB,
         startWithServer: true,
+        autoUpdate: true,
         flareSolverr: null,
       };
   await writeRecord(record);
@@ -179,10 +183,10 @@ export async function installEngine(options: InstallOptions = {}): Promise<Engin
 
 async function removeVersions(versions: InstalledVersions, keep: InstalledVersions | null) {
   if (versions.runtime !== keep?.runtime) {
-    await fsp.rm(enginePaths.runtimeDir(versions.runtime), { recursive: true, force: true });
+    await fsp.rm(enginePaths.runtimeDir(versions.runtime), REMOVE_FOLDER);
   }
   if (versions.server !== keep?.server) {
-    await fsp.rm(enginePaths.serverDir(versions.server), { recursive: true, force: true });
+    await fsp.rm(enginePaths.serverDir(versions.server), REMOVE_FOLDER);
   }
 }
 
@@ -191,7 +195,7 @@ export async function confirmUpdate(): Promise<void> {
   const record = readRecord();
   if (!record?.unverified) return;
   if (record.previous) await removeVersions(record.previous, record.active);
-  await writeRecord({ ...record, previous: null, unverified: false });
+  await patchRecord({ previous: null, unverified: false });
 }
 
 /** The new versions failed to start: go back to the previous ones and drop the new. */
@@ -199,7 +203,7 @@ export async function rollBackUpdate(): Promise<boolean> {
   const record = readRecord();
   if (!record?.unverified || !record.previous) return false;
   const failed = record.active;
-  await writeRecord({ ...record, active: record.previous, previous: null, unverified: false });
+  await patchRecord({ active: record.previous, previous: null, unverified: false });
   await removeVersions(failed, record.previous);
   return true;
 }
@@ -241,26 +245,51 @@ export async function installFlareSolverr(
       await fsp.rm(staging, { recursive: true, force: true });
     }
   }
-  const next = { ...(readRecord() ?? record), flareSolverr: release.version };
+  const next = {
+    ...(readRecord() ?? record),
+    flareSolverr: release.version,
+    flareSolverrOff: false,
+  };
   await writeRecord(next);
   return next;
 }
 
-/** Turns the Cloudflare bypass off and removes FlareSolverr's files. */
+/** Removes FlareSolverr versions other than the installed one, as an update leaves them.
+ * Only while it is stopped: Windows can't delete a running program's files. */
+export async function pruneFlareSolverr(): Promise<void> {
+  const keep = readRecord()?.flareSolverr;
+  const root = enginePaths.flareSolverrRoot();
+  const keepDirs = new Set([
+    enginePaths.flareSolverrHome(),
+    keep && enginePaths.flareSolverrDir(keep),
+  ]);
+  for (const name of await fsp.readdir(root).catch(() => [] as string[])) {
+    const dir = path.join(root, name);
+    if (!keepDirs.has(dir)) await fsp.rm(dir, REMOVE_FOLDER);
+  }
+}
+
+/** Uninstalls FlareSolverr: removes its files, which turns the Cloudflare bypass off. */
 export async function removeFlareSolverr(): Promise<void> {
   const record = readRecord();
-  if (record) await writeRecord({ ...record, flareSolverr: null });
-  await fsp.rm(path.join(engineRoot(), 'flaresolverr'), { recursive: true, force: true });
+  if (record)
+    await writeRecord({
+      ...record,
+      flareSolverr: null,
+      flareSolverrOff: false,
+      flareSolverrAutoUpdate: true,
+    });
+  await fsp.rm(path.join(engineRoot(), 'flaresolverr'), REMOVE_FOLDER);
 }
 
 /** Removes the engine. Its data (extensions and their settings) only when asked. */
 export async function removeEngine(options: { keepData: boolean }): Promise<void> {
   const root = engineRoot();
   for (const part of ['runtime', 'server', 'flaresolverr', 'staging', 'logs']) {
-    await fsp.rm(path.join(root, part), { recursive: true, force: true });
+    await fsp.rm(path.join(root, part), REMOVE_FOLDER);
   }
   await fsp.rm(enginePaths.pidFile(), { force: true });
   await fsp.rm(enginePaths.flareSolverrPidFile(), { force: true });
   await writeRecord(null);
-  if (!options.keepData) await fsp.rm(enginePaths.dataDir(), { recursive: true, force: true });
+  if (!options.keepData) await fsp.rm(enginePaths.dataDir(), REMOVE_FOLDER);
 }

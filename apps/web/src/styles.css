@@ -316,13 +316,18 @@
    painting white-on-white. */
 @layer base {
   :root {
-    --scrollbar-thumb: oklch(1 0 0 / 0.08);
-    --scrollbar-thumb-hover: oklch(1 0 0 / 0.16);
+    --scrollbar-thumb: oklch(1 0 0 / 0.22);
+    --scrollbar-thumb-hover: oklch(1 0 0 / 0.38);
   }
   :root[data-theme='light'],
   :root[data-theme='paper'] {
-    --scrollbar-thumb: oklch(0 0 0 / 0.14);
-    --scrollbar-thumb-hover: oklch(0 0 0 / 0.26);
+    --scrollbar-thumb: oklch(0 0 0 / 0.24);
+    --scrollbar-thumb-hover: oklch(0 0 0 / 0.42);
+  }
+  html,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
   }
   ::-webkit-scrollbar {
     width: 10px;
@@ -767,9 +772,9 @@ html[data-skip-splash] .splash-root {
   --popover-foreground: var(--fr-text);
   --primary: var(--fr-accent);
   --primary-foreground: var(--fr-on-accent);
-  --secondary: var(--fr-raised);
+  --secondary: var(--fr-subtle);
   --secondary-foreground: var(--fr-text-secondary);
-  --muted: var(--fr-raised);
+  --muted: var(--fr-subtle);
   --muted-foreground: var(--fr-text-muted);
   --accent: var(--fr-overlay);
   --accent-foreground: var(--fr-text);
@@ -786,7 +791,8 @@ html[data-skip-splash] .splash-root {
   --sidebar-accent-foreground: var(--fr-text);
   --sidebar-border: var(--fr-border-dim);
   --sidebar-ring: var(--fr-border-focus);
-  --scrollbar-thumb: transparent;
+  --scrollbar-thumb: color-mix(in srgb, var(--fr-text-faint) 65%, transparent);
+  --scrollbar-thumb-hover: var(--fr-text-muted);
   --gradient-primary: linear-gradient(135deg, var(--primary), var(--fr-accent-dim));
   --gradient-surface: linear-gradient(180deg, var(--fr-surface), var(--fr-base));
   --gradient-hero: var(--fr-surface);
@@ -802,10 +808,10 @@ html[data-skip-splash] .splash-root {
   --fr-surface: #0d0d0d;
   --fr-raised: #111111;
   --fr-overlay: #171717;
-  --fr-subtle: #1e1e1e;
-  --fr-border-dim: #252525;
-  --fr-border: #303030;
-  --fr-border-strong: #3e3e3e;
+  --fr-subtle: #2a2a2a;
+  --fr-border-dim: #282828;
+  --fr-border: #383838;
+  --fr-border-strong: #4a4a4a;
   --fr-border-focus: #5a7a5a;
   --fr-text: #ffffff;
   --fr-text-secondary: #e8e6e0;
@@ -826,10 +832,10 @@ html[data-skip-splash] .splash-root {
   --fr-surface: #0c1020;
   --fr-raised: #101428;
   --fr-overlay: #151a30;
-  --fr-subtle: #1a2038;
-  --fr-border-dim: #1a2035;
-  --fr-border: #222840;
-  --fr-border-strong: #2c3450;
+  --fr-subtle: #252f52;
+  --fr-border-dim: #1f2640;
+  --fr-border: #2c3556;
+  --fr-border-strong: #3b466e;
   --fr-border-focus: #4a5c8a;
   --fr-text: #eeeef8;
   --fr-text-secondary: #c0c4d8;
@@ -850,10 +856,10 @@ html[data-skip-splash] .splash-root {
   --fr-surface: #16130c;
   --fr-raised: #1c1810;
   --fr-overlay: #221e14;
-  --fr-subtle: #28241a;
-  --fr-border-dim: #201c10;
-  --fr-border: #2c2818;
-  --fr-border-strong: #3a3420;
+  --fr-subtle: #352e20;
+  --fr-border-dim: #282315;
+  --fr-border: #3a3422;
+  --fr-border-strong: #4d452e;
   --fr-border-focus: #6a5a30;
   --fr-text: #f5f0e0;
   --fr-text-secondary: #d8d0b0;
@@ -875,10 +881,10 @@ html[data-skip-splash] .splash-root {
   --fr-surface: #ece8e2;
   --fr-raised: #f5f2ec;
   --fr-overlay: #ffffff;
-  --fr-subtle: #e4e0d8;
-  --fr-border-dim: #c4c0b8;
+  --fr-subtle: #ccc7bd;
+  --fr-border-dim: #c0bbb2;
   --fr-border: #b0aca4;
-  --fr-border-strong: #989490;
+  --fr-border-strong: #928e86;
   --fr-border-focus: #3a5a3a;
   --fr-text: #080806;
   --fr-text-secondary: #181612;
@@ -889,9 +895,10 @@ html[data-skip-splash] .splash-root {
   --fr-accent-fg: #2f8a34;
   --fr-on-accent: #ffffff;
   --fr-error: #8a1a1a;
-  --fr-frost-bg: rgba(246, 243, 237, 0.78);
-  --fr-frost-border: rgba(150, 146, 138, 0.5);
-  --fr-frost-shadow: 0 1px 0 rgba(255, 255, 255, 0.7) inset, 0 8px 28px rgba(70, 66, 58, 0.18);
+  --fr-frost-bg: rgba(248, 246, 242, 0.9);
+  --fr-frost-border: rgba(164, 160, 152, 0.45);
+  --fr-frost-blur: blur(12px) saturate(115%);
+  --fr-frost-shadow: 0 1px 0 rgba(255, 255, 255, 0.85) inset, 0 8px 24px rgba(55, 50, 42, 0.14);
   --shadow-cover: 0 8px 28px rgba(70, 66, 58, 0.18);
 }
 
@@ -933,6 +940,17 @@ html[data-skip-splash] .splash-root {
   box-shadow: var(--fr-frost-shadow);
 }
 
+/* Floating navigation bar uses Frost's clean blur instead of Tailwind's backdrop-blur-xl
+   + dark shadow, and clips background to the padding box to avoid sub-pixel edge bleed. */
+:root[data-ui='frost'] nav > div.backdrop-blur-xl {
+  background-color: var(--fr-frost-bg);
+  border-color: var(--fr-frost-border);
+  -webkit-backdrop-filter: var(--fr-frost-blur);
+  backdrop-filter: var(--fr-frost-blur);
+  box-shadow: var(--fr-frost-shadow);
+  background-clip: padding-box;
+}
+
 /* Type: titles in DM Sans rather than the serif, and the small uppercase labels (section
    headings, chips, metadata) in DM Mono. */
 :root[data-ui='frost'] .text-display {
@@ -945,18 +963,32 @@ html[data-skip-splash] .splash-root {
   letter-spacing: 0.1em;
 }
 
-/* Thin scrollbars that stay out of sight. */
+/* Subtle, visible scrollbars across every Frost palette. */
+:root[data-ui='frost'],
 :root[data-ui='frost'] * {
   scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
+:root[data-ui='frost']::-webkit-scrollbar,
 :root[data-ui='frost'] *::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: 8px;
+  height: 8px;
 }
-:root[data-ui='frost'] *::-webkit-scrollbar-thumb {
+:root[data-ui='frost']::-webkit-scrollbar-track,
+:root[data-ui='frost'] *::-webkit-scrollbar-track {
   background: transparent;
-  border-radius: 99px;
+}
+:root[data-ui='frost']::-webkit-scrollbar-thumb,
+:root[data-ui='frost'] *::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+:root[data-ui='frost']::-webkit-scrollbar-thumb:hover,
+:root[data-ui='frost'] *::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+  background-clip: padding-box;
 }
 
 /* Loading placeholders shimmer instead of pulsing. */
@@ -1221,6 +1253,30 @@ body:has([data-action-bar]) [data-toast-viewport] {
    so a choice made here wins over an interface style's own corners and fonts. */
 
 /* Corner roundness: every rounded-* size derives from --radius; pills stay pills. */
+:root[data-corners='no-corners'] {
+  --radius: 0px;
+  --radius-sm: 0px;
+  --radius-md: 0px;
+  --radius-lg: 0px;
+  --radius-xl: 0px;
+  --radius-2xl: 0px;
+  --radius-3xl: 0px;
+  --radius-4xl: 0px;
+}
+:root[data-corners='no-corners']
+  :is(
+    .rounded,
+    .rounded-xs,
+    .rounded-sm,
+    .rounded-md,
+    .rounded-lg,
+    .rounded-xl,
+    .rounded-2xl,
+    .rounded-3xl,
+    .rounded-4xl
+  ):not(.rounded-full, [class*=':rounded-full']) {
+  border-radius: 0px;
+}
 :root[data-corners='sharp'] {
   --radius: 0.25rem;
 }
@@ -1264,4 +1320,25 @@ body:has([data-action-bar]) [data-toast-viewport] {
 :root[data-accent-use='hover-only'] [aria-current] .text-primary,
 :root[data-accent-use='hover-only'] [aria-current].text-primary {
   color: var(--primary);
+}
+
+/* Cover top-to-bottom paint reveal once decoded. Keyframed so it still plays when a blob
+   or cached image fires onLoad on the same frame the <img> mounts. */
+@keyframes cover-paint-down {
+  from {
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    clip-path: inset(0 0 0% 0);
+  }
+}
+
+.cover-paint-reveal {
+  animation: cover-paint-down 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cover-paint-reveal {
+    animation: none;
+  }
 }

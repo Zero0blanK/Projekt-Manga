@@ -68,6 +68,143 @@ describe('GET /api/history', () => {
       }),
     );
   });
+
+  it('returns kind, last_position_sec, and duration_sec for anime entries and aniyomi fallback', async () => {
+    prismaMock.history.findMany.mockResolvedValueOnce([
+      {
+        id: 'hist-anime-1',
+        source: 'aniyomi-1',
+        manga_id: 'anime-1',
+        manga_slug: 'frieren',
+        chapter_id: 'ep-1',
+        pages_read: 1,
+        time_read: 420,
+        last_read: new Date(),
+        read_at: new Date(),
+        thumbnail_url: null,
+        manga: {
+          slug: 'frieren',
+          title: 'Frieren',
+          thumbnail_url: 'https://example.com/frieren.jpg',
+          in_library: true,
+          kind: 'anime',
+        },
+        chapter: {
+          id: 'ep-1',
+          source_chapter_key: 'ep-key-1',
+          name: 'Episode 1',
+          chapter_number: 1,
+          is_read: false,
+          last_page_read: 0,
+          last_position_sec: 420,
+          duration_sec: 1440,
+          page_count: null,
+        },
+      },
+      {
+        id: 'hist-anime-2',
+        source: 'aniyomi-2',
+        manga_id: null,
+        manga_slug: 'untracked-show',
+        chapter_id: 'ep-2',
+        pages_read: 1,
+        time_read: 120,
+        last_read: new Date(),
+        read_at: new Date(),
+        title: 'Untracked Show',
+        thumbnail_url: null,
+        manga: null,
+        chapter: {
+          id: 'ep-2',
+          source_chapter_key: 'ep-key-2',
+          name: 'Episode 2',
+          chapter_number: 2,
+          is_read: false,
+          last_page_read: 0,
+          last_position_sec: 120,
+          duration_sec: null,
+          page_count: null,
+        },
+      },
+    ]);
+    prismaMock.manga.findMany.mockResolvedValueOnce([]);
+
+    const res = await request(app).get('/api/history');
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0]).toMatchObject({
+      id: 'hist-anime-1',
+      kind: 'anime',
+      last_position_sec: 420,
+      duration_sec: 1440,
+    });
+    expect(res.body.data[1]).toMatchObject({
+      id: 'hist-anime-2',
+      kind: 'anime',
+      last_position_sec: 120,
+      duration_sec: null,
+    });
+  });
+
+  it('overlays user_chapter_state.last_position_sec for logged-in anime history reads', async () => {
+    prismaMock.session.findUnique.mockResolvedValueOnce({
+      id: 'sess-1',
+      user_id: 'user-1',
+      expires_at: new Date(Date.now() + 60_000),
+      user: { id: 'user-1', email: 'reader@example.com' },
+    });
+    prismaMock.history.findMany.mockResolvedValueOnce([
+      {
+        id: 'hist-u1',
+        source: 'aniyomi-1',
+        manga_id: 'anime-1',
+        manga_slug: 'frieren',
+        chapter_id: 'ep-1',
+        pages_read: 1,
+        time_read: 600,
+        last_read: new Date(),
+        read_at: new Date(),
+        thumbnail_url: null,
+        manga: {
+          slug: 'frieren',
+          title: 'Frieren',
+          thumbnail_url: 'https://example.com/frieren.jpg',
+          in_library: false,
+          kind: 'anime',
+        },
+        chapter: {
+          id: 'ep-1',
+          source_chapter_key: 'ep-key-1',
+          name: 'Episode 1',
+          chapter_number: 1,
+          is_read: false,
+          last_page_read: 0,
+          last_position_sec: 50,
+          duration_sec: 1440,
+          page_count: null,
+        },
+      },
+    ]);
+    prismaMock.user_chapter_state.findMany.mockResolvedValueOnce([
+      {
+        chapter_id: 'ep-1',
+        is_read: false,
+        last_page_read: 0,
+        last_position_sec: 735,
+      },
+    ]);
+    prismaMock.user_library.findMany.mockResolvedValueOnce([{ manga_id: 'anime-1' }]);
+
+    const res = await request(app).get('/api/history').set('Cookie', ['pm_session=sess-1']);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data[0]).toMatchObject({
+      kind: 'anime',
+      in_library: true,
+      last_position_sec: 735,
+      duration_sec: 1440,
+    });
+  });
 });
 
 describe('DELETE /api/history/delete/:id', () => {

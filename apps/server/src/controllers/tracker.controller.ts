@@ -3,11 +3,11 @@ import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import trackerService from '../services/tracker.service.js';
 import { isTrackerService, type TrackerService } from '@projekt-manga/types';
 import { AppError, ValidationError } from '../utils/customErrors.js';
-import type {
-  ConnectTrackerBody,
-  TrackerCallbackQuery,
-  TrackerSearchQuery,
-  LinkTrackerBody,
+import {
+  trackerCallbackQuerySchema,
+  type ConnectTrackerBody,
+  type TrackerSearchQuery,
+  type LinkTrackerBody,
 } from '@projekt-manga/schemas';
 
 function clientUrl(): string {
@@ -91,9 +91,22 @@ const handleCallback = async (req: Request, res: Response) => {
   }
 
   try {
-    // The route has already parsed this query with trackerCallbackQuerySchema. Reading
-    // req.query here would bypass any schema transforms/defaults added to that contract.
-    const { code, state } = req.validated as TrackerCallbackQuery;
+    const providerError =
+      typeof req.query.error === 'string' && req.query.error.trim() ? req.query.error.trim() : null;
+    if (providerError) {
+      const msg =
+        providerError === 'access_denied'
+          ? 'Authorization was cancelled'
+          : "Couldn't connect that tracker";
+      return res.redirect(`${redirectBase}?tracker_error=${encodeURIComponent(msg)}`);
+    }
+    const parsed = trackerCallbackQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      return res.redirect(
+        `${redirectBase}?tracker_error=${encodeURIComponent('Invalid callback parameters')}`,
+      );
+    }
+    const { code, state } = parsed.data;
     await trackerService.handleCallback(req.user.id, parseTracker(tracker), code, state);
     return res.redirect(`${redirectBase}?tracker_connected=${encodeURIComponent(tracker)}`);
   } catch (error) {
@@ -130,8 +143,13 @@ const disconnect = async (req: Request, res: Response, next: NextFunction) => {
 const searchMedia = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { tracker } = req.params as { tracker: string };
-    const { query } = req.validated as TrackerSearchQuery;
-    const results = await trackerService.searchMedia(req.user!.id, parseTracker(tracker), query);
+    const { query, kind } = req.validated as TrackerSearchQuery;
+    const results = await trackerService.searchMedia(
+      req.user!.id,
+      parseTracker(tracker),
+      query,
+      kind,
+    );
     return HTTPSuccessResponse(res, 200, 'Search results retrieved successfully', results);
   } catch (error) {
     return next(error);

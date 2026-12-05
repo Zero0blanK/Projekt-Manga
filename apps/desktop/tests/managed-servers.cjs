@@ -95,7 +95,10 @@ test('a managed start spawns, publishes the chosen addresses, then follows readi
     assert.equal(paths, PATHS);
     assert.equal(databaseFile, path.join('userData', 'projektmanga.db'));
     assert.equal(bundlesDir, path.join('userData', 'installed-extensions'));
-    assert.deepEqual(secrets, { tokenEncryptionKey: 'key' });
+    assert.deepEqual(secrets, {
+      tokenEncryptionKey: 'key',
+      trackerKeysFile: path.join('userData', 'tracker-keys.env'),
+    });
 
     await settle();
     assert.deepEqual(events.slice(3), ['api-ready']);
@@ -129,7 +132,10 @@ test('a start without an encryption key still starts', async () => {
       },
     });
     assert.equal((await startManagedServers(deps)).kind, 'managed');
-    assert.deepEqual(servers.args[3], { tokenEncryptionKey: undefined });
+    assert.deepEqual(servers.args[3], {
+      tokenEncryptionKey: undefined,
+      trackerKeysFile: path.join('userData', 'tracker-keys.env'),
+    });
   });
 });
 

@@ -18,13 +18,21 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import type { ContentKind } from '@projekt-manga/types';
 import type { Manga } from '@/lib/manga-data';
 
 /**
  * The library's other places, gathered in one menu. They used to sit as icons among the
  * controls that sort and filter the list, where they read as more of those controls.
  */
-export function LibraryMoreMenu({ library }: { library: Manga[] }) {
+export function LibraryMoreMenu({
+  library,
+  kind = 'manga',
+}: {
+  library: Manga[];
+  /** The library's kind: the year recap opens on it. */
+  kind?: ContentKind;
+}) {
   const router = useRouter();
   const hasTitles = library.length > 0;
   return (
@@ -50,8 +58,8 @@ export function LibraryMoreMenu({ library }: { library: Manga[] }) {
           </DropdownMenuItem>
         )}
         <DropdownMenuItem asChild>
-          <Link href="/year">
-            <Sparkles /> Year in manga
+          <Link href={kind === 'manga' ? '/year' : `/year?kind=${kind}`}>
+            <Sparkles /> Year in {kind}
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>

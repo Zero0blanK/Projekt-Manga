@@ -250,10 +250,19 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       }
     }
 
-    const result = await getSourceChapterPages(manga.source, record.source_chapter_key, {
-      mangaSlug: manga.slug,
-    });
-    return result.items
+    const allItems: Array<{ index: number; image_url?: string }> = [];
+    let offset = 0;
+    const pageLimit = 100;
+    for (let batch = 0; batch < 50; batch++) {
+      const result = await getSourceChapterPages(manga.source, record.source_chapter_key, {
+        mangaSlug: manga.slug,
+        pagination: { limit: pageLimit, offset },
+      });
+      allItems.push(...result.items);
+      offset += result.items.length;
+      if (result.items.length === 0 || offset >= result.total) break;
+    }
+    return allItems
       .sort((a, b) => a.index - b.index)
       .map((p) => (p.image_url ? buildImageProxyUrl(p.image_url, manga.source) : ''))
       .filter(Boolean);

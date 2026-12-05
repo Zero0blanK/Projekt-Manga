@@ -1,7 +1,7 @@
 import prisma from '../configs/prisma.config.js';
 import { Prisma } from '@prisma/client';
-import { isMangaStatus, type MangaStatus } from '@projekt-manga/types';
-import type { GetMangaOptions, AddMangaPayload } from '@projekt-manga/types';
+import { isContentKind, isMangaStatus, type MangaStatus } from '@projekt-manga/types';
+import type { GetMangaOptions, AddMangaPayload, ContentKind } from '@projekt-manga/types';
 import type { manga_override } from '@prisma/client';
 import { DuplicateResourceError } from '../utils/customErrors.js';
 import mangaOverrideRepository from './mangaOverride.repository.js';
@@ -22,7 +22,8 @@ const toMangaStatus = (status: string): MangaStatus => {
 
 const SORT_FIELD_MAP: Record<string, string> = {
   title: 'title',
-  recentlyRead: 'last_read_at',
+  // `model manga` has no `last_read_at` column; `updated_at` avoids a PrismaClientValidationError.
+  recentlyRead: 'updated_at',
   dateAdded: 'created_at',
 };
 const USER_LIBRARY_QUERY_BATCH_SIZE = 200;
@@ -70,6 +71,7 @@ export type MangaOverrideView = {
   description: string | null;
   status: string | null;
   has_cover: boolean;
+  anilist_id: number | null;
   updated_at: Date;
   original: { title: string; author: string; description: string | null; status: string | null };
 };
@@ -104,6 +106,7 @@ const applyOverride = <T extends OverlayTarget>(row: T, override: manga_override
       description: override.description,
       status: override.status,
       has_cover: override.cover_path != null,
+      anilist_id: override.anilist_id,
       updated_at: override.updated_at,
       original: {
         title: row.title,
@@ -250,11 +253,19 @@ const getMangaByCategoryIdForUser = async (
     return [];
   }
 
-  // Through getMangaForUser so unread counts come from this account's own chapter state,
-  // not the shared chapter.is_read, and a title it removed from its library stays out.
+  // Filter category membership BEFORE applying offset/limit pagination so pages are never
+  // truncated or empty when the user has titles outside this category.
   const members = new Set(assignments.map((a) => a.manga_id));
-  const library = await getMangaForUser(user_id, options);
-  return library.filter((manga) => members.has(manga.id));
+  const library = await getMangaForUser(user_id, {
+    ...options,
+    offset: undefined,
+    limit: undefined,
+  });
+  const filtered = library.filter((manga) => members.has(manga.id));
+  const start = options.offset ?? 0;
+  return options.limit !== undefined
+    ? filtered.slice(start, start + options.limit)
+    : filtered.slice(start);
 };
 
 /** Per-account equivalent of getMangaDetailsById: overlays is_read/is_bookmark/
@@ -294,6 +305,7 @@ const getMangaDetailsByIdForUser = async (user_id: string, manga_id: string) => 
           is_read: state?.is_read ?? false,
           is_bookmark: state?.is_bookmark ?? false,
           last_page_read: state?.last_page_read ?? 0,
+          last_position_sec: state?.last_position_sec ?? 0,
         };
       }),
     },
@@ -382,6 +394,21 @@ const filterExistingIds = async (manga_ids: string[]) => {
   return found;
 };
 
+/** Each existing title's media kind, for bulk category writes that skip unknown or mismatched titles. */
+const getKindsByIds = async (manga_ids: string[]): Promise<Map<string, ContentKind>> => {
+  const kinds = new Map<string, ContentKind>();
+  for (let start = 0; start < manga_ids.length; start += USER_LIBRARY_QUERY_BATCH_SIZE) {
+    const rows = await prisma.manga.findMany({
+      where: { id: { in: manga_ids.slice(start, start + USER_LIBRARY_QUERY_BATCH_SIZE) } },
+      select: { id: true, kind: true },
+    });
+    for (const row of rows) {
+      kinds.set(row.id, isContentKind(row.kind) ? row.kind : 'manga');
+    }
+  }
+  return kinds;
+};
+
 /** getMangaDetailsById for many titles in a few queries, for a backup. In input order;
  * a title that no longer exists is left out. */
 const getMangaDetailsByIds = async (manga_ids: string[], user_id?: string) => {
@@ -417,6 +444,7 @@ const getMangaDetailsByIds = async (manga_ids: string[], user_id?: string) => {
           is_read: state?.is_read ?? false,
           is_bookmark: state?.is_bookmark ?? false,
           last_page_read: state?.last_page_read ?? 0,
+          last_position_sec: state?.last_position_sec ?? 0,
         };
       }),
     }));
@@ -438,12 +466,12 @@ const getMangaIdBySlug = async (manga_slug: string, source?: string) => {
   if (source) {
     return await prisma.manga.findFirst({
       where: { source, slug: manga_slug },
-      select: { id: true },
+      select: { id: true, kind: true },
     });
   }
   const first = await prisma.manga.findFirst({
     where: { slug: manga_slug },
-    select: { id: true },
+    select: { id: true, kind: true },
   });
   if (!first) return null;
   const second = await prisma.manga.findFirst({
@@ -460,7 +488,11 @@ const getMangaBySlug = async (manga_slug: string, source: string) => {
   });
 };
 
-const addManga = async (manga_data: AddMangaPayload, user_id?: string) => {
+const addManga = async (
+  manga_data: AddMangaPayload,
+  user_id?: string,
+  kind: ContentKind = 'manga',
+) => {
   return await prisma.$transaction(async (prisma) => {
     /**
      * Scoped to the source on purpose — "already have this" only means anything within one
@@ -623,6 +655,7 @@ const addManga = async (manga_data: AddMangaPayload, user_id?: string) => {
         source: manga_data.source,
         thumbnail_url: manga_data.thumbnail_url,
         in_library: !user_id && wantsLibrary,
+        kind,
       },
     });
 
@@ -661,13 +694,41 @@ const deleteManga = async (manga_id: string) => {
       return { count: 0 };
     }
 
-    const hasHistory = await prisma.history.findFirst({
+    // Never hard-delete a shared catalog row if any signed-in account or download still
+    // references it; instead remove it from the anonymous library and anonymous categories.
+    const [userLib, userState, userOverride, userLink, trackerLink, dl] = await Promise.all([
+      prisma.user_library.findFirst({
+        where: { manga_id: manga.id, deleted_at: null },
+        select: { manga_id: true },
+      }),
+      prisma.user_manga_state.findFirst({
+        where: { manga_id: manga.id },
+        select: { manga_id: true },
+      }),
+      prisma.manga_override.findFirst({
+        where: { manga_id: manga.id, user_id: { not: null } },
+        select: { id: true },
+      }),
+      prisma.manga_link.findFirst({
+        where: { OR: [{ primary_id: manga.id }, { linked_id: manga.id }], user_id: { not: null } },
+        select: { id: true },
+      }),
+      prisma.tracker_link.findFirst({ where: { manga_id: manga.id }, select: { id: true } }),
+      prisma.download.findFirst({ where: { manga_id: manga.id }, select: { id: true } }),
+    ]);
+
+    await prisma.manga_category.deleteMany({
       where: {
         manga_id: manga.id,
       },
     });
 
-    await prisma.manga_category.deleteMany({
+    if (userLib || userState || userOverride || userLink || trackerLink || dl) {
+      await prisma.manga.update({ where: { id: manga.id }, data: { in_library: false } });
+      return { count: 1 };
+    }
+
+    const hasHistory = await prisma.history.findFirst({
       where: {
         manga_id: manga.id,
       },
@@ -745,11 +806,15 @@ const getMangaByCategoryId = async (category_id: string, options: GetMangaOption
   });
 
   const mangaIds = mangaCategories.map((mc: { manga_id: string }) => mc.manga_id);
+  if (mangaIds.length === 0) return [];
 
   const manga = await prisma.manga.findMany({
-    where: { id: { in: mangaIds } },
+    where: { id: { in: mangaIds }, in_library: true },
     orderBy: resolveOrderBy(options),
+    ...(options.offset !== undefined ? { skip: options.offset } : {}),
+    ...(options.limit !== undefined ? { take: options.limit } : {}),
     include: {
+      manga_detail: true,
       _count: { select: { chapter: true } },
       chapter: {
         take: 1,
@@ -822,6 +887,7 @@ const mangaRepository = {
   listLibraryMangaIds,
   getMangaById,
   filterExistingIds,
+  getKindsByIds,
   getMangaIdBySlug,
   getMangaBySlug,
   listLibraryBasic,

@@ -29,6 +29,7 @@ tags:
   - name: Backup
   - name: Suwayomi
   - name: Translate
+  - name: Torrents
 
 paths:
   # ── Manga ──────────────────────────────────────────────────────────────
@@ -828,6 +829,34 @@ paths:
         '400':
           description: last_page_read is not a number
 
+  /chapter/{manga_slug}/{source_chapter_key}/position:
+    post:
+      tags: [Chapter]
+      summary: Record an anime episode's playback position
+      description: >
+        Saves where the episode was left off, in whole seconds. With duration_sec, an
+        episode played to 90% or more is marked watched (is_read); seeking back never
+        unmarks it.
+      parameters:
+        - $ref: '#/components/parameters/MangaSlug'
+        - $ref: '#/components/parameters/SourceChapterKey'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ChapterMeta'
+                - type: object
+                  required: [position_sec]
+                  properties:
+                    position_sec: { type: integer, minimum: 0, maximum: 86400 }
+                    duration_sec: { type: integer, minimum: 1, maximum: 86400 }
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: Invalid position or duration
+
   /chapter/{manga_slug}/bulk-mark-read:
     post:
       tags: [Chapter]
@@ -1328,6 +1357,30 @@ paths:
         '200':
           description: OK
 
+  /source/{source_id}/episode/{episode_id}/streams:
+    get:
+      tags: [Sources]
+      summary: Get an anime episode's playable streams and subtitles
+      description: >
+        Anime sources only; a manga source answers 400. Every returned URL is a signed
+        /source/media-proxy path, so the source's hosts and request headers never reach
+        the browser. Links expire after 8 hours or when the server restarts.
+      parameters:
+        - $ref: '#/components/parameters/SourceId'
+        - name: episode_id
+          in: path
+          required: true
+          description: The source's own id for the episode, unique only within its title.
+          schema: { type: string }
+        - name: manga_slug
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: OK
+        '400':
+          description: The source is not an anime source
+
   /source/{source_id}/filters:
     get:
       tags: [Sources]
@@ -1560,6 +1613,172 @@ paths:
           $ref: '#/components/responses/Error'
         '403':
           $ref: '#/components/responses/Error'
+
+  /source/anime-metadata:
+    get:
+      tags: [Sources]
+      summary: AniList details for an anime or manga title
+      description: >
+        Looks the title up on AniList's public GraphQL API and caches results in memory.
+        For a library title (manga_id) the entry is, in order: the one the reader picked in
+        the edit dialog, their AniList or MyAnimeList tracker link, then a title search that
+        only returns a confident match. Returns `data: null` when there is no confident
+        match, AniList is turned off for the title, or the upstream is unreachable.
+      parameters:
+        - name: title
+          in: query
+          required: true
+          description: Title to look up (1–300 characters).
+          schema: { type: string, minLength: 1, maxLength: 300 }
+        - name: kind
+          in: query
+          required: false
+          description: manga searches AniList's MANGA entries, anime its ANIME ones.
+          schema: { type: string, enum: [manga, anime], default: anime }
+        - name: manga_id
+          in: query
+          required: false
+          description: Library title, to use the reader's pick or tracker link.
+          schema: { type: string }
+        - name: anilist_id
+          in: query
+          required: false
+          description: Fetch this AniList entry directly; 0 means AniList is off (returns null).
+          schema: { type: integer, minimum: 0 }
+      responses:
+        '200':
+          description: OK (metadata, or null when unavailable)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        nullable: true
+                        allOf:
+                          - $ref: '#/components/schemas/TitleMetadata'
+        '400':
+          $ref: '#/components/responses/Error'
+
+  /source/title-metadata/search:
+    get:
+      tags: [Sources]
+      summary: Search AniList, for picking a title's entry by hand
+      description: Every result AniList returns for the title, unfiltered. Rate limited to 30 a minute.
+      parameters:
+        - name: title
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 300 }
+        - name: kind
+          in: query
+          required: false
+          schema: { type: string, enum: [manga, anime], default: anime }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/TitleMetadata' }
+        '400':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+
+  /source/title-metadata/relations:
+    get:
+      tags: [Sources]
+      summary: Seasons, related entries and recommendations of an AniList entry
+      description: >
+        Prequels and sequels of the same type (the entry itself marked `current`), other
+        related entries except character-only links, and AniList recommendations. Adult
+        entries are left out. Cached a day; `data` is null when AniList has nothing.
+        Rate limited to 60 a minute.
+      parameters:
+        - name: anilist_id
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Envelope'
+                  - type: object
+                    properties:
+                      data:
+                        nullable: true
+                        type: object
+                        properties:
+                          seasons:
+                            type: array
+                            items: { $ref: '#/components/schemas/TitleRelation' }
+                          related:
+                            type: array
+                            items: { $ref: '#/components/schemas/TitleRelation' }
+                          recommendations:
+                            type: array
+                            items: { $ref: '#/components/schemas/TitleRelation' }
+                          characters:
+                            type: array
+                            description: Main characters first, then supporting ones.
+                            items:
+                              type: object
+                              properties:
+                                anilistId: { type: integer }
+                                name: { type: string }
+                                image: { type: string, nullable: true }
+                                role: { type: string, enum: [MAIN, SUPPORTING, BACKGROUND] }
+        '400':
+          $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/Error'
+
+  /source/media-proxy:
+    get:
+      tags: [Sources]
+      summary: Stream a signed video, playlist or subtitle URL
+      description: >
+        Fetches only URLs the server signed in an episode-streams response or in a
+        playlist it served. Forwards Range for seeking, rewrites HLS playlists so every
+        URI points back here, and serves subtitles as WebVTT. When `audio=compat` is set,
+        rewrites AAC codecs in playlists and transcodes audio to MP3 (MPEG-TS) or Opus
+        (MP4/MKV) via ffmpeg for Electron runtimes without proprietary AAC codecs.
+      parameters:
+        - name: t
+          in: query
+          required: true
+          description: The signed ticket from an episode-streams URL.
+          schema: { type: string }
+        - name: audio
+          in: query
+          required: false
+          description: Set to `compat` to transcode AAC audio for runtimes without AAC MSE support.
+          schema:
+            type: string
+            enum: [compat]
+        - name: Range
+          in: header
+          schema: { type: string }
+      responses:
+        '200':
+          description: The file, playlist or subtitle
+        '206':
+          description: Partial content for a Range request
+        '403':
+          description: The ticket is invalid or has expired
 
   /source/image-proxy:
     get:
@@ -2011,6 +2230,18 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /manga/{manga_id}/tracker-entries:
+    get:
+      tags: [Trackers]
+      summary: "Each connected tracker for a title, with that tracker's own entry where linked"
+      parameters:
+        - { name: manga_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
   /manga/{manga_id}/tracker-link/{tracker}:
     delete:
       tags: [Trackers]
@@ -2074,6 +2305,8 @@ paths:
       summary: 'Search a tracker for a title'
       parameters:
         - { name: tracker, in: path, required: true, schema: { type: string } }
+        - { name: query, in: query, required: true, schema: { type: string } }
+        - { name: kind, in: query, required: false, schema: { type: string, enum: [manga, anime] } }
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -2149,6 +2382,40 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /downloads/chapter/{chapterId}/media:
+    get:
+      tags: [Downloads]
+      summary: 'Offline playback manifest (streams and subtitles) for a downloaded episode'
+      parameters:
+        - { name: chapterId, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /downloads/chapter/{chapterId}/file/{filename}:
+    get:
+      tags: [Downloads]
+      summary: 'Serve a downloaded episode media, playlist, segment, or subtitle file with Range support'
+      parameters:
+        - { name: chapterId, in: path, required: true, schema: { type: string } }
+        - { name: filename, in: path, required: true, schema: { type: string } }
+        - name: audio
+          in: query
+          required: false
+          description: Set to `compat` to transcode AAC audio for runtimes without AAC MSE support.
+          schema:
+            type: string
+            enum: [compat]
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '206':
+          description: Partial content
         default:
           $ref: '#/components/responses/Error'
 
@@ -2329,6 +2596,149 @@ paths:
           $ref: '#/components/responses/Ok'
         default:
           $ref: '#/components/responses/Error'
+
+  /anime-engine:
+    get:
+      tags: [Extensions]
+      summary: The anime engine Projekt Manga installs and runs (state, version, download progress)
+      responses:
+        '200':
+          description: The anime engine's status
+    delete:
+      tags: [Extensions]
+      summary: Remove the anime engine
+      parameters:
+        - name: keep_data
+          in: query
+          description: Keep installed anime extensions and their settings.
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/install:
+    post:
+      tags: [Extensions]
+      summary: Download the pinned anime engine release and a Java runtime, then start it
+      description: >
+        Runs in the background; poll GET /anime-engine for progress. Refused (409) when
+        ANIME_ENGINE_URL names an engine run by hand, or on a platform with no Java runtime.
+      responses:
+        '202':
+          description: Downloading
+        '409':
+          description: Not available here
+
+  /anime-engine/cancel:
+    post:
+      tags: [Extensions]
+      summary: Cancel an anime engine download
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/check-updates:
+    post:
+      tags: [Extensions]
+      summary: Check whether a newer anime engine release is available
+      responses:
+        '200':
+          description: The anime engine's status with update availability
+
+  /anime-engine/update:
+    post:
+      tags: [Extensions]
+      summary: Download and install the latest available anime engine update
+      responses:
+        '202':
+          description: Downloading the anime engine update
+        '409':
+          description: Not available here or update already in progress
+
+  /anime-engine/start:
+    post:
+      tags: [Extensions]
+      summary: Start the installed anime engine
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/stop:
+    post:
+      tags: [Extensions]
+      summary: Stop the anime engine
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /anime-engine/settings:
+    put:
+      tags: [Extensions]
+      summary: Whether the anime engine starts with the server and updates itself
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                start_with_server: { type: boolean }
+                auto_update:
+                  type: boolean
+                  description: Install a newer release as soon as a check finds one (default true).
+      responses:
+        '200':
+          description: The anime engine's status
+
+  /extensions/anime:
+    get:
+      tags: [Extensions]
+      summary: Anime extensions the Aniyomi repositories offer, and what the anime engine has installed
+      description: >
+        engine is false when no anime engine is set up (ANIME_ENGINE_URL and
+        ANIME_ENGINE_TOKEN); available still lists what the repositories offer.
+      responses:
+        '200':
+          description: OK
+
+  /extensions/anime/install:
+    post:
+      tags: [Extensions]
+      summary: Install an Aniyomi extension into the anime engine
+      description: >
+        The APK is taken from the repository's own index (its apk/ folder), never from the
+        request, and the engine refuses an APK that is not the named anime package.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [repository_id, pkg]
+              properties:
+                repository_id: { type: string }
+                pkg: { type: string }
+      responses:
+        '201':
+          description: Installed
+        '404':
+          description: No such Aniyomi repository, or it does not list the package
+        '502':
+          description: The anime engine refused or failed the install
+
+  /extensions/anime/{pkg}:
+    delete:
+      tags: [Extensions]
+      summary: Remove an anime extension from the anime engine
+      parameters:
+        - name: pkg
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Removed
 
   /extensions/installed:
     get:
@@ -2672,7 +3082,7 @@ paths:
   /suwayomi/engine/settings:
     put:
       tags: [Suwayomi]
-      summary: "The engine's memory limit and whether it starts with the server"
+      summary: "The engine's memory limit, whether it starts with the server, whether it installs new versions by itself (auto_update, default true), whether an installed FlareSolverr runs (cloudflare_bypass), and whether FlareSolverr installs new versions by itself (flaresolverr_auto_update, default true)"
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -2690,25 +3100,7 @@ paths:
           $ref: '#/components/responses/Error'
     delete:
       tags: [Suwayomi]
-      summary: 'Turn the Cloudflare bypass off and remove FlareSolverr'
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        default:
-          $ref: '#/components/responses/Error'
-
-  /suwayomi/engine/repositories:
-    get:
-      tags: [Suwayomi]
-      summary: "The engine's extension repositories"
-      responses:
-        '200':
-          $ref: '#/components/responses/Ok'
-        default:
-          $ref: '#/components/responses/Error'
-    put:
-      tags: [Suwayomi]
-      summary: "Set the engine's extension repositories (index URLs added by the user)"
+      summary: 'Uninstall FlareSolverr (the Cloudflare bypass goes off)'
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -2738,6 +3130,116 @@ paths:
       responses:
         '200':
           $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/settings:
+    get:
+      tags: [Torrents]
+      summary: 'Read torrent streaming engine settings (redacting saved credentials)'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      tags: [Torrents]
+      summary: 'Update TorrServer connection and local-indexer settings (host admin)'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/test:
+    post:
+      tags: [Torrents]
+      summary: 'Test connectivity to the configured or supplied TorrServer instance (host admin)'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/status:
+    get:
+      tags: [Torrents]
+      summary: 'Summary of TorrServer reachability and configured indexer counts'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/indexers:
+    get:
+      tags: [Torrents]
+      summary: 'List user-configured Torznab and RSS torrent indexers'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      tags: [Torrents]
+      summary: 'Add a user-configured Torznab or RSS torrent indexer (host admin)'
+      responses:
+        '201':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/indexers/{id}:
+    patch:
+      tags: [Torrents]
+      summary: 'Update or enable/disable a configured torrent indexer (host admin)'
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Torrents]
+      summary: 'Remove a configured torrent indexer (host admin)'
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/resolve:
+    post:
+      tags: [Torrents]
+      summary: 'Resolve a magnet URI or .torrent URL into playable file streams'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /torrents/stream/{hash}/{index}:
+    get:
+      tags: [Torrents]
+      summary: 'Range-capable signed stream proxy for a TorrServer torrent file'
+      parameters:
+        - { name: hash, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer } }
+        - name: audio
+          in: query
+          required: false
+          description: Set to `compat` to transcode AAC audio to Opus in fragmented MP4 via ffmpeg.
+          schema:
+            type: string
+            enum: [compat]
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        '206':
+          description: Partial content
         default:
           $ref: '#/components/responses/Error'
 
@@ -2836,6 +3338,78 @@ components:
                       $ref: '#/components/schemas/MangaListItem'
 
   schemas:
+    TitleRelation:
+      type: object
+      description: One AniList entry linked to a title.
+      properties:
+        anilistId: { type: integer }
+        title: { type: string }
+        coverImage: { type: string, nullable: true }
+        format: { type: string, nullable: true }
+        type: { type: string, enum: [ANIME, MANGA] }
+        startYear: { type: integer, nullable: true }
+        episodes: { type: integer, nullable: true }
+        averageScore: { type: integer, nullable: true }
+        relation:
+          {
+            type: string,
+            nullable: true,
+            description: 'AniList relation type; null for recommendations',
+          }
+        current: { type: boolean, description: 'Marks the title itself among its seasons' }
+    TitleMetadata:
+      type: object
+      description: AniList details for an anime or manga title.
+      properties:
+        anilistId: { type: integer }
+        malId: { type: integer, nullable: true }
+        titleRomaji: { type: string, nullable: true }
+        titleEnglish: { type: string, nullable: true }
+        titleNative: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        bannerImage: { type: string, nullable: true }
+        coverImage: { type: string, nullable: true }
+        format: { type: string, nullable: true }
+        status: { type: string, nullable: true }
+        season: { type: string, nullable: true }
+        seasonYear: { type: integer, nullable: true }
+        episodes: { type: integer, nullable: true }
+        duration: { type: integer, nullable: true }
+        averageScore: { type: integer, nullable: true }
+        studios:
+          type: array
+          items: { type: string }
+        genres:
+          type: array
+          items: { type: string }
+        nextAiringEpisode:
+          type: object
+          nullable: true
+          properties:
+            episode: { type: integer }
+            airingAt: { type: integer }
+        trailer:
+          type: object
+          nullable: true
+          properties:
+            id: { type: string }
+            site: { type: string }
+        chapters: { type: integer, nullable: true }
+        volumes: { type: integer, nullable: true }
+        countryOfOrigin: { type: string, nullable: true, description: 'JP, KR, CN or TW' }
+        startYear: { type: integer, nullable: true }
+        isAdult: { type: boolean, nullable: true }
+        synonyms:
+          type: array
+          items: { type: string }
+        staff:
+          type: array
+          description: Story and art credits (manga only).
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              role: { type: string }
     Envelope:
       type: object
       properties:

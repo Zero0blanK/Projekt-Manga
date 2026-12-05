@@ -5,7 +5,7 @@ import trackerService from '../services/tracker.service.js';
 import migrationService from '../services/migration.service.js';
 import mangaOverrideService from '../services/mangaOverride.service.js';
 import mangaLinkRepository from '../repositories/mangaLink.repository.js';
-import type { TrackerService } from '@projekt-manga/types';
+import { isTrackerService, type TrackerService } from '@projekt-manga/types';
 import type {
   GetMangaQuery,
   AddMangaBody,
@@ -17,6 +17,7 @@ import type {
   CreateMangaLinkBody,
   ReorderMangaLinksBody,
 } from '@projekt-manga/schemas';
+import { ValidationError } from '../utils/customErrors.js';
 
 const getManga = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -124,6 +125,16 @@ const getTrackerLinks = async (req: Request, res: Response, next: NextFunction) 
   }
 };
 
+const getTrackerEntries = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { manga_id } = req.params as { manga_id: string };
+    const entries = await trackerService.getEntriesForManga(req.user!.id, manga_id);
+    return HTTPSuccessResponse(res, 200, 'Tracker entries retrieved successfully', entries);
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const linkTracker = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { manga_id } = req.params as { manga_id: string };
@@ -143,11 +154,11 @@ const linkTracker = async (req: Request, res: Response, next: NextFunction) => {
 const unlinkTracker = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { manga_id, tracker } = req.params as { manga_id: string; tracker: string };
-    await trackerService.unlinkManga(
-      req.user!.id,
-      manga_id,
-      tracker.toUpperCase() as TrackerService,
-    );
+    const normalized = tracker.toUpperCase();
+    if (!isTrackerService(normalized)) {
+      throw new ValidationError(`Unsupported tracker: ${tracker}`);
+    }
+    await trackerService.unlinkManga(req.user!.id, manga_id, normalized as TrackerService);
     return HTTPSuccessResponse(res, 200, 'Tracker link removed successfully', null);
   } catch (error) {
     return next(error);
@@ -318,6 +329,7 @@ const mangaController = {
   deleteManga,
   getMangaByCategoryId,
   getTrackerLinks,
+  getTrackerEntries,
   linkTracker,
   unlinkTracker,
 };

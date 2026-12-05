@@ -144,13 +144,19 @@ function checkPin(pin: unknown): Promise<boolean> {
 
 async function checkPinNow(pin: unknown): Promise<boolean> {
   if (!config) return false;
+  if (!config.hash) {
+    // Unreadable/undecryptable lock file sentinel: never overwrite the real file on disk!
+    throw new Error(
+      'App lock could not be decrypted. Unlock your system keyring and restart the app.',
+    );
+  }
   const now = Date.now();
   if (config.waitUntil > now)
     throw new Error(
       `Too many attempts. Try again in ${Math.ceil((config.waitUntil - now) / 1000)} s.`,
     );
   let match = false;
-  if (validPin(pin) && config.hash) {
+  if (validPin(pin)) {
     const expected = Buffer.from(config.hash, 'base64');
     const actual = await scrypt(pin, Buffer.from(config.salt, 'base64'));
     match = expected.length === actual.length && timingSafeEqual(expected, actual);

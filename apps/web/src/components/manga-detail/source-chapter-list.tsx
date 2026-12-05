@@ -2,11 +2,22 @@
 
 import { useEffect, useRef, useState, useMemo } from 'react';
 import { ChapterSelectionLink } from './chapter-selection-link';
-import { CHAPTER_CONTROLS_CLASS, CHAPTER_TOOLBAR_CLASS } from './chapter-row';
+import { CHAPTER_CONTROLS_CLASS, CHAPTER_TOOLBAR_CLASS, stripNumberPrefix } from './chapter-row';
 import { ChapterRowText } from './chapter-row-text';
+import {
+  ChapterSearch,
+  STATUS_FILTERS,
+  StatusFilterButtons,
+  ViewModeToggle,
+} from './chapter-controls';
+import { UnitProgress } from './unit-progress';
 import { useChapterWindow } from '@/lib/chapter-window';
 import { useCoarsePointer } from '@/lib/use-coarse-pointer';
-import type { Chapters } from '@projekt-manga/types';
+import { useProfilePreference } from '@/lib/profile-preferences';
+import { parseChapterListView } from '@/lib/chapter-list-view';
+import { KIND_META } from '@/lib/content-kinds';
+import { formatPlaybackTime, resumeAt } from '@/lib/watch';
+import type { Chapters, ContentKind } from '@projekt-manga/types';
 import {
   markChapterAsRead,
   markChapterAsUnread,
@@ -15,6 +26,7 @@ import {
   addHistory,
   type ChapterBulkPayload,
   type HistoryEntry,
+  type PublicUser,
 } from '@projekt-manga/api-client';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
@@ -43,8 +55,12 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  Check,
   CheckCheck,
+  CheckCircle2,
   ListX,
+  List,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -52,26 +68,23 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { copyToClipboard } from '@/lib/clipboard';
 import { copySourceChapterLink } from '@/lib/source-url';
 import { useChapterBookmarks } from '@/lib/chapter-bookmarks';
 import { useChapterFilterScroll } from '@/lib/chapter-filter-scroll';
 import { useCurrentUser } from '@/lib/session-resource';
 import { fetchDownloads, useDownloads } from '@/lib/shared-queries';
 import { queryClient, queryKeys } from '@/lib/query-client';
-import type { PublicUser } from '@projekt-manga/api-client';
 
-const STATUS_FILTERS = ['All', 'Unread', 'Read', 'Downloaded', 'Bookmarked'] as const;
+const GRID_PAGE_SIZE = 200;
 
 /**
- * Chapter list for a title reached through a source. Mirrors the library list — same rows,
- * same right-click actions, same filters.
+ * Chapter / episode list for a title reached through a source. Mirrors the library list —
+ * same rows, grid cards, right-click actions, multi-select bulk actions, bookmarks, and
+ * filters for both manga chapters and anime episodes.
  *
- * Read state works here even with no library row: `chapter.manga_id` is nullable, and the
- * server's mark endpoints create the chapter from the payload when it doesn't exist yet
- * (`ensureChapterExists`), keying everything off source + slug. Each mark also writes a
- * history entry, so reading progress on a title you never added still shows up in History
- * and Recents.
+ * Read/watched state works here even with no library row: `chapter.manga_id` is nullable,
+ * and the server's mark endpoints create the row from the payload when it doesn't exist yet
+ * (`ensureChapterExists`), keying everything off source + slug.
  */
 export function SourceChapterList({
   chapters,
@@ -80,11 +93,14 @@ export function SourceChapterList({
   sourceId,
   mangaTitle,
   thumbnailUrl,
+  kind = 'manga',
   readChapterIds,
   chapterProgress,
   readerHref,
+  onOpenChapter,
   onDownload,
   onReadChange,
+  defaultSortDir = 'desc',
 }: {
   chapters: Chapters[];
   mangaSlug: string;
@@ -92,20 +108,39 @@ export function SourceChapterList({
   sourceId: string;
   mangaTitle: string;
   thumbnailUrl?: string;
-  /** Read chapter ids resolved by the parent, from the library row and from history. */
+  /** Content kind — drives Chapter vs Episode labels, progress format, and credit visibility. */
+  kind?: ContentKind;
+  /** Read/watched ids resolved by the parent, from the library row and from history. */
   readChapterIds: Set<string>;
   chapterProgress: Map<string, HistoryEntry>;
-  readerHref: (chapterNumber: number) => string;
+  readerHref: (chapterNumber: number, chapter: Chapters) => string;
+  /** Optional click handler for opening a unit when navigation needs async setup first. */
+  onOpenChapter?: (chapter: Chapters) => void;
   onDownload: (chapter: { id: string; name?: string; chapter_number: number }) => Promise<unknown>;
   /** Lets the parent keep its own copy in step (it owns the initial fetch). */
   onReadChange?: (readIds: Set<string>) => void;
+  defaultSortDir?: SortDirection;
 }) {
+  const meta = KIND_META[kind];
+  const unitLower = meta.unit.toLowerCase();
+  const unitsLower = meta.units.toLowerCase();
+  const pastVerbLower = meta.pastVerb.toLowerCase();
+  const unreadLower = meta.unreadLabel.toLowerCase();
+  const unitArticle = /^[aeiou]/i.test(unitLower) ? 'an' : 'a';
+  const findUnitLabel = `Find ${unitArticle} ${unitLower}`;
+
   const coarsePointer = useCoarsePointer();
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState<(typeof STATUS_FILTERS)[number]>('All');
   /** Scanlation group filter, matching the library chapter list. */
   const [group, setGroup] = useState('All');
-  const [sortDir, setSortDir] = useState<SortDirection>('desc');
+  const [sortDir, setSortDir] = useState<SortDirection>(defaultSortDir);
+  const oldestFirst = sortDir === 'asc';
+  const [viewMode, setViewMode] = useProfilePreference(
+    'chapterListView',
+    parseChapterListView,
+    'list',
+  );
   const [selected, setSelected] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState(false);
   useEffect(() => {
@@ -135,13 +170,17 @@ export function SourceChapterList({
   );
   const { isBookmarked, toggle: toggleBookmark } = useChapterBookmarks(chapters);
   const chapterHref = (chapter: Chapters) => {
-    const href = new URL(readerHref(chapter.chapter_number), 'https://reader.invalid');
-    // The library reader is addressed by its own row ids, which this list does not have,
-    // so it takes the source's key instead; the preview reader's ids are the source's.
-    href.searchParams.set(
-      href.pathname.startsWith('/reader/') ? 'chapterKey' : 'chapterId',
-      chapter.id,
-    );
+    const raw = readerHref(chapter.chapter_number, chapter);
+    if (!raw || raw.startsWith('#')) return raw || '#';
+    const href = new URL(raw, 'https://reader.invalid');
+    // Watch URLs carry `key=` directly; reader URLs address library rows by `chapterKey` and
+    // preview rows by `chapterId`.
+    if (!href.pathname.startsWith('/watch/')) {
+      href.searchParams.set(
+        href.pathname.startsWith('/reader/') ? 'chapterKey' : 'chapterId',
+        chapter.id,
+      );
+    }
     return `${href.pathname}${href.search}${href.hash}`;
   };
   // Mirrors the prop so marks apply instantly; re-seeded whenever the parent's fetch lands.
@@ -159,7 +198,7 @@ export function SourceChapterList({
   }, [readChapterIds]);
 
   // Chapters marked unread here since the parent's history last loaded: the server forgets
-  // their page, so they read as not started rather than showing the page they were left on.
+  // their page/position, so they read as not started.
   const [progressCleared, setProgressCleared] = useState<Set<string>>(new Set());
   useEffect(() => setProgressCleared(new Set()), [chapterProgress]);
 
@@ -184,8 +223,7 @@ export function SourceChapterList({
   });
 
   // The marking flow itself (optimistic state, what a failure puts back, the undo) is
-  // shared with the library list: lib/chapter-marking.ts. This is what differs here: read
-  // state is a set of the source's own chapter ids, and a mark also writes history.
+  // shared with the library list: lib/chapter-marking.ts.
   const {
     toggleRead,
     markPrevious,
@@ -217,9 +255,6 @@ export function SourceChapterList({
       (read ? markChapterAsRead : markChapterAsUnread)(mangaSlug, c.id, payloadFor(c)),
     onMarked: (c, read, still) => {
       if (!read || !still()) return;
-      // The single-chapter endpoints don't touch history, so record it here — carrying
-      // the title and cover, which is the only way a title with no library row can show
-      // up in History and Recents with something readable.
       void addHistory({
         source: sourceId,
         manga_slug: mangaSlug,
@@ -230,11 +265,11 @@ export function SourceChapterList({
         pages_read: c.page_count || 0,
       }).catch(() => {
         if (still())
-          toast({ description: 'Chapter marked read, but recent history could not be saved.' });
+          toast({
+            description: `${meta.unit} marked ${pastVerbLower}, but recent history could not be saved.`,
+          });
       });
     },
-    // The bulk endpoints write their own history rows; the metadata rides along so those
-    // rows carry a title even with no manga row to join from.
     markMany: (targets, read) =>
       (read ? markPreviousChaptersAsRead : markPreviousChaptersAsUnread)(
         mangaSlug,
@@ -246,13 +281,19 @@ export function SourceChapterList({
         },
       ),
     undoMany: (targets, read) => revertRead(targets, read),
+    labels: {
+      unit: unitLower,
+      units: unitsLower,
+      pastVerb: pastVerbLower,
+      unreadLabel: unreadLower,
+    },
   });
 
   /** Undoes a bulk mark: only `targets`, which are the chapters it changed. */
   async function revertRead(targets: Chapters[], read: boolean) {
     for (const target of targets) {
       if (readIdsRef.current.has(target.id) === read && !(await toggleRead(target)))
-        throw new Error('Chapter state was not restored');
+        throw new Error(`${meta.unit} state was not restored`);
     }
   }
 
@@ -300,8 +341,8 @@ export function SourceChapterList({
         setSelected(failed);
         toast({
           description: failed.length
-            ? `${failed.length} chapters could not be queued. Retry the remaining selection.`
-            : 'Selected chapters queued for download.',
+            ? `${failed.length} ${failed.length === 1 ? unitLower : unitsLower} could not be queued. Retry the remaining selection.`
+            : `Selected ${unitsLower} queued for download.`,
         });
       }
     } catch {
@@ -332,7 +373,7 @@ export function SourceChapterList({
       setSelected(failed);
       if (changed.length && !failed.length)
         toastWithUndo(
-          `Marked ${changed.length} chapter${changed.length === 1 ? '' : 's'} as ${read ? 'read' : 'unread'}`,
+          `Marked ${changed.length} ${changed.length === 1 ? unitLower : unitsLower} as ${read ? pastVerbLower : unreadLower}`,
           () => revertRead(changed, read),
         );
     } finally {
@@ -359,15 +400,17 @@ export function SourceChapterList({
       return false;
     if (q && !String(c.chapter_number).includes(q) && !(c.name ?? '').toLowerCase().includes(q))
       return false;
-    if (group !== 'All' && knownGroup(c.scanlator) !== group) return false;
+    if (meta.showMangaCredits && group !== 'All' && knownGroup(c.scanlator) !== group) return false;
     return true;
   });
 
   /** Groups that actually appear in this listing, so the control only exists when there is
    * a choice to make. */
-  const allGroups = [
-    ...new Set(chapters.map((c) => knownGroup(c.scanlator)).filter((g): g is string => !!g)),
-  ].sort();
+  const allGroups = meta.showMangaCredits
+    ? [
+        ...new Set(chapters.map((c) => knownGroup(c.scanlator)).filter((g): g is string => !!g)),
+      ].sort()
+    : [];
   const sorted = sortByChapterNumber(filtered, sortDir);
   const filterKey = JSON.stringify([q, status, group, sortDir]);
   useChapterFilterScroll(filterKey);
@@ -377,58 +420,134 @@ export function SourceChapterList({
   );
   const visibleChapters = sorted.slice(chapterWindow.start, chapterWindow.end);
 
+  const [gridLimit, setGridLimit] = useState(GRID_PAGE_SIZE);
+  useEffect(() => {
+    setGridLimit(GRID_PAGE_SIZE);
+  }, [filterKey]);
+  const gridChapters = viewMode === 'grid' ? sorted.slice(0, gridLimit) : [];
+
+  const toggleSelect = (id: string) =>
+    setSelected((current) =>
+      current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+    );
+
+  const statusFilterLabel = (s: (typeof STATUS_FILTERS)[number]) => {
+    if (s === 'Unread') return meta.unreadLabel;
+    if (s === 'Read') return meta.pastVerb;
+    return s;
+  };
+
+  const visibleStatusFilters = STATUS_FILTERS.filter(
+    (s) => s !== 'Downloaded' || meta.supportsChapterDownloads,
+  );
+
+  const progressFor = (c: Chapters, read: boolean) => {
+    const progress = progressCleared.has(c.id) ? undefined : chapterProgress.get(c.id);
+    if (read || !progress) {
+      return {
+        pageProgress: null as { page: number; total: number } | null,
+        playbackLabel: null as string | null,
+        playbackPct: null as number | null,
+      };
+    }
+    if (meta.progressMode === 'playback') {
+      const savedSec = resumeAt(progress.last_position_sec, progress.duration_sec);
+      if (savedSec <= 0) {
+        return { pageProgress: null, playbackLabel: null, playbackPct: null };
+      }
+      const pct =
+        progress.duration_sec && progress.duration_sec > 0
+          ? Math.min(100, Math.round((savedSec / progress.duration_sec) * 100))
+          : null;
+      return {
+        pageProgress: null,
+        playbackLabel: formatPlaybackTime(savedSec),
+        playbackPct: pct,
+      };
+    }
+    const pageCount = c.page_count && c.page_count > 0 ? c.page_count : (progress.page_count ?? 0);
+    const lastPage = progress.last_page_read ?? 0;
+    const inProgress = lastPage > 0 && pageCount > lastPage;
+    return {
+      pageProgress: inProgress ? { page: lastPage, total: pageCount } : null,
+      playbackLabel: null,
+      playbackPct: null,
+    };
+  };
+
+  const renderContextMenu = (c: Chapters, read: boolean) => (
+    <ContextMenuContent>
+      <ContextMenuItem
+        disabled={batchBusy}
+        onSelect={() => {
+          if (selected.includes(c.id) && selected.length > 1) void markSelected(!read);
+          else void toggleRead(c);
+        }}
+      >
+        {read ? (
+          <>
+            <EyeOff className="mr-2 h-3.5 w-3.5" /> {meta.markUndoneLabel}
+          </>
+        ) : (
+          <>
+            <Eye className="mr-2 h-3.5 w-3.5" /> {meta.markDoneLabel}
+          </>
+        )}
+      </ContextMenuItem>
+      {/* Covers the rows below this one: newer chapters in an oldest-first list. */}
+      <ContextMenuItem onSelect={() => markPrevious(c, true, oldestFirst ? 'newer' : 'older')}>
+        <CheckCheck className="mr-2 h-3.5 w-3.5" />{' '}
+        {oldestFirst ? `Mark this and below as ${pastVerbLower}` : meta.markPreviousDoneLabel}
+      </ContextMenuItem>
+      <ContextMenuItem onSelect={() => markPrevious(c, false, oldestFirst ? 'newer' : 'older')}>
+        <ListX className="mr-2 h-3.5 w-3.5" />{' '}
+        {oldestFirst ? `Mark this and below as ${unreadLower}` : meta.markPreviousUndoneLabel}
+      </ContextMenuItem>
+      <ContextMenuSeparator />
+      {meta.supportsChapterDownloads && (
+        <ContextMenuItem
+          onSelect={() => void download(c)}
+          disabled={batchBusy || downloading.has(c.id)}
+        >
+          <Download className="mr-2 h-3.5 w-3.5" /> Download{' '}
+          {selected.includes(c.id) && selected.length > 1
+            ? `${selected.length} selected ${unitsLower}`
+            : unitLower}
+        </ContextMenuItem>
+      )}
+      <ContextMenuItem onSelect={() => copyLink(c)}>
+        <Link2 className="mr-2 h-3.5 w-3.5" /> Copy link
+      </ContextMenuItem>
+    </ContextMenuContent>
+  );
+
   return (
     <div className="mt-12">
       {/* Held under the floating top nav while the list scrolls, as in the library list. */}
       <div data-chapter-toolbar className={CHAPTER_TOOLBAR_CLASS}>
         <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="flex items-baseline gap-3">
-            <h2 className="text-display text-2xl text-foreground">Chapters</h2>
+            <h2 className="text-display text-2xl text-foreground">{meta.units}</h2>
             <span className="text-xs text-muted-foreground">
               {filtered.length === chapters.length
                 ? `${chapters.length} total`
                 : `${filtered.length} of ${chapters.length}`}
             </span>
+            <UnitProgress
+              done={chapters.filter((c) => readIds.has(c.id)).length}
+              total={chapters.length}
+              meta={meta}
+            />
           </div>
           <div className={CHAPTER_CONTROLS_CLASS}>
-            <div className="flex items-center gap-1.5 rounded-full border border-border/60 bg-surface/40 px-3 py-1.5 text-xs text-muted-foreground focus-within:border-primary/50">
-              <Search className="h-3.5 w-3.5" />
-              <input
-                aria-label="Find a chapter"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Find a chapter…"
-                className="w-32 bg-transparent text-foreground outline-none placeholder:text-muted-foreground pointer-coarse:min-h-6"
-              />
-              {query && (
-                <button
-                  type="button"
-                  onClick={() => setQuery('')}
-                  aria-label="Clear search"
-                  className="hover:text-foreground"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+            <ChapterSearch label={findUnitLabel} query={query} onQueryChange={setQuery} />
 
-            {STATUS_FILTERS.map((s) => (
-              <button
-                type="button"
-                key={s}
-                onClick={() => setStatus(s)}
-                aria-pressed={status === s}
-                // `border-transparent` rather than no border keeps the selected pill the same
-                // height as its neighbours.
-                className={`rounded-full border px-3.5 py-1.5 text-xs font-medium transition ${
-                  status === s
-                    ? 'border-transparent bg-primary text-primary-foreground shadow-glow'
-                    : 'border-border/60 bg-surface/40 text-muted-foreground hover:border-border hover:text-foreground'
-                }`}
-              >
-                {s}
-              </button>
-            ))}
+            <StatusFilterButtons
+              filters={visibleStatusFilters}
+              value={status}
+              onChange={setStatus}
+              labelFor={statusFilterLabel}
+            />
 
             {allGroups.length > 1 && (
               <DropdownMenu modal={false}>
@@ -469,6 +588,8 @@ export function SourceChapterList({
               {sortDir === 'desc' ? 'Latest first' : 'Oldest first'}
               <SortDirectionIcon direction={sortDir} />
             </button>
+
+            <ViewModeToggle value={viewMode} onChange={setViewMode} />
           </div>
         </div>
         {status === 'Downloaded' && downloadsError && (
@@ -479,27 +600,29 @@ export function SourceChapterList({
         {selected.length > 0 && (
           <div
             role="toolbar"
-            aria-label="Selected chapter actions"
+            aria-label={`Selected ${unitLower} actions`}
             className="mt-2 flex flex-wrap items-center gap-3 rounded-xl border border-primary/30 bg-background p-3 text-xs shadow-lg"
           >
             <span role="status" className="font-semibold">
               {selected.length} selected
             </span>
-            <button
-              type="button"
-              disabled={batchBusy}
-              className="text-primary"
-              onClick={() => void download()}
-            >
-              Download
-            </button>
+            {meta.supportsChapterDownloads && (
+              <button
+                type="button"
+                disabled={batchBusy}
+                className="text-primary"
+                onClick={() => void download()}
+              >
+                Download
+              </button>
+            )}
             <button
               type="button"
               disabled={batchBusy}
               className="text-primary"
               onClick={() => void markSelected(true)}
             >
-              Mark read
+              {meta.markDoneShort}
             </button>
             <button
               type="button"
@@ -507,7 +630,7 @@ export function SourceChapterList({
               className="text-primary"
               onClick={() => void markSelected(false)}
             >
-              Mark unread
+              {meta.markUndoneShort}
             </button>
             <button type="button" disabled={batchBusy} onClick={() => setSelected([])}>
               Clear
@@ -518,31 +641,169 @@ export function SourceChapterList({
       {selected.length === 0 && (
         <p className="mt-1 text-xs text-muted-foreground">
           {coarsePointer
-            ? 'Long-press a chapter to select it.'
-            : 'Hold a chapter or press Space to select. Right-click for actions.'}
+            ? `Long-press ${unitArticle} ${unitLower} to select it.`
+            : `Hold ${unitArticle} ${unitLower} or press Space to select. Right-click for actions.`}
         </p>
       )}
 
       {sorted.length === 0 ? (
         <div className="mt-4 rounded-xl border border-dashed border-border/60 p-8 text-center text-sm text-muted-foreground">
           {chapters.length === 0
-            ? 'This source lists no chapters for this title yet.'
-            : 'No chapters match your filters.'}
+            ? `This source lists no ${unitsLower} for this title yet.`
+            : `No ${unitsLower} match your filters.`}
         </div>
+      ) : viewMode === 'grid' ? (
+        <>
+          <ul aria-label={meta.units} className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {gridChapters.map((c, index) => {
+              const read = readIds.has(c.id);
+              const isSelected = selected.includes(c.id);
+              const downloaded = downloadedIds.has(c.id);
+              const { pageProgress, playbackLabel, playbackPct } = progressFor(c, read);
+              const progressLabel =
+                playbackLabel ??
+                (pageProgress ? `${pageProgress.page} / ${pageProgress.total}` : null);
+              const groupName = meta.showMangaCredits ? knownGroup(c.scanlator) : '';
+              const dateLabel = c.release_date ? formatRelative(c.release_date) : null;
+              const metaParts = [groupName || null, dateLabel].filter((part): part is string =>
+                Boolean(part),
+              );
+              const title = c.name || `${meta.unit} ${c.chapter_number}`;
+
+              return (
+                <ContextMenu key={c.id} modal={false}>
+                  <ContextMenuTrigger asChild>
+                    <li
+                      aria-setsize={sorted.length}
+                      aria-posinset={index + 1}
+                      className={`relative flex items-center gap-1 overflow-hidden rounded-2xl border p-2.5 transition ${
+                        isSelected
+                          ? 'border-primary/60 bg-primary/15 ring-1 ring-inset ring-primary/40'
+                          : 'border-border/50 bg-card/40 hover:border-primary/50 hover:bg-accent'
+                      } ${read && !isSelected ? 'opacity-75 hover:opacity-100' : ''}`}
+                    >
+                      <ChapterSelectionLink
+                        label={`${meta.unit} ${c.chapter_number}${c.name && c.name !== `${meta.unit} ${c.chapter_number}` ? ` · ${c.name}` : ''}${groupName ? ` · ${groupName}` : ''}`}
+                        href={chapterHref(c)}
+                        selected={isSelected}
+                        selectionMode={selected.length > 0}
+                        disabled={batchBusy}
+                        index={index}
+                        onNavigate={() => undefined}
+                        onSelect={() => toggleSelect(c.id)}
+                        onOpen={onOpenChapter ? () => onOpenChapter(c) : undefined}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left focus-visible:outline-2 focus-visible:outline-primary"
+                      >
+                        <span
+                          className={`relative grid h-12 w-12 shrink-0 place-items-center rounded-xl text-sm font-semibold tabular-nums transition ${
+                            read
+                              ? 'bg-muted/70 text-muted-foreground/80'
+                              : 'bg-muted text-foreground group-hover:bg-primary/15'
+                          }`}
+                        >
+                          <span className="transition group-hover:opacity-0">
+                            {c.chapter_number}
+                          </span>
+                          <Play
+                            className="absolute h-5 w-5 fill-current text-primary opacity-0 transition group-hover:opacity-100"
+                            aria-hidden="true"
+                          />
+                          {read ? (
+                            <span
+                              aria-hidden="true"
+                              className="absolute -bottom-0.5 -right-0.5 grid h-4 w-4 place-items-center rounded-full bg-background ring-1 ring-border"
+                            >
+                              <Check
+                                className="h-2.5 w-2.5 text-muted-foreground"
+                                strokeWidth={3}
+                              />
+                            </span>
+                          ) : (
+                            <span
+                              aria-hidden="true"
+                              className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-primary"
+                            />
+                          )}
+                        </span>
+
+                        <span className="min-w-0 flex-1 space-y-0.5">
+                          <span
+                            className={`block truncate text-sm transition group-hover:text-primary ${
+                              read ? 'text-muted-foreground' : 'font-medium text-foreground'
+                            }`}
+                          >
+                            {/* The badge already shows the number. */}
+                            {stripNumberPrefix(title, c.chapter_number) || title}
+                          </span>
+                          {(progressLabel || metaParts.length > 0) && (
+                            <span className="block truncate text-xs tabular-nums text-muted-foreground">
+                              {progressLabel && (
+                                <span className="font-medium text-primary">{progressLabel}</span>
+                              )}
+                              {progressLabel && metaParts.length > 0 ? ' · ' : ''}
+                              {metaParts.join(' · ')}
+                            </span>
+                          )}
+                          {downloaded && meta.supportsChapterDownloads && (
+                            <span className="inline-flex items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                              <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" /> Offline
+                            </span>
+                          )}
+                        </span>
+                      </ChapterSelectionLink>
+
+                      <button
+                        type="button"
+                        aria-label={`${isBookmarked(c.id) ? 'Unbookmark' : 'Bookmark'} ${unitLower} ${c.chapter_number}`}
+                        aria-pressed={isBookmarked(c.id)}
+                        className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-sm text-primary hover:bg-background/60 focus-visible:outline-2 focus-visible:outline-primary"
+                        onClick={() => toggleBookmark(c.id)}
+                      >
+                        {isBookmarked(c.id) ? '★' : '☆'}
+                      </button>
+
+                      {playbackPct !== null && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-x-0 bottom-0 h-0.5 bg-muted"
+                        >
+                          <span
+                            className="block h-full bg-primary"
+                            style={{ width: `${playbackPct}%` }}
+                          />
+                        </span>
+                      )}
+                    </li>
+                  </ContextMenuTrigger>
+                  {renderContextMenu(c, read)}
+                </ContextMenu>
+              );
+            })}
+          </ul>
+          {sorted.length > gridLimit && (
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                onClick={() => setGridLimit((current) => current + GRID_PAGE_SIZE)}
+                className="rounded-full border border-border/60 bg-surface/40 px-4 py-2 text-xs font-medium text-foreground transition hover:border-primary/50 hover:bg-accent"
+              >
+                Show more ({sorted.length - gridLimit} remaining)
+              </button>
+            </div>
+          )}
+        </>
       ) : (
         <ul
           ref={chapterWindow.ref}
-          aria-label="Chapters"
+          aria-label={meta.units}
           className="mt-4 divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-surface/40"
         >
           {chapterWindow.top > 0 && <li aria-hidden="true" style={{ height: chapterWindow.top }} />}
           {visibleChapters.map((c, index) => {
             const read = readIds.has(c.id);
-            const progress = progressCleared.has(c.id) ? undefined : chapterProgress.get(c.id);
-            const pageCount =
-              c.page_count && c.page_count > 0 ? c.page_count : (progress?.page_count ?? 0);
-            const lastPage = progress?.last_page_read ?? 0;
-            const inProgress = !read && lastPage > 0 && pageCount > lastPage;
+            const downloaded = downloadedIds.has(c.id);
+            const { pageProgress, playbackLabel } = progressFor(c, read);
+            const groupName = meta.showMangaCredits ? knownGroup(c.scanlator) : '';
             return (
               <ContextMenu key={c.id} modal={false}>
                 <ContextMenuTrigger asChild>
@@ -553,7 +814,7 @@ export function SourceChapterList({
                   >
                     <button
                       type="button"
-                      aria-label={`${isBookmarked(c.id) ? 'Unbookmark' : 'Bookmark'} chapter ${c.chapter_number}`}
+                      aria-label={`${isBookmarked(c.id) ? 'Unbookmark' : 'Bookmark'} ${unitLower} ${c.chapter_number}`}
                       aria-pressed={isBookmarked(c.id)}
                       // 36px tap target, matching the library's chapter rows.
                       className="ml-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm text-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary"
@@ -562,71 +823,40 @@ export function SourceChapterList({
                       {isBookmarked(c.id) ? '★' : '☆'}
                     </button>
                     <ChapterSelectionLink
-                      label={`Chapter ${c.chapter_number}${c.name && c.name !== `Chapter ${c.chapter_number}` ? ` · ${c.name}` : ''}${knownGroup(c.scanlator) ? ` · ${knownGroup(c.scanlator)}` : ''}`}
+                      label={`${meta.unit} ${c.chapter_number}${c.name && c.name !== `${meta.unit} ${c.chapter_number}` ? ` · ${c.name}` : ''}${groupName ? ` · ${groupName}` : ''}`}
                       href={chapterHref(c)}
                       selected={selected.includes(c.id)}
                       selectionMode={selected.length > 0}
                       disabled={batchBusy}
                       index={chapterWindow.start + index}
                       onNavigate={chapterWindow.onKeyDown}
-                      onSelect={() =>
-                        setSelected((current) =>
-                          current.includes(c.id)
-                            ? current.filter((id) => id !== c.id)
-                            : [...current, c.id],
-                        )
-                      }
+                      onSelect={() => toggleSelect(c.id)}
+                      onOpen={onOpenChapter ? () => onOpenChapter(c) : undefined}
                     >
                       <ChapterRowText
                         number={c.chapter_number}
-                        title={c.name || `Chapter ${c.chapter_number}`}
+                        title={c.name || `${meta.unit} ${c.chapter_number}`}
                         date={c.release_date ? formatRelative(c.release_date) : 'Unknown date'}
-                        group={knownGroup(c.scanlator)}
+                        group={groupName}
                         read={read}
-                        progress={inProgress ? { page: lastPage, total: pageCount } : null}
+                        unitShort={meta.unitShort}
+                        showGroup={meta.showMangaCredits}
+                        progressTextOverride={playbackLabel}
+                        progress={pageProgress}
                       />
+                      {downloaded && meta.supportsChapterDownloads && (
+                        <span
+                          title={`Downloaded for offline ${meta.verbIng.toLowerCase()}`}
+                          className="flex shrink-0 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> Offline
+                        </span>
+                      )}
                       <Play className="h-4 w-4 shrink-0 text-muted-foreground opacity-0 transition group-hover:text-primary group-hover:opacity-100" />
                     </ChapterSelectionLink>
                   </li>
                 </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem
-                    disabled={batchBusy}
-                    onSelect={() => {
-                      if (selected.includes(c.id) && selected.length > 1) void markSelected(!read);
-                      else void toggleRead(c);
-                    }}
-                  >
-                    {read ? (
-                      <>
-                        <EyeOff className="mr-2 h-3.5 w-3.5" /> Mark as unread
-                      </>
-                    ) : (
-                      <>
-                        <Eye className="mr-2 h-3.5 w-3.5" /> Mark as read
-                      </>
-                    )}
-                  </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => markPrevious(c, true)}>
-                    <CheckCheck className="mr-2 h-3.5 w-3.5" /> Mark previous as read
-                  </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => markPrevious(c, false)}>
-                    <ListX className="mr-2 h-3.5 w-3.5" /> Mark previous as unread
-                  </ContextMenuItem>
-                  <ContextMenuSeparator />
-                  <ContextMenuItem
-                    onSelect={() => void download(c)}
-                    disabled={batchBusy || downloading.has(c.id)}
-                  >
-                    <Download className="mr-2 h-3.5 w-3.5" /> Download{' '}
-                    {selected.includes(c.id) && selected.length > 1
-                      ? `${selected.length} selected chapters`
-                      : 'chapter'}
-                  </ContextMenuItem>
-                  <ContextMenuItem onSelect={() => copyLink(c)}>
-                    <Link2 className="mr-2 h-3.5 w-3.5" /> Copy link
-                  </ContextMenuItem>
-                </ContextMenuContent>
+                {renderContextMenu(c, read)}
               </ContextMenu>
             );
           })}

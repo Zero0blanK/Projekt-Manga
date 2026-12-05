@@ -58,16 +58,19 @@ export const suwayomiModeBodySchema = z
   .strict();
 export type SuwayomiModeBody = z.infer<typeof suwayomiModeBodySchema>;
 
-/** The built-in engine's settings: its Java memory limit, and whether it starts with the
- * server. Either or both. */
+/** The built-in engine's settings: its Java memory limit, whether it starts with the
+ * server, whether it updates itself, and whether an installed FlareSolverr runs. Any of them. */
 export const suwayomiEngineSettingsBodySchema = z
   .object({
     memory_mb: z.number().int().min(256).max(8192).optional(),
     start_with_server: z.boolean().optional(),
+    auto_update: z.boolean().optional(),
+    cloudflare_bypass: z.boolean().optional(),
+    flaresolverr_auto_update: z.boolean().optional(),
   })
   .strict()
-  .refine((body) => body.memory_mb !== undefined || body.start_with_server !== undefined, {
-    message: 'Send a memory limit, start with the server, or both',
+  .refine((body) => Object.values(body).some((value) => value !== undefined), {
+    message: 'Send at least one engine setting',
   });
 export type SuwayomiEngineSettingsBody = z.infer<typeof suwayomiEngineSettingsBodySchema>;
 
@@ -75,24 +78,3 @@ export type SuwayomiEngineSettingsBody = z.infer<typeof suwayomiEngineSettingsBo
 export const suwayomiEngineRemoveQuerySchema = z
   .object({ keep_data: z.enum(['true', 'false']).optional() })
   .strict();
-
-/** The engine's extension repositories: index URLs the user adds themselves. */
-export const suwayomiEngineRepositoriesBodySchema = z
-  .object({
-    repositories: z
-      .array(
-        z
-          .string()
-          .trim()
-          .max(2000)
-          .url()
-          .refine((value) => /^https:\/\//i.test(value), 'Use an https URL')
-          .refine((value) => {
-            const parsed = new URL(value);
-            return !parsed.username && !parsed.password && !parsed.hash;
-          }, 'Use the repository URL alone, without credentials'),
-      )
-      .max(20),
-  })
-  .strict();
-export type SuwayomiEngineRepositoriesBody = z.infer<typeof suwayomiEngineRepositoriesBodySchema>;

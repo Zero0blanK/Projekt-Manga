@@ -13,7 +13,14 @@ const NOT_LIBRARY = new Set([
   'source-browse',
   'source-filters',
   'source-capabilities',
+  'source-health',
+  'source-network',
+  'source-session',
   'suwayomi',
+  'anime-engine',
+  'anime-metadata',
+  'torrent',
+  'translate',
   'session',
 ]);
 
@@ -31,9 +38,20 @@ export function LibraryLiveUpdates() {
     return subscribeToLibraryChanges(
       (scope) => {
         if (scope === 'progress') {
-          // Reading writes constantly: refresh what's on screen, and leave the big library
-          // list to the same rule as this window's own reading.
+          // Reading and watching write progress frequently: avoid refetching active
+          // chapter/episode lists while inside the reader or video player (which would
+          // churn state mid-playback), marking them stale so they refresh on return.
+          const inViewer =
+            typeof window !== 'undefined' &&
+            (window.location.pathname.startsWith('/watch/') ||
+              window.location.pathname.startsWith('/reader/'));
           invalidateSavedReadingProgress();
+          if (inViewer) {
+            void queryClient.invalidateQueries({
+              queryKey: ['manga-chapters'],
+              refetchType: 'none',
+            });
+          }
           void queryClient.invalidateQueries({
             refetchType: 'active',
             predicate: (query) => {
@@ -41,7 +59,8 @@ export function LibraryLiveUpdates() {
               return (
                 !NOT_LIBRARY.has(key) &&
                 key !== queryKeys.mangaLibrary[0] &&
-                key !== queryKeys.categories[0]
+                key !== queryKeys.categories[0] &&
+                !(inViewer && key === 'manga-chapters')
               );
             },
           });
@@ -51,9 +70,11 @@ export function LibraryLiveUpdates() {
           predicate: (query) => !NOT_LIBRARY.has(String(query.queryKey[0])),
         });
       },
-      // The extension engine's status (Settings › Extensions › Extension engine), only
-      // where it is on screen.
-      () => void queryClient.invalidateQueries({ queryKey: ['suwayomi', 'engine'] }),
+      // Engine status (Settings › Extensions › Engines & background update notifications).
+      () => {
+        void queryClient.invalidateQueries({ queryKey: ['suwayomi', 'engine'] });
+        void queryClient.invalidateQueries({ queryKey: queryKeys.animeEngine });
+      },
     );
   }, [userId]);
   return null;

@@ -11,6 +11,16 @@ export const installExtensionBodySchema = z.object({
   /** Confirms the caller knows this repository is not signed by a key the operator trusts. */
   acknowledge_unsigned: z.boolean().optional(),
 });
+/** An Aniyomi package to install from an Aniyomi repository in the list. */
+export const installAnimeExtensionBodySchema = z.object({
+  repository_id: z.string().min(1).max(64),
+  pkg: z
+    .string()
+    .regex(/^[A-Za-z][A-Za-z0-9_]*([.][A-Za-z0-9_]+)+$/)
+    .max(255),
+});
+export type InstallAnimeExtensionBody = z.infer<typeof installAnimeExtensionBodySchema>;
+
 /** Prefix of the 409 message returned when an install needs `acknowledge_unsigned`. */
 export const UNSIGNED_REPOSITORY_ERROR = 'Unsigned repository';
 export type InstallExtensionBody = z.infer<typeof installExtensionBodySchema>;
@@ -40,6 +50,20 @@ export const SUPPORTED_EXTENSION_API_VERSION = 1;
  * hostname the source's code is permitted to reach, checked by the parent process
  * before any outbound request the sandboxed code makes is actually performed.
  */
+const allowedHostSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .min(3)
+  .max(253)
+  .refine(
+    (h) =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/.test(h) &&
+      !h.endsWith('.localhost') &&
+      !/^\d+(?:\.\d+){3}$/.test(h),
+    'Allowed host must be a valid public domain name (no wildcards, single labels, or IP literals)',
+  );
+
 export const extensionListingEntrySchema = z.object({
   source_key: z.string().trim().min(1).max(100),
   /** Language editions belonging to the same source, scoped to their repository. */
@@ -52,7 +76,7 @@ export const extensionListingEntrySchema = z.object({
   version: z.string().trim().min(1).max(50),
   entry_url: z.string().trim().url(),
   base_url: z.string().trim().url(),
-  allowed_hosts: z.array(z.string().trim().min(1)).min(1).max(20),
+  allowed_hosts: z.array(allowedHostSchema).min(1).max(20),
   isNSFW: z.boolean(),
 
   /**
@@ -64,6 +88,11 @@ export const extensionListingEntrySchema = z.object({
    * app with only the boolean, which is why `isNSFW` stays required rather than derived.
    */
   content_rating: z.enum(['safe', 'mixed', 'nsfw']).optional(),
+
+  /** Which source contract the bundle implements. Absent is read as `manga`, the only kind
+   * before anime existed. */
+  // Duplicated from CONTENT_KIND_VALUES in @projekt-manga/types; this package doesn't depend on it.
+  kind: z.enum(['manga', 'anime']).optional(),
 
   /** One line for the install listing. */
   description: z.string().trim().max(200).optional(),
@@ -140,3 +169,29 @@ export const extensionRepositoryIndexSchema = z.object({
   sources: z.array(extensionListingEntrySchema).max(200),
 });
 export type ExtensionRepositoryIndex = z.infer<typeof extensionRepositoryIndexSchema>;
+
+/** Which runtime a repository's extensions need. */
+export const EXTENSION_REPOSITORY_FORMATS = ['projekt', 'mihon', 'aniyomi'] as const;
+export type ExtensionRepositoryFormat = (typeof EXTENSION_REPOSITORY_FORMATS)[number];
+
+/**
+ * A Mihon (Tachiyomi) or Aniyomi repository's `index.min.json`: a bare array of Android
+ * extension packages. This app never runs those itself; it only recognises the shape, so
+ * one repository list can hold them and hand Mihon ones to the extension engine. Loose on
+ * purpose: the engine re-reads and checks the index on its own.
+ */
+export const apkRepositoryIndexSchema = z
+  .array(
+    z
+      .object({
+        name: z.string().min(1),
+        pkg: z.string().min(1),
+        apk: z.string().min(1),
+      })
+      .passthrough(),
+  )
+  .min(1);
+
+/** Aniyomi's anime extensions live under their own package namespace. */
+export const apkIndexFormat = (entries: Array<{ pkg: string }>): 'mihon' | 'aniyomi' =>
+  entries.some((entry) => entry.pkg.includes('.animeextension.')) ? 'aniyomi' : 'mihon';

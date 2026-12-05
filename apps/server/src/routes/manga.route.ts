@@ -68,6 +68,8 @@ router.delete('/:manga_id/override/cover', mangaController.removeCover);
 // Tracker linking is account-only (a tracker connection belongs to one signed-in
 // person, never the shared anonymous identity).
 router.get('/:manga_id/tracker-link', requireAuth, mangaController.getTrackerLinks);
+// Each linked tracker's own entry for the title, fetched live from the trackers.
+router.get('/:manga_id/tracker-entries', requireAuth, mangaController.getTrackerEntries);
 router.post(
   '/:manga_id/tracker-link',
   requireAuth,

@@ -4,25 +4,48 @@
  * the app.
  */
 import type { ReaderKind, YearInManga, YearTitle } from '@/lib/reading-stats';
+import type { ContentKind } from '@projekt-manga/types';
+import { KIND_META } from '@/lib/content-kinds';
 import { historyThumbnailUrl } from '@/lib/history-thumbnail';
 
 const MONTHS = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 
+/** The recap's words for a kind of title: "manga", "chapter", "read"; "anime", "episode",
+ * "watched". */
+export function yearWords(content: ContentKind = 'manga') {
+  const meta = KIND_META[content];
+  const unit = meta.unit.toLowerCase();
+  return {
+    name: meta.label.toLowerCase(),
+    unit,
+    units: meta.units.toLowerCase(),
+    aUnit: `${/^[aeiou]/.test(unit) ? 'an' : 'a'} ${unit}`,
+    done: meta.pastVerb.toLowerCase(),
+    person: meta.audience,
+    doing: meta.verbIng,
+    intro: meta.yearIntro,
+  };
+}
+
 /** What each kind of reader is called, and the line that goes with it. */
-export function readerKindCopy(stats: YearInManga): { name: string; line: string } {
+export function readerKindCopy(
+  stats: YearInManga,
+  content: ContentKind = 'manga',
+): { name: string; line: string } {
   const top = stats.topTitles[0];
+  const w = yearWords(content);
   const kinds: Record<ReaderKind, () => { name: string; line: string }> = {
     binger: () => ({
       name: 'The Binger',
-      line: `When a story grabbed you, you didn't stop: ${stats.busiestDay?.chapters ?? 0} chapters in a single day.`,
+      line: `When a story grabbed you, you didn't stop: ${stats.busiestDay?.chapters ?? 0} ${w.units} in a single day.`,
     }),
     'night-owl': () => ({
       name: 'The Night Owl',
-      line: 'Most of your chapters were read after 10 pm. The best stories keep you up.',
+      line: `Most of your ${w.units} were ${w.done} after 10 pm. The best stories keep you up.`,
     }),
     'early-bird': () => ({
       name: 'The Early Bird',
-      line: 'Mornings were yours: a chapter before the day began.',
+      line: `Mornings were yours: ${w.aUnit} before the day began.`,
     }),
     devoted: () => ({
       name: 'The Devoted',
@@ -33,8 +56,8 @@ export function readerKindCopy(stats: YearInManga): { name: string; line: string
       line: `${stats.newTitles} of your ${stats.titles} titles were new to you this year.`,
     }),
     steady: () => ({
-      name: 'The Steady Reader',
-      line: `A little, often: ${stats.readingDays} day${stats.readingDays === 1 ? '' : 's'} with a chapter.`,
+      name: `The Steady ${w.person}`,
+      line: `A little, often: ${stats.readingDays} day${stats.readingDays === 1 ? '' : 's'} with ${w.aUnit}.`,
     }),
   };
   return kinds[stats.kind]();
@@ -50,6 +73,8 @@ const clip = (text: string, max: number) =>
 export interface YearCardOptions {
   /** Whether a title's cover is blurred in the app (adult covers); it is on the card too. */
   isBlurred?: (sourceId?: string, mangaId?: string) => boolean;
+  /** Manga or anime: the card's wording. */
+  content?: ContentKind;
 }
 
 /** A cover as a bitmap for the canvas, or null when it can't be loaded. Read through fetch
@@ -89,8 +114,9 @@ export async function drawYearCard(
 
   ctx.fillStyle = '#e9a25a';
   ctx.font = '600 44px system-ui, sans-serif';
-  ctx.fillText(`My ${stats.year} in manga`, 80, 130);
-  const kind = readerKindCopy(stats);
+  const w = yearWords(options.content);
+  ctx.fillText(`My ${stats.year} in ${w.name}`, 80, 130);
+  const kind = readerKindCopy(stats, options.content);
   ctx.fillStyle = '#f4f0ea';
   ctx.font = 'italic 400 64px Georgia, serif';
   ctx.fillText(kind.name, 80, 215);
@@ -103,15 +129,15 @@ export async function drawYearCard(
     ctx.font = '400 30px system-ui, sans-serif';
     ctx.fillText(label, x, y + 44);
   };
-  big('chapters', stats.chapters.toLocaleString(), 80, 360);
+  big(w.units, stats.chapters.toLocaleString(), 80, 360);
   big('titles', stats.titles.toLocaleString(), 560, 360);
-  big('hours read', hoursLabel(stats), 80, 540);
+  big(`hours ${w.done}`, hoursLabel(stats), 80, 540);
   big('longest streak (days)', String(stats.longestStreak), 560, 540);
 
   // The most read as a row of covers, each with its rank and name under it.
   ctx.fillStyle = '#f4f0ea';
   ctx.font = '600 34px system-ui, sans-serif';
-  ctx.fillText('Most read', 80, 660);
+  ctx.fillText(`Most ${w.done}`, 80, 660);
   const coverWidth = 160;
   const coverHeight = 240;
   const coverTop = 690;

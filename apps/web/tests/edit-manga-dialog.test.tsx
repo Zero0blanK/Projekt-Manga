@@ -8,6 +8,17 @@ const { refresh, api } = vi.hoisted(() => ({
     resetMangaOverride: vi.fn(async () => null),
     uploadMangaCover: vi.fn(async () => null),
     removeMangaCover: vi.fn(async () => null),
+    buildImageProxyUrl: (url: string) => url,
+    searchTitleMetadata: vi.fn(async () => [
+      {
+        anilistId: 30013,
+        titleEnglish: 'One Piece',
+        format: 'MANGA',
+        startYear: 1997,
+        studios: [],
+        genres: [],
+      },
+    ]),
   },
 }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh }) }));
@@ -15,8 +26,9 @@ vi.mock('@projekt-manga/api-client', () => api);
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
 vi.mock('@/lib/query-client', () => ({
   queryClient: { invalidateQueries: vi.fn() },
-  queryKeys: { mangaLibrary: ['manga-library'] },
+  queryKeys: { mangaLibrary: ['manga-library'], titleMetadataAll: ['anime-metadata'] },
 }));
+vi.mock('@/lib/use-anime-metadata', () => ({ useTitleMetadata: () => ({ data: null }) }));
 
 import { EditMangaDialog } from '@/components/manga-detail/edit-manga-dialog';
 import type { Manga } from '@/lib/manga-data';
@@ -127,4 +139,36 @@ it('uploads a chosen cover and refuses one that is too large', async () => {
 it('is hidden where there is nothing to edit', () => {
   const { container } = render(<EditMangaDialog manga={{ ...manga(), editable: undefined }} />);
   expect(container.innerHTML).toBe('');
+});
+
+it('saves an AniList entry picked from a search, searching by the source title', async () => {
+  render(<EditMangaDialog manga={manga()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Change…' }));
+  fireEvent.click(await screen.findByRole('button', { name: /One Piece/ }));
+  expect(screen.getByText('Picked by you.')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() =>
+    expect(api.updateMangaOverride).toHaveBeenCalledWith('manga-1', { anilist_id: 30013 }),
+  );
+  expect(api.searchTitleMetadata).toHaveBeenCalledWith('Source Title', 'manga');
+});
+
+it('turns AniList off for a title, or takes an id from a pasted link', async () => {
+  render(<EditMangaDialog manga={manga()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Edit details' }));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Don’t use AniList' }));
+  expect(screen.getByText('AniList is off for this title.')).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('AniList link'), {
+    target: { value: 'https://anilist.co/manga/105398/Solo-Leveling/' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Use' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+  await waitFor(() =>
+    expect(api.updateMangaOverride).toHaveBeenCalledWith('manga-1', { anilist_id: 105398 }),
+  );
 });

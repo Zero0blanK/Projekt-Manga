@@ -1,4 +1,5 @@
 'use client';
+import type { ContentKind } from '@projekt-manga/types';
 import { MangaCard } from '@/components/manga-card';
 import { MangaGrid } from '@/components/manga-grid';
 import { LibraryListRow } from '@/components/library/library-list-row';
@@ -20,6 +21,7 @@ export function LibraryGrid({
   onContextOpen,
   density = 'comfortable',
   resetKey,
+  kind,
 }: {
   manga: Manga[];
   view: 'grid' | 'compact' | 'list';
@@ -31,6 +33,7 @@ export function LibraryGrid({
   /** Filter/sort/view signature; the list goes back to its first rows only when it
    * changes, not on refetch. */
   resetKey?: string;
+  kind?: ContentKind;
 }) {
   const { refresh } = useMangaLibrary();
   // The list view reveals rows as you scroll; the cover grid does the same on its own.
@@ -73,7 +76,12 @@ export function LibraryGrid({
     onSelect: onSelect ? () => onSelect(item.id) : undefined,
   });
   return (
-    <LibraryTitleContextMenu manga={manga} onOpen={() => onContextOpen?.()} refresh={refresh}>
+    <LibraryTitleContextMenu
+      manga={manga}
+      onOpen={() => onContextOpen?.()}
+      refresh={refresh}
+      kind={kind}
+    >
       <div className="pb-24">
         {view !== 'list' ? (
           <MangaGrid

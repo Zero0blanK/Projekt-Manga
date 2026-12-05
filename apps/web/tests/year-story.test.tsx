@@ -79,7 +79,10 @@ describe('YearStory', () => {
     expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
 
     fireEvent.click(screen.getByRole('button', { name: /Save as image/ }));
-    expect(saveYearCard).toHaveBeenCalledWith(stats, { isBlurred: expect.any(Function) });
+    expect(saveYearCard).toHaveBeenCalledWith(stats, {
+      isBlurred: expect.any(Function),
+      content: 'manga',
+    });
 
     fireEvent.click(screen.getByRole('button', { name: /Watch again/ }));
     expect(screen.getByText('2026')).toBeInTheDocument();

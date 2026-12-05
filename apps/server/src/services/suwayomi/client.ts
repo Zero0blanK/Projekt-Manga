@@ -137,6 +137,7 @@ export async function suwayomiGraphql<T>(
         maxRedirects: 0,
         maxContentLength: MAX_GRAPHQL_BYTES,
         responseType: 'json',
+        proxy: false,
       },
     );
     body = response.data as typeof body;
@@ -238,6 +239,7 @@ export async function openSuwayomiImage(
       responseType: 'stream',
       timeout: IMAGE_TIMEOUT_MS,
       maxRedirects: 0,
+      proxy: false,
     });
     const size = Number(response.headers['content-length']);
     return { stream: response.data, size: Number.isFinite(size) && size > 0 ? size : null };
@@ -270,6 +272,7 @@ export async function fetchSuwayomiImage(
       maxRedirects: 0,
       maxContentLength: MAX_IMAGE_BYTES,
       signal,
+      proxy: false,
     });
     bytes = Buffer.from(response.data);
   } catch (error) {

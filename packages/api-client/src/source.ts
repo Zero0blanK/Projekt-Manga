@@ -10,6 +10,7 @@ import type {
   SourcePageRequest,
   SourceCapabilities,
   SourceBrowserSessionStatus,
+  EpisodeStreams,
 } from '@projekt-manga/types';
 import type { SourceBrowserSessionBody } from '@projekt-manga/schemas';
 import { request, buildApiUrl } from './client.js';
@@ -137,6 +138,39 @@ export const getSourceMangaThumbnail = (sourceId: string, mangaId: string, signa
     `/source/${encode(sourceId)}/manga/${encode(mangaId)}/thumbnail`,
     { signal, timeoutMs: sourceTimeout(sourceId) },
   );
+
+/**
+ * An anime episode's streams and subtitles. The server hands back signed media-proxy paths;
+ * they are turned into absolute URLs here so <video> and hls.js can load them directly.
+ */
+export const getEpisodeStreams = async (
+  sourceId: string,
+  episodeId: string,
+  mangaSlug?: string,
+  signal?: AbortSignal,
+): Promise<EpisodeStreams> => {
+  const result = await request<EpisodeStreams>(
+    `/source/${encode(sourceId)}/episode/${encode(episodeId)}/streams`,
+    { query: { manga_slug: mangaSlug }, signal, timeoutMs: sourceTimeout(sourceId) },
+  );
+  const absolute = (path: string) => {
+    if (path.startsWith('/api/torrents/stream/')) {
+      const parsed = new URL(path, 'http://ticket.invalid');
+      const query: Record<string, string> = {};
+      parsed.searchParams.forEach((value, key) => {
+        query[key] = value;
+      });
+      return buildApiUrl(parsed.pathname.slice('/api'.length), query);
+    }
+    return buildApiUrl('/source/media-proxy', {
+      t: new URL(path, 'http://ticket.invalid').searchParams.get('t') ?? '',
+    });
+  };
+  return {
+    streams: result.streams.map((stream) => ({ ...stream, url: absolute(stream.url) })),
+    subtitles: (result.subtitles ?? []).map((track) => ({ ...track, url: absolute(track.url) })),
+  };
+};
 
 export const getSourceChapterPages = (
   sourceId: string,

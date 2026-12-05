@@ -87,4 +87,31 @@ describe('toast dismissal', () => {
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.getByLabelText('Retained notifications')).toHaveTextContent('0');
   });
+
+  it('shows a copy button on error toasts and copies the error text', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<Harness />);
+    act(() => {
+      toast({ description: 'Normal info toast' });
+      toast({
+        variant: 'destructive',
+        title: 'Install failed',
+        description: 'VerifyError: Stack map mismatch',
+      });
+    });
+
+    const copyButtons = screen.getAllByRole('button', { name: 'Copy error' });
+    expect(copyButtons).toHaveLength(1);
+
+    await act(async () => {
+      fireEvent.click(copyButtons[0]!);
+    });
+    expect(writeText).toHaveBeenCalledWith('Install failed: VerifyError: Stack map mismatch');
+    expect(screen.getByRole('button', { name: 'Error copied' })).toBeInTheDocument();
+  });
 });

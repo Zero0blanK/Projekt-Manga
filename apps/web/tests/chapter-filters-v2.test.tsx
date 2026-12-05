@@ -58,7 +58,11 @@ describe('v2 chapter filters', () => {
   it('clears an empty search with the existing search control and has no reset filters action', async () => {
     render(<ChapterList manga={manga} />);
     await screen.findAllByRole('link');
-    fireEvent.change(screen.getByLabelText('Find a chapter'), { target: { value: 'unfindable' } });
+    // Search is an icon until clicked open.
+    fireEvent.click(screen.getByRole('button', { name: 'Find a chapter' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Find a chapter' }), {
+      target: { value: 'unfindable' },
+    });
     expect(screen.getByText('No chapters match your filters.')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Reset chapter filters' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Clear search' }));

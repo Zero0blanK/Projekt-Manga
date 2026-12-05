@@ -7,6 +7,59 @@ import { coverAtWidth, coverWidthFor } from '@/lib/cover-url';
 import { useCoverBlur } from '@/components/discover/cover-privacy-provider';
 
 const retryDelays = [1_500, 4_000, 9_000, 20_000];
+
+/**
+ * Covers this browser has shown before, by address. Cover addresses carry the image's version,
+ * so one seen before is in the HTTP cache: it is shown at once, without the download ring and
+ * the reveal, instead of replaying both for every cover on every refresh. Per viewer, a
+ * convenience only: without storage every cover just loads as if new.
+ */
+const SEEN_COVERS_KEY = 'pm-covers-seen';
+const SEEN_COVERS_LIMIT = 3000;
+let seenCovers: Set<string> | null = null;
+let saveSeenTimer: ReturnType<typeof setTimeout> | null = null;
+
+function seen(): Set<string> {
+  if (seenCovers) return seenCovers;
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(SEEN_COVERS_KEY) ?? '[]');
+    seenCovers = new Set(Array.isArray(stored) ? stored.filter((v) => typeof v === 'string') : []);
+  } catch {
+    seenCovers = new Set();
+  }
+  return seenCovers;
+}
+
+function saveSeenSoon() {
+  if (saveSeenTimer) return;
+  saveSeenTimer = setTimeout(() => {
+    saveSeenTimer = null;
+    try {
+      window.localStorage.setItem(SEEN_COVERS_KEY, JSON.stringify([...seen()]));
+    } catch {
+      // Storage full or blocked: covers simply load as new next time.
+    }
+  }, 1000);
+}
+
+function rememberCover(src: string) {
+  const covers = seen();
+  covers.delete(src);
+  covers.add(src);
+  while (covers.size > SEEN_COVERS_LIMIT) covers.delete(covers.values().next().value!);
+  saveSeenSoon();
+}
+
+function forgetCover(src: string) {
+  if (seen().delete(src)) saveSeenSoon();
+}
+
+/** Test seam: forgets every cover shown so far. */
+export function forgetSeenCoversForTests() {
+  seenCovers = null;
+  if (saveSeenTimer) clearTimeout(saveSeenTimer);
+  saveSeenTimer = null;
+}
 const recoveryListeners = new Map<string, Set<() => void>>();
 
 function recoveryGroup(src: string): string | null {
@@ -27,7 +80,9 @@ function recoveryGroup(src: string): string | null {
  * downloading it first, with nothing for the ring to show.
  */
 function sizedForBox(src: string, cssWidth: number): string {
-  return coverAtWidth(src, coverWidthFor(cssWidth, window.devicePixelRatio));
+  // A priority cover reaches this during server rendering, where there is no window.
+  const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio;
+  return coverAtWidth(src, coverWidthFor(cssWidth, ratio));
 }
 
 /** How far a download has got, as a fraction. */
@@ -135,6 +190,8 @@ export function Cover({
   const [near, setNear] = useState(priority);
   const [progress, setProgress] = useState<Progress>(0);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  /** Shown before, so straight from the HTTP cache: no ring, no reveal. */
+  const [instant, setInstant] = useState(false);
 
   const retry = useCallback(
     (delay: number, resetAttempts = false) => {
@@ -198,6 +255,8 @@ export function Cover({
     recoveryUsed.current = false;
     attempts.current = 0;
     setLoaded(true);
+    // Only the plain address is cached as is; a retry's carries a one-off query.
+    if (current === src) rememberCover(src);
     if (recovered) {
       const group = recoveryGroup(src);
       if (group) for (const listener of recoveryListeners.get(group) ?? []) listener();
@@ -208,6 +267,7 @@ export function Cover({
     if (!src) return;
     hadError.current = true;
     setLoaded(false);
+    forgetCover(src);
     if (attempts.current >= retryDelays.length) {
       setFailed(true);
     } else if (!retryTimer.current) {
@@ -250,15 +310,25 @@ export function Cover({
    * until it is done; reading the body as it streams is what lets the ring fill. The bytes
    * then reach the <img> as a blob URL, and the browser's HTTP cache still applies.
    */
+  const plainSrc = current === src ? src : null;
   useEffect(() => {
     if (!downloadUrl) return;
+    if (plainSrc && seen().has(plainSrc)) {
+      setInstant(true);
+      setObjectUrl(downloadUrl);
+      return;
+    }
+    setInstant(false);
     const controller = new AbortController();
     let created: string | null = null;
     setProgress(0);
     setObjectUrl(null);
     void (async () => {
       try {
-        const response = await fetch(downloadUrl, { signal: controller.signal });
+        const response = await fetch(downloadUrl, {
+          signal: controller.signal,
+          credentials: 'include',
+        });
         if (!response.ok || !response.body) throw new Error(`Cover answered ${response.status}`);
         const total = Number(response.headers.get('content-length')) || 0;
         const reader = response.body.getReader();
@@ -271,6 +341,7 @@ export function Cover({
           received += value.byteLength;
           setProgress(total ? Math.min(1, received / total) : unsizedProgress(received));
         }
+        if (controller.signal.aborted) return;
         setProgress(1);
         const type = response.headers.get('content-type') ?? undefined;
         created = URL.createObjectURL(new Blob(chunks as BlobPart[], { type }));
@@ -283,7 +354,7 @@ export function Cover({
       controller.abort();
       if (created) URL.revokeObjectURL(created);
     };
-  }, [downloadUrl]);
+  }, [downloadUrl, plainSrc]);
 
   const showPlaceholder = !src || failed;
 
@@ -295,7 +366,7 @@ export function Cover({
         </div>
       ) : (
         <>
-          {!loaded && <CoverProgress progress={progress} />}
+          {!loaded && !instant && <CoverProgress progress={progress} />}
           {objectUrl && (
             // eslint-disable-next-line @next/next/no-img-element -- the bytes downloaded above
             <img
@@ -306,9 +377,13 @@ export function Cover({
               onLoad={handleLoad}
               onError={handleError}
               className={cn(
-                'absolute inset-0 h-full w-full object-cover transition-opacity duration-300',
+                'absolute inset-0 h-full w-full object-cover',
                 blur && 'blur-xl',
-                loaded ? 'opacity-100' : 'opacity-0',
+                instant
+                  ? !loaded && 'opacity-0'
+                  : loaded
+                    ? 'opacity-100 transition-opacity duration-200 cover-paint-reveal'
+                    : 'opacity-0 [clip-path:inset(0_0_100%_0)] motion-reduce:[clip-path:none]',
               )}
             />
           )}

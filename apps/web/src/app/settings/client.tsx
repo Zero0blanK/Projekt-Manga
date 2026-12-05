@@ -6,6 +6,7 @@ import { SettingsNav, SECTION_IDS, type SectionId } from '@/components/settings/
 import { AccountPanel } from '@/components/settings/account-panel';
 import { AppearancePanel } from '@/components/settings/appearance-panel';
 import { ReaderPanel } from '@/components/settings/reader-panel';
+import { PlayerPanel } from '@/components/settings/player-panel';
 import { ExtensionsPanel } from '@/components/settings/extensions-panel';
 import { StatisticsPanel } from '@/components/settings/statistics-panel';
 import { NotificationsPanel } from '@/components/settings/notifications-panel';
@@ -145,6 +146,7 @@ export function SettingsPageClient() {
           {active === 'appearance' && <AppearancePanel />}
           {active === 'library' && <LibraryPanel />}
           {active === 'reader' && <ReaderPanel />}
+          {active === 'player' && <PlayerPanel />}
           {active === 'downloads' && <SyncPanel show="downloads" />}
           {active === 'extensions' && <ExtensionsPanel />}
           {active === 'statistics' && <StatisticsPanel />}

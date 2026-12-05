@@ -1,8 +1,10 @@
+import net from 'node:net';
 import axios, { type AxiosRequestConfig } from 'axios';
 import {
   assertPublicHttpUrl,
   guardedHttpAgent,
   guardedHttpsAgent,
+  isDisallowedIpAddress,
   UnsafeUrlError,
 } from '../../utils/ssrfGuard.js';
 import { UnauthorizedError, ValidationError } from '../../utils/customErrors.js';
@@ -103,6 +105,25 @@ export async function serverRequest<T>(
   label: string,
   { credentials = false }: { credentials?: boolean } = {},
 ): Promise<T> {
+  if (!privateUrlsAllowed()) {
+    let parsed: URL;
+    try {
+      parsed = new URL(baseUrl);
+    } catch {
+      throw new ValidationError(`${label} address is invalid`);
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      host === 'localhost' ||
+      host.endsWith('.localhost') ||
+      (net.isIP(host) !== 0 && isDisallowedIpAddress(host))
+    ) {
+      throw new ValidationError(
+        `${label} address points to a private network; set TRACKER_ALLOW_PRIVATE_URLS=true to allow it`,
+      );
+    }
+  }
   const config: AxiosRequestConfig = {
     method: request.method,
     url: `${baseUrl}${request.path}`,

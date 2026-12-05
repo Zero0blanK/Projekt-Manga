@@ -14,6 +14,8 @@ import {
   type TrackerAvailability,
   type TrackerName,
 } from '@projekt-manga/api-client';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
+import { KIND_META } from '@/lib/content-kinds';
 import { Field } from '@/components/settings/field-controls';
 import {
   AlertDialog,
@@ -46,10 +48,28 @@ const OAUTH_LABELS: Partial<Record<string, string>> = {
   BANGUMI: 'Bangumi',
 };
 
+const DEFAULT_SUPPORTED_KINDS: readonly ContentKind[] = [CONTENT_KIND_VALUES[0]];
+
+function KindPills({ kinds }: { kinds?: readonly ContentKind[] }) {
+  const list = kinds?.length ? kinds : DEFAULT_SUPPORTED_KINDS;
+  return (
+    <div className="flex flex-wrap items-center gap-1">
+      {list.map((kind) => (
+        <span
+          key={kind}
+          className="rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+        >
+          {KIND_META[kind].label}
+        </span>
+      ))}
+    </div>
+  );
+}
+
 function hintFor(entry: TrackerAvailability): string {
   if (!entry.available) return "Not set up on this server — its app credentials aren't configured";
-  if (entry.auth_kind === 'api_key') return 'Sync reading progress with your own server';
-  return 'Sync reading progress with your account';
+  if (entry.auth_kind === 'api_key') return 'Sync progress with your own server';
+  return 'Sync progress with your account';
 }
 
 /**
@@ -259,7 +279,8 @@ export function TrackersPanel() {
             }
           >
             {account ? (
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <KindPills kinds={entry.supported_kinds} />
                 <button
                   type="button"
                   onClick={handleSyncNow}
@@ -283,7 +304,7 @@ export function TrackersPanel() {
                       <AlertDialogTitle>Disconnect {label}?</AlertDialogTitle>
                       <AlertDialogDescription>
                         This removes every title you've linked to {label} along with the connection
-                        itself. Your local reading progress is unaffected.
+                        itself. Your local progress is unaffected.
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
@@ -296,23 +317,29 @@ export function TrackersPanel() {
                 </AlertDialog>
               </div>
             ) : formFor === tracker ? (
-              <CredentialForm
-                entry={entry}
-                onConnected={() => {
-                  setFormFor(null);
-                  load();
-                }}
-                onCancel={() => setFormFor(null)}
-              />
+              <div className="flex flex-col gap-2 sm:items-end">
+                <KindPills kinds={entry.supported_kinds} />
+                <CredentialForm
+                  entry={entry}
+                  onConnected={() => {
+                    setFormFor(null);
+                    load();
+                  }}
+                  onCancel={() => setFormFor(null)}
+                />
+              </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => handleConnect(entry)}
-                disabled={isBusy || loading || !entry.available}
-                className={BUTTON}
-              >
-                {!entry.available ? 'Unavailable' : isBusy ? 'Redirecting…' : 'Connect'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <KindPills kinds={entry.supported_kinds} />
+                <button
+                  type="button"
+                  onClick={() => handleConnect(entry)}
+                  disabled={isBusy || loading || !entry.available}
+                  className={BUTTON}
+                >
+                  {!entry.available ? 'Unavailable' : isBusy ? 'Redirecting…' : 'Connect'}
+                </button>
+              </div>
             )}
           </Field>
         );

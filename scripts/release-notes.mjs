@@ -57,7 +57,7 @@ export function renderNotes(release, previousVersion, files) {
     ...rows,
     '| `SHA256SUMS.txt` | | all of the above |',
     '',
-    "You only need the `.exe`. The `.blockmap` and `latest.yml` are used by the app's built-in updater.",
+    "You only need the `.exe`. The `.blockmap`, `latest.yml`, and incremental patch files are used by the app's built-in updater.",
     '',
     '### Verify the download',
     '',
@@ -107,7 +107,17 @@ async function main() {
   const [release, previous] = changelog.releases;
   const installer = `Projekt-Manga-Setup-${release.version}.exe`;
   const files = [];
-  for (const name of [installer, `${installer}.blockmap`, 'latest.yml']) {
+  const names = [installer, `${installer}.blockmap`, 'latest.yml'];
+  const patchManifestPath = path.join(releaseDir, 'patch-manifest.json');
+  try {
+    const patchManifest = JSON.parse(await readFile(patchManifestPath, 'utf8'));
+    if (typeof patchManifest.asset === 'string' && patchManifest.asset) {
+      names.push(patchManifest.asset, 'patch-manifest.json');
+    }
+  } catch {
+    // Patch bundle is optional when generating notes for installer-only builds.
+  }
+  for (const name of names) {
     const filePath = path.join(releaseDir, name);
     files.push({ name, size: (await stat(filePath)).size, sha256: await sha256(filePath) });
   }

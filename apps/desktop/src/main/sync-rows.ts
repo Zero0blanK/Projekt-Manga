@@ -20,6 +20,7 @@ export const PUSH_LIMITS: Record<Domain, number> = {
 };
 
 const SHELF_STATUSES = ['READING', 'COMPLETED', 'ON_HOLD', 'PLAN', 'DROPPED'];
+const CONTENT_KINDS = ['manga', 'anime'];
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
 const text = (value: unknown, max = Infinity) =>
@@ -44,6 +45,7 @@ const VALID: { [D in Domain]: (row: PendingSyncPush[D][number]) => boolean } = {
   manga_category: (row) =>
     text(row.manga_id) &&
     text(row.category_name.trim(), 255) &&
+    (row.category_kind === undefined || CONTENT_KINDS.includes(row.category_kind)) &&
     nullableTime(row.deleted_at) &&
     time(row.updated_at),
   history: (row) =>

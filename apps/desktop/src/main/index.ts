@@ -16,7 +16,12 @@ import { startManagedServers } from './managed-servers';
 import { resolveServerTokenKey } from './server-secrets';
 import { captureConsole } from './log-buffer';
 import { recordStartupError } from './diagnostics';
-import { checkForUpdates, initUpdater, startPeriodicUpdateChecks } from './updater';
+import {
+  applyPendingPatchOnQuit,
+  checkForUpdates,
+  initUpdater,
+  startPeriodicUpdateChecks,
+} from './updater';
 import {
   markApiFailed,
   markApiReady,
@@ -27,7 +32,7 @@ import {
   markSeedStarted,
 } from './init-state';
 import { buildAppMenu } from './app-menu';
-import { initializeAppLock } from './app-lock';
+import { initializeAppLock, isAppLocked, whenUnlocked } from './app-lock';
 import { sendRendererCommand, setMainWindow } from './renderer-commands';
 import { comicPathsFromArgs, onComicOpenQueued, queueComicOpen } from './local-archives';
 import {
@@ -97,7 +102,10 @@ if (!gotLock) {
   // Children hold their ports and, on Windows, are not reaped by the OS when the parent
   // exits — without this the next launch finds the ports occupied.
   app.on('will-quit', stopServers);
-  app.on('before-quit', markQuitting);
+  app.on('before-quit', () => {
+    applyPendingPatchOnQuit();
+    markQuitting();
+  });
 
   /** Tells the reader why local data is unavailable. Resolves false when they chose Quit. */
   async function reportLocalCacheFailure(error: unknown): Promise<boolean> {
@@ -157,6 +165,14 @@ if (!gotLock) {
       }
     }
 
+    // Before starting servers or opening any window: when App Lock is enabled, keep
+    // local servers stopped until the user unlocks so 127.0.0.1:47811 is never exposed
+    // while locked.
+    initializeAppLock();
+    if (isAppLocked()) {
+      await new Promise<void>((resolve) => whenUnlocked(resolve));
+    }
+
     // Before the window: this is what decides which URL it loads. A failure here is not
     // fatal — the window falls back to the configured/default URL and shows its own
     // "can't connect" screen, which is more useful than no window at all.
@@ -174,14 +190,15 @@ if (!gotLock) {
     // Undefined leaves the renderer on its build-time default (the dev setup, where the
     // developer started both servers).
     const apiBaseUrl = servers.kind === 'managed' ? servers.apiBaseUrl : undefined;
-    // Only the app's own server: a remote one's library isn't this device's to merge into.
-    if (apiBaseUrl) void rescueAnonymousLibrary(apiBaseUrl);
+    // Only the app's own server: wait for readiness and use its absolute `apiUrl` (never
+    // the renderer-relative `apiBaseUrl`, which fails Node's `fetch`).
+    if (servers.kind === 'managed') {
+      void servers.ready.then(() => rescueAnonymousLibrary(servers.apiUrl)).catch(() => undefined);
+    }
 
     // After the servers, so the diagnostics handler reports the real supervision state:
     // servers this app failed to start are still its own, not a development setup.
     registerIpcHandlers({ managedServers: servers.kind !== 'unmanaged' });
-    // Before the window, so a configured lock is in force before anything shows.
-    initializeAppLock();
 
     const startHidden = await initializeStartupBackground();
     await initializeCloseToTray();

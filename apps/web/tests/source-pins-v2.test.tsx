@@ -12,6 +12,7 @@ vi.mock('@/lib/source-health-status', () => ({
   summarizeSourceHealth: () => 'ok',
 }));
 vi.mock('next/navigation', () => ({
+  usePathname: () => '/discover',
   useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }),
 }));

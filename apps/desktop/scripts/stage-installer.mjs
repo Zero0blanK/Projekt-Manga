@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { stageNodeRuntime } from './stage-node-runtime.mjs';
 import { bundleServer } from './bundle-server.mjs';
+import { computeRuntimeManifest } from './runtime-fingerprint.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
@@ -523,5 +524,21 @@ verifyStagedImports();
 // The API child must run on Node >= 25 for the extension sandbox to be enforceable at
 // all; Electron's own bundled Node is older. See stage-node-runtime.mjs.
 await stageNodeRuntime(STAGING, NODE_CACHE);
+
+// -------------------------------------------------------- runtime manifest ----------
+// Fingerprints the rarely-changing runtime layer (Electron, Node binary, native/runtime
+// node_modules, static OCR assets) so future releases with an unchanged runtime can ship
+// a small incremental app-code patch instead of forcing a full installer download.
+const runtimeManifest = computeRuntimeManifest({
+  desktopDir: DESKTOP,
+  stagingDir: STAGING,
+});
+fs.writeFileSync(
+  path.join(STAGING, 'runtime-manifest.json'),
+  `${JSON.stringify(runtimeManifest, null, 2)}\n`,
+);
+console.log(
+  `[stage] runtime-manifest.json (fingerprint=${runtimeManifest.runtimeFingerprint.slice(0, 12)}…)`,
+);
 
 console.log('[stage] done ->', STAGING);

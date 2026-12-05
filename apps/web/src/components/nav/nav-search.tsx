@@ -2,6 +2,7 @@ import type { RefObject } from 'react';
 import { Search, X } from 'lucide-react';
 import type { Manga } from '@/lib/manga-data';
 import { authorLine } from '@/lib/manga-data';
+import { metaOf } from '@/lib/content-kinds';
 import { Cover } from '@/components/cover';
 import dynamic from 'next/dynamic';
 
@@ -23,8 +24,9 @@ export function NavSearch({
   results,
   onSelect,
   scope,
-  onScopeChange,
   shortcutLabel,
+  sourceSearchLabel = 'Search sources',
+  showKindBadges = false,
   onSubmitSourceSearch,
   onSelectSetting,
 }: {
@@ -36,26 +38,20 @@ export function NavSearch({
   results: Manga[];
   onSelect: (id: string) => void;
   scope: SearchScope;
-  onScopeChange: (scope: SearchScope) => void;
+  onScopeChange?: (scope: SearchScope) => void;
   shortcutLabel: string;
+  /** Accessible label & placeholder prefix when searching sources (e.g. "Search anime across 2 sources"). */
+  sourceSearchLabel?: string;
+  showKindBadges?: boolean;
   onSubmitSourceSearch?: (value: string) => void;
   onSelectSetting?: (section: SectionId, label: string) => void;
 }) {
   return (
     <div className="group relative mx-1 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-border/60 bg-secondary/70 px-3 focus-within:border-primary/60 focus-within:bg-secondary">
-      <Search size={16} className="text-muted-foreground group-focus-within:text-primary" />
-      {scope === 'settings' ? (
-        <span className="shrink-0 text-xs font-medium text-primary">Settings</span>
-      ) : (
-        <button
-          type="button"
-          onClick={() => onScopeChange(scope === 'library' ? 'sources' : 'library')}
-          aria-label={`Search scope: ${scope}. Switch to ${scope === 'library' ? 'sources' : 'library'}`}
-          className="shrink-0 rounded-md px-1 text-[11px] font-medium text-primary pointer-coarse:min-h-8 pointer-coarse:px-2 hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary"
-        >
-          {scope === 'library' ? 'Library' : 'Sources'}
-        </button>
-      )}
+      <Search
+        size={16}
+        className="shrink-0 text-muted-foreground group-focus-within:text-primary"
+      />
       <input
         ref={inputRef}
         type="text"
@@ -63,15 +59,15 @@ export function NavSearch({
           scope === 'settings'
             ? 'Search settings'
             : scope === 'sources'
-              ? 'Search installed sources'
-              : 'Search your library'
+              ? sourceSearchLabel
+              : 'Search library'
         }
         placeholder={
           scope === 'settings'
             ? `Search settings…  ${shortcutLabel}`
             : scope === 'sources'
-              ? `Search installed sources…  ${shortcutLabel}`
-              : `Search your library…  ${shortcutLabel}`
+              ? `${sourceSearchLabel}…  ${shortcutLabel}`
+              : `Search library…  ${shortcutLabel}`
         }
         className="h-full min-w-0 flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground/80 outline-none"
         value={search}
@@ -116,29 +112,46 @@ export function NavSearch({
             </div>
           ) : (
             <ul className="max-h-80 overflow-auto py-1.5">
-              {results.map((m) => (
-                <li key={m.id}>
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => onSelect(m.id)}
-                    className="flex w-full items-center gap-3 px-3 py-2 text-left transition hover:bg-accent"
-                  >
-                    <Cover
-                      sourceId={m.source}
-                      src={m.thumbnailUrl}
-                      alt=""
-                      className="h-10 w-7 shrink-0"
-                    />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm text-foreground">{m.title}</span>
-                      <span className="block truncate text-xs text-muted-foreground">
-                        {authorLine(m)} · {m.latestChapter}
+              {results.map((m) => {
+                const meta = metaOf(m);
+                const KindIcon = meta.icon;
+                const latestLabel =
+                  m.latestChapterNum > 0
+                    ? `${meta.unitShort} ${m.latestChapterNum}`
+                    : m.latestChapter;
+                return (
+                  <li key={m.id}>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => onSelect(m.id)}
+                      className="flex w-full items-center gap-3 px-3 py-2 text-left transition hover:bg-accent"
+                    >
+                      <Cover
+                        sourceId={m.source}
+                        src={m.thumbnailUrl}
+                        alt=""
+                        className="h-10 w-7 shrink-0"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-sm text-foreground">{m.title}</span>
+                          {showKindBadges && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                              <KindIcon className="h-2.5 w-2.5" aria-hidden />
+                              {meta.label}
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-xs text-muted-foreground">
+                          {authorLine(m)}
+                          {latestLabel ? ` · ${latestLabel}` : ''}
+                        </span>
                       </span>
-                    </span>
-                  </button>
-                </li>
-              ))}
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

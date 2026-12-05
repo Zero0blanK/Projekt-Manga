@@ -13,8 +13,10 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
-import { LOCAL_API_BASE_URL } from '../shared/config';
+import { buildLocalWebUrl, LOCAL_API_BASE_URL } from '../shared/config';
+import { readTrackerEnv } from './tracker-keys';
 import { appendLog } from './log-buffer';
+import { patchVersionDir, readActivePatch, readRuntimeManifest } from './app-patch';
 
 export interface RunningServers {
   apiPort: number;
@@ -156,21 +158,46 @@ interface ServerPaths {
    * backstop.
    */
   nodeBinary: string | null;
+  /** Set when running from an incremental app-code patch in `userData/app-patches/`. */
+  activePatchVersion?: string | null;
 }
 
 /** The staged runtime's filename, as `stage-node-runtime.mjs` copies it. */
 const BUNDLED_NODE = process.platform === 'win32' ? 'node.exe' : 'node';
 
 /**
- * Locates the bundled server and web app.
+ * Locates the bundled server and web app, preferring a valid incremental app-code patch
+ * in `userDataDir` when present.
  *
  * Packaged builds place them under `resources/` (see electron-builder.yml's
  * `extraResources`); an unpackaged run finds them in the monorepo. Returns null when
  * neither is present, which is the signal to fall back to "assume the user started them".
  */
-export function resolveServerPaths(resourcesPath: string, appRoot: string): ServerPaths | null {
+export function resolveServerPaths(
+  resourcesPath: string,
+  appRoot: string,
+  userDataDir?: string,
+): ServerPaths | null {
   const packagedNode = path.join(resourcesPath, 'node', BUNDLED_NODE);
-  const candidates = [
+  const candidates: ServerPaths[] = [];
+
+  if (userDataDir) {
+    const baseManifest = readRuntimeManifest(resourcesPath);
+    const activePatch = readActivePatch(userDataDir, baseManifest);
+    if (activePatch) {
+      const patchDir = patchVersionDir(userDataDir, activePatch.version);
+      candidates.push({
+        apiEntry: path.join(patchDir, 'server', 'dist', 'server.js'),
+        webDir: path.join(patchDir, 'web', 'apps', 'web'),
+        webEntry: path.join(patchDir, 'web', 'apps', 'web', 'server.js'),
+        webStandalone: true,
+        nodeBinary: fs.existsSync(packagedNode) ? packagedNode : null,
+        activePatchVersion: activePatch.version,
+      });
+    }
+  }
+
+  candidates.push(
     // Packaged layout.
     {
       apiEntry: path.join(resourcesPath, 'server', 'dist', 'server.js'),
@@ -179,6 +206,7 @@ export function resolveServerPaths(resourcesPath: string, appRoot: string): Serv
       webEntry: path.join(resourcesPath, 'web', 'apps', 'web', 'server.js'),
       webStandalone: true,
       nodeBinary: fs.existsSync(packagedNode) ? packagedNode : null,
+      activePatchVersion: null,
     },
     // Monorepo layout: apps/desktop -> repo root.
     {
@@ -187,15 +215,16 @@ export function resolveServerPaths(resourcesPath: string, appRoot: string): Serv
       webEntry: path.join(appRoot, 'node_modules', 'next', 'dist', 'bin', 'next'),
       webStandalone: false,
       nodeBinary: null,
+      activePatchVersion: null,
     },
-  ];
+  );
 
   const resolved =
     candidates.find((c) => fs.existsSync(c.apiEntry) && fs.existsSync(c.webEntry)) ?? null;
 
   // A packaged build missing the runtime would fall back to Electron's Node and silently
   // fail every installed source, with no hint where to look. Warn at startup instead.
-  if (resolved && resolved.apiEntry.startsWith(resourcesPath) && resolved.nodeBinary === null) {
+  if (resolved && resolved.webStandalone && resolved.nodeBinary === null) {
     console.warn(
       `[supervisor] No bundled Node runtime at ${packagedNode}. Falling back to Electron's ` +
         'own Node, which is older than the extension sandbox requires — installed sources ' +
@@ -266,10 +295,19 @@ function spawnNode(
 /** Resolves once the port accepts a TCP connection, or rejects on timeout. A TCP probe
  * rather than an HTTP one because it makes no assumption about which paths exist or what
  * status they return while still proving the listener is up. */
-async function waitForPort(port: number, label: string): Promise<void> {
+async function waitForPort(
+  port: number,
+  label: string,
+  child?: ChildProcess | null,
+): Promise<void> {
   const deadline = Date.now() + READY_TIMEOUT_MS;
 
   while (Date.now() < deadline) {
+    if (child && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error(
+        `${label} exited prematurely (code=${child.exitCode}, signal=${child.signalCode}) before listening on port ${port}`,
+      );
+    }
     const open = await new Promise<boolean>((resolve) => {
       const socket = net.connect({ port, host: BIND_HOST });
       const done = (result: boolean) => {
@@ -302,9 +340,11 @@ export async function startServers(
   databaseFile: string,
   extensionBundlesDir: string,
   /** Secrets for the API process only (main/server-secrets.ts). */
-  apiSecrets: { tokenEncryptionKey?: string } = {},
+  apiSecrets: { tokenEncryptionKey?: string; trackerKeysFile?: string } = {},
 ): Promise<RunningServers> {
-  const [apiPort, webPort] = await Promise.all([findFreePort(), findFreePort(PREFERRED_WEB_PORT)]);
+  const webPort = await findFreePort(PREFERRED_WEB_PORT);
+  let apiPort = await findFreePort();
+  if (apiPort === webPort) apiPort = await findFreePort();
 
   apiProcess = spawnNode(
     paths.apiEntry,
@@ -338,6 +378,10 @@ export async function startServers(
       TRANSLATION_MODELS_DIR: path.join(path.dirname(extensionBundlesDir), 'translation-models'),
       // Only when generated here: a key the user set in their own environment is
       // inherited unchanged.
+      // Where the tracker OAuth callback sends the reader back to, and the trackers' own
+      // app keys (main/tracker-keys.ts).
+      CLIENT_URL: buildLocalWebUrl(webPort),
+      ...readTrackerEnv(apiSecrets.trackerKeysFile, buildLocalWebUrl(webPort)),
       ...(apiSecrets.tokenEncryptionKey
         ? { TOKEN_ENCRYPTION_KEY: apiSecrets.tokenEncryptionKey }
         : {}),

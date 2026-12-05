@@ -19,6 +19,8 @@ import {
   shouldManageServers as realShouldManageServers,
   startServers as realStartServers,
 } from './servers';
+import { pruneUnusedPatches, rollbackActivePatch } from './app-patch';
+import { TRACKER_KEYS_FILE } from './tracker-keys';
 
 /**
  * How this launch's servers came to be.
@@ -76,13 +78,14 @@ export async function startManagedServers(deps: ManagedStartDeps): Promise<Manag
 
   // The app path is apps/desktop in a monorepo run; the repo root is two up.
   const appRoot = path.join(deps.appPath, '..', '..');
-  const paths = resolvePaths(deps.resourcesPath, appRoot);
+  let paths = resolvePaths(deps.resourcesPath, appRoot, deps.userDataDir);
   if (!paths) {
     console.warn(
       '[main] Managed servers requested but no bundled API/web build was found — falling back to whatever is already running.',
     );
     return { kind: 'unmanaged' };
   }
+  pruneUnusedPatches(deps.userDataDir, paths.activePatchVersion ?? null);
 
   let announced = false;
   try {
@@ -102,12 +105,27 @@ export async function startManagedServers(deps: ManagedStartDeps): Promise<Manag
 
     deps.onApiStarting();
     announced = true;
-    const { apiPort, webPort, ready, apiReady } = await start(
-      paths,
-      databaseFile,
-      extensionBundlesDir,
-      { tokenEncryptionKey },
-    );
+    let started;
+    try {
+      started = await start(paths, databaseFile, extensionBundlesDir, {
+        tokenEncryptionKey,
+        trackerKeysFile: path.join(deps.userDataDir, TRACKER_KEYS_FILE),
+      });
+    } catch (startError) {
+      if (!paths.activePatchVersion) throw startError;
+      console.warn(
+        `[main] Patched servers (${paths.activePatchVersion}) failed to start (${describe(startError)}); rolling back to bundled base app.`,
+      );
+      rollbackActivePatch(deps.userDataDir);
+      const fallbackPaths = resolvePaths(deps.resourcesPath, appRoot);
+      if (!fallbackPaths) throw startError;
+      paths = fallbackPaths;
+      started = await start(paths, databaseFile, extensionBundlesDir, {
+        tokenEncryptionKey,
+        trackerKeysFile: path.join(deps.userDataDir, TRACKER_KEYS_FILE),
+      });
+    }
+    const { apiPort, webPort, ready, apiReady } = started;
     // The window loader, the local-DB seed and main/sync.ts all ask shared/config for
     // these, so they pick up the chosen ports from here on.
     const urls: ManagedServerUrls = {
@@ -120,8 +138,15 @@ export async function startManagedServers(deps: ManagedStartDeps): Promise<Manag
 
     // Not awaited: the window is created immediately and shows its own "Starting…"
     // screen while these boot. Failures still have to be visible, hence the catch.
+    const runningPatchVersion = paths.activePatchVersion ?? null;
     ready.catch((error: unknown) => {
       console.error('[main] Bundled servers did not become ready:', describe(error));
+      if (runningPatchVersion) {
+        console.warn(
+          `[main] Rolling back incremental patch ${runningPatchVersion} after startup timeout so the next launch uses the bundled base app.`,
+        );
+        rollbackActivePatch(deps.userDataDir);
+      }
       deps.recordStartupError('servers-ready', error);
     });
 

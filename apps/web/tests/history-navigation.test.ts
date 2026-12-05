@@ -54,4 +54,29 @@ describe('history navigation', () => {
       }),
     ).toBe('/discover/preview/source-a/a%20title%2Fwith%20spaces/read');
   });
+
+  it('routes anime history entries to /watch and the anime preview or page', () => {
+    const libraryAnime = {
+      ...sourceRead,
+      kind: 'anime' as const,
+      source: 'aniyomi-1',
+      manga_id: 'anime-1',
+      in_library: true,
+      chapter_id: 'ep-row-4',
+      source_chapter_key: 'ep-key-4',
+      chapter_number: 4,
+    };
+    expect(historyTitleHref(libraryAnime)).toBe('/anime/anime-1');
+    expect(historyResumeHref(libraryAnime)).toBe('/watch/anime-1?ep=ep-row-4');
+
+    const shadowAnime = {
+      ...libraryAnime,
+      in_library: false,
+      chapter_id: undefined,
+    };
+    expect(historyTitleHref(shadowAnime)).toBe(
+      '/anime/discover/aniyomi-1/a%20title%2Fwith%20spaces',
+    );
+    expect(historyResumeHref(shadowAnime)).toBe('/watch/anime-1?key=ep-key-4');
+  });
 });

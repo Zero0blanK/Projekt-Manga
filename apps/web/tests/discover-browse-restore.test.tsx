@@ -308,7 +308,7 @@ describe('Discover browse without a source', () => {
     expect(screen.getByText('Install a source to start browsing.')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Browse sources' })).toHaveAttribute(
       'href',
-      '/discover',
+      '/discover?kind=manga',
     );
   });
 

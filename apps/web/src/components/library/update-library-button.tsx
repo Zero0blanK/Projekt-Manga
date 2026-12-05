@@ -1,8 +1,10 @@
 'use client';
 
+import { useMemo } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { useAppState, useSetting } from '@/lib/app-store';
+import { combinedCategoryMembers } from '@/lib/category-preferences';
 import { sendChapterAlert } from '@projekt-manga/api-client';
 import { isQuietHours } from '@/lib/notification-preferences';
 import {
@@ -21,7 +23,7 @@ import { showWindowNotification } from '@/lib/window-notification';
  */
 export function useUpdateLibrary() {
   const progress = useLibraryUpdateProgress();
-  const { manga: library, refresh } = useMangaLibrary();
+  const { manga: library, filling, refresh } = useMangaLibrary();
   const { shelf } = useLibraryState();
   // Settings > Library > Library updates. Smart update is for scheduled runs only:
   // pressing the button means "check everything now".
@@ -34,7 +36,16 @@ export function useUpdateLibrary() {
   const quietHoursEnd = useSetting('quietHoursEnd', '07:00') as string;
   const mutedCategories = useSetting(CATEGORY_UPDATE_SETTING.mutedCategories, '') as string;
   const settings = useAppState((state) => state.settings);
-  const categoryMembers = useAppState((state) => state.categoryMembers);
+  const flatCategoryMembers = useAppState((state) => state.categoryMembers);
+  const categoryMembersByKind = useAppState((state) => state.categoryMembersByKind);
+  const categoryMembers = useMemo(
+    () =>
+      combinedCategoryMembers({
+        categoryMembers: flatCategoryMembers,
+        categoryMembersByKind,
+      }),
+    [flatCategoryMembers, categoryMembersByKind],
+  );
   const manga = entriesInGlobalUpdate(library, shelf, updateRules);
   const running = progress !== null;
 
@@ -45,7 +56,7 @@ export function useUpdateLibrary() {
    * Sequential on purpose: these are live scrapes and shouldn't all fire at once.
    */
   const updateLibrary = async () => {
-    if (running || manga.length === 0) return;
+    if (running || filling || manga.length === 0) return;
     const { found, failed, cancelled, foundByManga, foundTitles } = await runLibraryUpdate(manga, {
       refreshCovers,
     });
@@ -65,6 +76,7 @@ export function useUpdateLibrary() {
           sourceNotifies: (source) => settings[`notifySource:${source}`] !== false,
           mutedCategories: parseMutedCategories(mutedCategories),
           categoryMembers,
+          shelf,
         },
       );
       if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);
@@ -108,11 +120,11 @@ export function useUpdateLibrary() {
     }
   };
 
-  return { updateLibrary, progress, running, titleCount: manga.length };
+  return { updateLibrary, progress, running, filling, titleCount: manga.length };
 }
 
 export function UpdateLibraryButton() {
-  const { updateLibrary, progress, running, titleCount } = useUpdateLibrary();
+  const { updateLibrary, progress, running, filling, titleCount } = useUpdateLibrary();
   return (
     <>
       {/* Icon-only, sized to match ViewToggle and the library filters beside it. It keeps
@@ -121,11 +133,21 @@ export function UpdateLibraryButton() {
       <button
         type="button"
         onClick={updateLibrary}
-        disabled={running || titleCount === 0}
+        disabled={running || filling || titleCount === 0}
         aria-label={
-          progress ? `Updating library, ${progress.done} of ${progress.total}` : 'Update library'
+          progress
+            ? `Updating library, ${progress.done} of ${progress.total}`
+            : filling
+              ? 'Loading full library…'
+              : 'Update library'
         }
-        title={progress ? `Updating ${progress.done}/${progress.total}` : 'Update library'}
+        title={
+          progress
+            ? `Updating ${progress.done}/${progress.total}`
+            : filling
+              ? 'Loading full library…'
+              : 'Update library'
+        }
         // Outlined like the other list controls: filled, it read as a toggle switched on.
         // It turns the accent colour only while an update runs.
         className={`grid h-9 w-9 place-items-center rounded-lg border transition disabled:opacity-60 ${

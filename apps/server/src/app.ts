@@ -23,6 +23,8 @@ import sourceNetworkRoutes from './routes/sourceNetwork.route.js';
 import notificationChannelRoutes from './routes/notificationChannel.route.js';
 import translateRoutes from './routes/translate.route.js';
 import suwayomiRoutes from './routes/suwayomi.route.js';
+import animeEngineRoutes from './routes/animeEngine.route.js';
+import torrentRoutes from './routes/torrent.route.js';
 import libraryEventsRoutes, { announceLibraryWrites } from './routes/libraryEvents.route.js';
 import errorHandler from './middleware/error.middleware.js';
 import { NotFoundError } from './utils/customErrors.js';
@@ -115,6 +117,8 @@ app.use('/api/source-network', sourceNetworkRoutes);
 app.use('/api/notification-channels', notificationChannelRoutes);
 app.use('/api/translate', translateRoutes);
 app.use('/api/suwayomi', suwayomiRoutes);
+app.use('/api/anime-engine', animeEngineRoutes);
+app.use('/api/torrents', torrentRoutes);
 app.use('/api/library-events', libraryEventsRoutes);
 
 // Without this an unknown path falls through to Express's HTML 404, which the JSON client

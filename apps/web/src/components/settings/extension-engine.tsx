@@ -6,13 +6,12 @@ import {
   cancelExtensionEngineDownload,
   checkExtensionEngineUpdates,
   getExtensionEngine,
-  getExtensionEngineRepositories,
   getSuwayomiSettings,
   installExtensionEngine,
   removeExtensionEngine,
-  saveExtensionEngineRepositories,
   saveExtensionEngineSettings,
-  setExtensionEngineCloudflareBypass,
+  installExtensionEngineCloudflareBypass,
+  uninstallExtensionEngineCloudflareBypass,
   setSuwayomiMode,
   startExtensionEngine,
   stopExtensionEngine,
@@ -20,7 +19,7 @@ import {
   type ExtensionEngineStatus,
   type SuwayomiMode,
 } from '@projekt-manga/api-client';
-import { ActionButton, LoadingBlock, ToggleSwitch } from '@/components/settings/field-controls';
+import { ActionButton, LoadingBlock } from '@/components/settings/field-controls';
 import { SuwayomiServer } from '@/components/settings/suwayomi-server';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -35,7 +34,6 @@ import { queryClient, queryKeys } from '@/lib/query-client';
 
 const SETTINGS_KEY = ['suwayomi', 'settings'] as const;
 const ENGINE_KEY = ['suwayomi', 'engine'] as const;
-const REPOSITORIES_KEY = ['suwayomi', 'engine', 'repositories'] as const;
 
 const INPUT =
   'w-full rounded-lg border border-border/60 bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary/60';
@@ -79,42 +77,67 @@ function CloudflareBypass({
   status,
   busy,
   onToggle,
+  onUninstall,
+  onAutoUpdate,
 }: {
   status: ExtensionEngineStatus;
   busy: boolean;
   onToggle: (on: boolean) => void;
+  onUninstall: () => void;
+  onAutoUpdate: (on: boolean) => void;
 }) {
   const bypass = status.cloudflareBypass;
-  const on = bypass.installed !== null;
+  const installed = bypass.installed !== null;
+  const on = bypass.enabled ?? installed;
   // A failed download leaves the engine as it was; its reason is only shown here.
-  const downloadError = status.state !== 'error' && !on ? status.error : null;
+  const downloadError = status.state !== 'error' && !installed ? status.error : null;
   return (
-    <div className="space-y-1.5 border-t border-border/40 pt-3">
-      <label className="flex items-center gap-2 text-xs">
-        <ToggleSwitch
-          label="Cloudflare bypass"
-          on={on}
-          disabled={busy || !bypass.supported}
-          onToggle={() => onToggle(!on)}
-        />
-        Cloudflare bypass (FlareSolverr)
-      </label>
-      <p className="text-xs text-muted-foreground">
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <label className="flex items-center gap-2 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={on}
+            disabled={busy || !bypass.supported}
+            onChange={() => onToggle(!on)}
+          />
+          Cloudflare bypass (FlareSolverr)
+        </label>
+        {installed && (
+          <ActionButton variant="destructive" disabled={busy} onClick={onUninstall}>
+            Uninstall FlareSolverr
+          </ActionButton>
+        )}
+      </div>
+      <p className="pl-5 text-xs text-muted-foreground/80">
         {!bypass.supported
           ? 'FlareSolverr publishes no build for this computer, so sources behind a Cloudflare check can’t open here.'
-          : on
-            ? bypass.running
-              ? `FlareSolverr ${bypass.installed} is running beside the engine and passes Cloudflare checks for its sources.`
-              : `FlareSolverr ${bypass.installed} runs when the engine starts.`
-            : `Without it, a source that asks for a Cloudflare check opens in a browser window once for you to pass it, as your other sources do. With it, FlareSolverr passes the check by itself: it downloads${
-                bypass.downloadBytes ? ` about ${megabytes(bypass.downloadBytes)}` : ''
-              } and runs its own browser beside the engine. `}
-        {bypass.supported && !on && (
+          : installed && !on
+            ? `FlareSolverr ${bypass.installed} is installed but off: a source that asks for a Cloudflare check opens in a browser window for you to pass it.`
+            : on
+              ? bypass.running
+                ? `FlareSolverr ${bypass.installed} is running beside the engine and passes Cloudflare checks for its sources.`
+                : `FlareSolverr ${bypass.installed} runs when the engine starts.`
+              : `Without it, a source that asks for a Cloudflare check opens in a browser window once for you to pass it, as your other sources do. With it, FlareSolverr passes the check by itself: it downloads${
+                  bypass.downloadBytes ? ` about ${megabytes(bypass.downloadBytes)}` : ''
+                } and runs its own browser beside the engine. `}
+        {bypass.supported && !installed && (
           <a href={bypass.license.url} target="_blank" rel="noreferrer" className="underline">
             {bypass.license.name} ({bypass.license.license})
           </a>
         )}
       </p>
+      {installed && (
+        <label className="flex items-center gap-2 pl-5 text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={bypass.autoUpdate !== false}
+            disabled={busy}
+            onChange={(event) => onAutoUpdate(event.target.checked)}
+          />
+          Update FlareSolverr automatically when there’s a new version
+        </label>
+      )}
       {(bypass.error || downloadError) && (
         <p role="alert" className="text-xs text-destructive">
           {bypass.error ?? `The download didn’t finish: ${downloadError}`}
@@ -178,12 +201,7 @@ export function ExtensionEngine() {
   };
 
   return (
-    <div className="space-y-4">
-      <p className="text-xs text-muted-foreground">
-        Suwayomi extensions, such as Keiyoushi&apos;s, appear in Discover beside your other sources.
-        They run in an extension engine: the built-in one, which this app downloads and runs for
-        you, or a Suwayomi server you run yourself.
-      </p>
+    <div className="space-y-3">
       <div role="radiogroup" aria-label="Extension engine" className="flex flex-wrap gap-1.5">
         {MODES.map((option) => (
           <button
@@ -234,7 +252,7 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
   );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [removeData, setRemoveData] = useState(false);
+  const [keepData, setKeepData] = useState(true);
   const { confirm, dialog } = useConfirm();
 
   if (engine.isError) {
@@ -270,14 +288,14 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
 
   const remove = async () => {
     const removing = await confirm({
-      title: 'Remove the extension engine?',
-      description: removeData
-        ? 'Its Java runtime, the engine, and its extensions with their settings are deleted. Titles added from its sources stay in your library but can’t open until the engine and those extensions are back.'
-        : 'Its Java runtime and the engine are deleted. Its extensions and their settings are kept, for when you download it again.',
-      confirmLabel: 'Remove engine',
+      title: 'Uninstall the extension engine?',
+      description: keepData
+        ? 'Its Java runtime and the engine are deleted. Its extensions and their settings are kept, for when you download it again.'
+        : 'Its Java runtime, the engine, and its extensions with their settings are deleted. Titles added from its sources stay in your library but can’t open until the engine and those extensions are back.',
+      confirmLabel: 'Uninstall',
     });
     if (!removing) return;
-    await act(() => removeExtensionEngine(!removeData), "Couldn't remove the extension engine.");
+    await act(() => removeExtensionEngine(keepData), "Couldn't uninstall the extension engine.");
   };
 
   if (!status.supported) {
@@ -296,17 +314,12 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
       : null;
 
   return (
-    <div className="space-y-3 rounded-xl border border-border/60 bg-background/40 p-4">
+    <div className="space-y-3">
       {status.state === 'not-installed' && (
         <div className="space-y-2">
-          <p className="text-sm">
-            The built-in engine runs Suwayomi extensions on this computer, out of sight: no separate
-            app, window or tray icon.
-          </p>
           <p className="text-xs text-muted-foreground">
-            It downloads a Java runtime and the engine, about 235 MB, and needs about 350 MB of disk
-            space, more as you add extensions. Both come unmodified from their publishers, and
-            nothing updates on its own: you choose when to check for updates.
+            Runs manga extension packages on this computer, out of sight. It downloads the engine
+            and a Java runtime, about 235 MB, unmodified from their publishers.
           </p>
           <p className="text-xs text-muted-foreground">
             Licenses:{' '}
@@ -404,7 +417,11 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
                   disabled={busy}
                   onClick={() => void act(updateExtensionEngine, "Couldn't start the update.")}
                 >
-                  Update to {status.update.server}
+                  {status.update.server !== status.installed.server ||
+                  status.update.runtime !== status.installed.runtime ||
+                  !status.update.flareSolverr
+                    ? `Update to ${status.update.server}`
+                    : `Update FlareSolverr to ${status.update.flareSolverr}`}
                 </ActionButton>
               ) : (
                 <ActionButton
@@ -436,40 +453,51 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-3">
-            <label className="flex items-center gap-2 text-xs">
-              <ToggleSwitch
-                label="Start with the app"
-                on={status.startWithServer !== false}
-                disabled={busy}
-                onToggle={() =>
-                  void act(
-                    () =>
-                      saveExtensionEngineSettings({
-                        start_with_server: status.startWithServer === false,
-                      }),
-                    "Couldn't save the setting.",
-                  )
-                }
-              />
-              Start with the app
-            </label>
-            <div className="flex items-center gap-2 text-xs">
-              Memory limit
-              <SelectMenu
-                label="Memory limit"
-                value={String(status.memoryMb ?? 512)}
-                options={MEMORY_OPTIONS.map((mb) => ({ value: String(mb), label: `${mb} MB` }))}
-                onChange={(value) =>
-                  void act(
-                    () => saveExtensionEngineSettings({ memory_mb: Number(value) }),
-                    "Couldn't save the memory limit.",
-                    'Saved. It applies the next time the engine starts.',
-                  )
-                }
-                className="min-w-28"
-              />
-            </div>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={status.startWithServer !== false}
+              disabled={busy}
+              onChange={(event) => {
+                const next = event.target.checked;
+                void act(
+                  () => saveExtensionEngineSettings({ start_with_server: next }),
+                  "Couldn't save that.",
+                );
+              }}
+            />
+            Start with the server
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={status.autoUpdate !== false}
+              disabled={busy}
+              onChange={(event) => {
+                const next = event.target.checked;
+                void act(
+                  () => saveExtensionEngineSettings({ auto_update: next }),
+                  "Couldn't save that.",
+                );
+              }}
+            />
+            Update automatically when there’s a new version
+          </label>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            Memory limit
+            <SelectMenu
+              label="Memory limit"
+              value={String(status.memoryMb ?? 512)}
+              options={MEMORY_OPTIONS.map((mb) => ({ value: String(mb), label: `${mb} MB` }))}
+              onChange={(value) =>
+                void act(
+                  () => saveExtensionEngineSettings({ memory_mb: Number(value) }),
+                  "Couldn't save the memory limit.",
+                  'Saved. It applies the next time the engine starts.',
+                )
+              }
+              className="min-w-28"
+            />
           </div>
 
           <CloudflareBypass
@@ -477,25 +505,36 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
             busy={busy}
             onToggle={(on) =>
               void act(
-                () => setExtensionEngineCloudflareBypass(on),
-                on ? "Couldn't start the FlareSolverr download." : "Couldn't turn the bypass off.",
+                status.cloudflareBypass.installed === null
+                  ? installExtensionEngineCloudflareBypass
+                  : () => saveExtensionEngineSettings({ cloudflare_bypass: on }),
+                status.cloudflareBypass.installed === null
+                  ? "Couldn't start the FlareSolverr download."
+                  : "Couldn't save that.",
               )
             }
+            onAutoUpdate={(on) =>
+              void act(
+                () => saveExtensionEngineSettings({ flaresolverr_auto_update: on }),
+                "Couldn't save that.",
+              )
+            }
+            onUninstall={() =>
+              void act(uninstallExtensionEngineCloudflareBypass, "Couldn't uninstall FlareSolverr.")
+            }
           />
-
-          {status.state === 'running' && <EngineRepositories />}
 
           <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-3">
             <label className="flex items-center gap-2 text-xs text-muted-foreground">
               <input
                 type="checkbox"
-                checked={removeData}
-                onChange={(event) => setRemoveData(event.target.checked)}
+                checked={keepData}
+                onChange={(event) => setKeepData(event.target.checked)}
               />
-              Also remove its extensions and their settings
+              Keep installed manga extensions
             </label>
             <ActionButton variant="destructive" disabled={busy} onClick={() => void remove()}>
-              Remove engine
+              Uninstall
             </ActionButton>
           </div>
         </div>
@@ -507,109 +546,6 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
         </p>
       )}
       {dialog}
-    </div>
-  );
-}
-
-/** The engine's extension repositories. None is built in: the user adds index URLs. */
-function EngineRepositories() {
-  const repositories = useQuery(
-    {
-      queryKey: REPOSITORIES_KEY,
-      queryFn: ({ signal }) => getExtensionEngineRepositories(signal),
-      retry: false,
-    },
-    queryClient,
-  );
-  const [url, setUrl] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
-
-  const save = async (next: string[], done: string) => {
-    setBusy(true);
-    setMessage('');
-    try {
-      const saved = await saveExtensionEngineRepositories(next);
-      queryClient.setQueryData(REPOSITORIES_KEY, saved);
-      setMessage(done);
-      setUrl('');
-      await refreshSources();
-    } catch (error) {
-      setMessage(errorText(error, "Couldn't save the repositories."));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const current = repositories.data ?? [];
-  return (
-    <div className="space-y-2 border-t border-border/40 pt-3">
-      <p className="text-xs font-medium">Extension repositories</p>
-      <p className="text-xs text-muted-foreground">
-        The engine lists extensions from these. Add a repository&apos;s index URL; its extensions
-        then appear in Discover › Add sources.
-      </p>
-      {repositories.isError ? (
-        <p role="alert" className="text-xs text-destructive">
-          {errorText(repositories.error, "Couldn't read the repositories.")}
-        </p>
-      ) : repositories.isPending ? (
-        <LoadingBlock label="Loading the repositories" rows={1} />
-      ) : current.length === 0 ? (
-        <p className="text-xs text-muted-foreground">No repositories yet.</p>
-      ) : (
-        <ul className="space-y-1">
-          {current.map((repository) => (
-            <li key={repository.url} className="flex items-center justify-between gap-2 text-xs">
-              <span className="min-w-0">
-                <span className="font-medium">{repository.name}</span>
-                <span className="block truncate text-muted-foreground">{repository.url}</span>
-              </span>
-              <ActionButton
-                disabled={busy}
-                onClick={() =>
-                  void save(
-                    current.filter((item) => item.url !== repository.url).map((item) => item.url),
-                    `Removed ${repository.name}.`,
-                  )
-                }
-              >
-                Remove
-              </ActionButton>
-            </li>
-          ))}
-        </ul>
-      )}
-      <form
-        className="flex gap-2"
-        onSubmit={(event) => {
-          event.preventDefault();
-          const next = url.trim();
-          if (!next) return;
-          void save([...current.map((item) => item.url), next], 'Repository added.');
-        }}
-      >
-        <input
-          aria-label="Repository URL"
-          placeholder="https://…/index.min.json"
-          type="url"
-          value={url}
-          onChange={(event) => setUrl(event.target.value)}
-          className={INPUT}
-        />
-        <button
-          type="submit"
-          disabled={busy || !url.trim()}
-          className="shrink-0 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
-        >
-          {busy ? 'Adding…' : 'Add'}
-        </button>
-      </form>
-      {message && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {message}
-        </p>
-      )}
     </div>
   );
 }

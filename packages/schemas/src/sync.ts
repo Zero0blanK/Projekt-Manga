@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import { SHELF_STATUSES } from './library.js';
 
 /** A device pushes only the rows it changed since its last successful push, one array
@@ -49,6 +50,8 @@ const chapterStateRowSchema = z.union([
 const mangaCategoryRowSchema = z.object({
   manga_id: z.string().min(1),
   category_name: z.string().trim().min(1).max(255),
+  /** What kind of category this assignment targets; older desktop builds omit it (manga). */
+  category_kind: z.enum(CONTENT_KIND_VALUES).default('manga'),
   deleted_at: z.string().datetime().nullable(),
   updated_at: z.string().datetime(),
 });

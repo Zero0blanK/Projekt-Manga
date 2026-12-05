@@ -134,7 +134,7 @@ describe('v2 library actions', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove from library' }));
     expect(fixture.remove).not.toHaveBeenCalled();
     expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'Reading history, chapter progress and downloaded files are retained.',
+      'History, progress and downloaded files are retained.',
     );
     fireEvent.click(screen.getByText('Cancel'));
     expect(fixture.remove).not.toHaveBeenCalled();

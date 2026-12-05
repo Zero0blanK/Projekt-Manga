@@ -48,3 +48,37 @@ export const buildInstalledExtensionIconUrl = (id: string) =>
 
 export const deleteInstalledExtension = (id: string) =>
   request<null>(`/extensions/installed/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+/** One package an Aniyomi repository offers (server: services/animeEngine/extensions.service.ts). */
+export interface AvailableAnimeExtension {
+  repository_id: string;
+  pkg: string;
+  name: string;
+  version: string;
+  lang: string;
+  nsfw: boolean;
+  installed_version: string | null;
+  /** The icon the repository publishes for it. */
+  icon_url: string;
+  repository_name: string;
+}
+
+/** What the Aniyomi repositories offer; `engine` is false while no anime engine is set up. */
+export interface AnimeExtensionList {
+  engine: boolean;
+  available: AvailableAnimeExtension[];
+}
+
+export const getAnimeExtensions = (signal?: AbortSignal) =>
+  request<AnimeExtensionList>('/extensions/anime', { signal, cache: 'no-store' });
+
+export const installAnimeExtension = (repository_id: string, pkg: string) =>
+  request<unknown>('/extensions/anime/install', {
+    method: 'POST',
+    body: { repository_id, pkg },
+    // Download plus APK conversion in the engine.
+    timeoutMs: 200_000,
+  });
+
+export const removeAnimeExtension = (pkg: string) =>
+  request<null>(`/extensions/anime/${encodeURIComponent(pkg)}`, { method: 'DELETE' });

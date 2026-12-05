@@ -46,7 +46,7 @@ const sourceLabel = (id: string, name?: string) => {
  * in `lib/bulk-migration`, so it carries on, and is still here, after leaving the page.
  */
 export function BulkMigration({ initialSource }: { initialSource?: string }) {
-  const { sources } = useSources();
+  const { sources } = useSources('manga');
   const { manga: library, refresh } = useMangaLibrary();
   const { shelf, bookmarks } = useLibraryState();
   const { installed } = useInstalledExtensions();

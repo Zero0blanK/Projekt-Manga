@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import { ApiError, changePassword } from '@projekt-manga/api-client';
 import { Field } from '@/components/settings/field-controls';
+import { PasswordInput } from '@/components/ui/input';
 import { toast } from '@/hooks/use-toast';
 
 const INPUT =
@@ -49,8 +50,7 @@ export function ChangePasswordField() {
         <form onSubmit={(event) => void submit(event)} className="grid w-full max-w-xs gap-2">
           <label className="grid gap-1 text-xs text-muted-foreground">
             Current password
-            <input
-              type="password"
+            <PasswordInput
               autoComplete="current-password"
               required
               value={current}
@@ -60,8 +60,7 @@ export function ChangePasswordField() {
           </label>
           <label className="grid gap-1 text-xs text-muted-foreground">
             New password
-            <input
-              type="password"
+            <PasswordInput
               autoComplete="new-password"
               required
               minLength={8}

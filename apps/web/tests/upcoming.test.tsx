@@ -56,6 +56,6 @@ describe('Upcoming page', () => {
     library.splice(0, library.length, manga('a'));
     estimates.splice(0, estimates.length);
     render(<UpcomingPageClient />);
-    expect(await screen.findByText(/at least three dated chapters/)).toBeTruthy();
+    expect(await screen.findByText(/at least three dated releases/)).toBeTruthy();
   });
 });

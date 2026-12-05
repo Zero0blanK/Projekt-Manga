@@ -43,17 +43,19 @@ export default function rejectCrossSiteWrites(
   }
 
   const fetchSite = req.get('sec-fetch-site');
-  if (fetchSite === 'cross-site') {
+  if (fetchSite === 'same-origin' || fetchSite === 'none') return next();
+  if (fetchSite && fetchSite !== 'same-site') {
     return next(new ForbiddenError('Requests from other websites are not allowed'));
   }
-  if (fetchSite && fetchSite !== 'same-site') return next();
 
   const origin = req.get('origin');
   if (!origin) return next();
+  const trustProxy = Boolean(req.app?.get?.('trust proxy'));
+  const host = (trustProxy ? req.get('x-forwarded-host') : undefined) ?? req.get('host');
   const allowed = new Set(
     [
       originOf(process.env.CLIENT_URL || 'http://localhost:3000'),
-      originOf(`${req.protocol}://${req.get('x-forwarded-host') ?? req.get('host')}`),
+      originOf(`${req.protocol}://${host}`),
     ].filter((value): value is string => value !== null),
   );
   return allowed.has(origin)

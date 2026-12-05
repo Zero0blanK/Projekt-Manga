@@ -2,6 +2,9 @@
 
 import { useMemo, useState } from 'react';
 import Link from 'next/link';
+import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
+import { KIND_META, kindOf } from '@/lib/content-kinds';
+import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
 import { PAGE_FRAME } from '@/components/page-shell';
 import { MangaCard } from '@/components/manga-card';
 import { MangaGrid } from '@/components/manga-grid';
@@ -9,6 +12,8 @@ import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { MangaGridSkeleton } from '@/components/skeletons';
 import { LoadError } from '@/components/load-error';
 import { Bookmark, ArrowUpDown } from 'lucide-react';
+
+type KindFilter = 'all' | ContentKind;
 
 const sorts = [
   { value: 'recent', label: 'Recently added' },
@@ -36,8 +41,9 @@ export function BookmarksPageClient() {
   const retry = () => Promise.all([libraryError && refreshLibrary(), stateError && refreshState()]);
   const [sort, setSort] = useState<(typeof sorts)[number]['value']>('recent');
   const [sortOpen, setSortOpen] = useState(false);
+  const [kindFilter, setKindFilter] = useState<KindFilter>('all');
 
-  const manga = useMemo(() => {
+  const allBookmarked = useMemo(() => {
     // Bookmark order is most-recently-toggled-on last; reverse for "recently added" first.
     const list = bookmarks
       .map((id) => library.find((m) => m.id === id))
@@ -46,6 +52,34 @@ export function BookmarksPageClient() {
     if (sort === 'rating') return [...list].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
     return [...list].reverse();
   }, [bookmarks, library, sort]);
+
+  const presentKinds = useMemo(
+    () => CONTENT_KIND_VALUES.filter((k) => allBookmarked.some((item) => kindOf(item) === k)),
+    [allBookmarked],
+  );
+  const showKindTabs = presentKinds.length > 1;
+  const effectiveKind: KindFilter = showKindTabs ? kindFilter : 'all';
+
+  const kindTabs = useMemo<SegmentedTabOption<KindFilter>[]>(
+    () => [
+      { value: 'all', label: 'All', count: allBookmarked.length },
+      ...presentKinds.map((k) => ({
+        value: k,
+        label: KIND_META[k].label,
+        icon: KIND_META[k].icon,
+        count: allBookmarked.filter((item) => kindOf(item) === k).length,
+      })),
+    ],
+    [allBookmarked, presentKinds],
+  );
+
+  const manga = useMemo(
+    () =>
+      effectiveKind === 'all'
+        ? allBookmarked
+        : allBookmarked.filter((item) => kindOf(item) === effectiveKind),
+    [allBookmarked, effectiveKind],
+  );
 
   return (
     <div className={PAGE_FRAME}>
@@ -101,11 +135,23 @@ export function BookmarksPageClient() {
         )}
       </div>
 
-      {loading && manga.length === 0 ? (
+      {showKindTabs && (
+        <div className="mt-6">
+          <SegmentedTabs
+            label="Filter bookmarks by media type"
+            options={kindTabs}
+            value={effectiveKind}
+            onChange={setKindFilter}
+            size="sm"
+          />
+        </div>
+      )}
+
+      {loading && allBookmarked.length === 0 ? (
         <div className="mt-10">
           <MangaGridSkeleton count={6} />
         </div>
-      ) : loadError && manga.length === 0 ? (
+      ) : loadError && allBookmarked.length === 0 ? (
         <div className="mt-12">
           <LoadError error={loadError} onRetry={retry}>
             Your bookmarks didn&apos;t load.

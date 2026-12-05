@@ -1,5 +1,6 @@
 'use client';
 
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useHydrated } from './use-hydrated';
 import {
@@ -121,37 +122,42 @@ export function useSourceCatalog(): SourceCatalog {
   const { repositories, loading: reposLoading } = useExtensionRepositories();
   const { installed, loading: installedLoading } = useInstalledExtensions();
 
-  const installedByRepoAndKey = new Map(
-    installed.map((row) => [`${row.repository_id}:${row.source_key}`, row]),
-  );
-  const installedKeys = new Set(installed.map((row) => row.source_key));
+  const entries: CatalogEntry[] = useMemo(() => {
+    const installedByRepoAndKey = new Map(
+      installed.map((row) => [`${row.repository_id}:${row.source_key}`, row]),
+    );
+    const installedKeys = new Set(installed.map((row) => row.source_key));
 
-  const entries: CatalogEntry[] = repositories.flatMap((repository) =>
-    repository.sources.map((entry) => {
-      const installedRow = installedByRepoAndKey.get(`${repository.id}:${entry.source_key}`);
-      return {
-        repositoryId: repository.id,
-        repositoryName: repository.name || repository.url,
-        entry,
-        installedId: installedRow?.id ?? null,
-        conflictsWithInstalled: !installedRow && installedKeys.has(entry.source_key),
-        updateAvailable: Boolean(
-          installedRow &&
-          entry.bundle?.sha256 &&
-          entry.bundle.sha256 !== installedRow.source_code_hash,
-        ),
-      };
-    }),
-  );
+    return repositories.flatMap((repository) =>
+      repository.sources.map((entry) => {
+        const installedRow = installedByRepoAndKey.get(`${repository.id}:${entry.source_key}`);
+        return {
+          repositoryId: repository.id,
+          repositoryName: repository.name || repository.url,
+          entry,
+          installedId: installedRow?.id ?? null,
+          conflictsWithInstalled: !installedRow && installedKeys.has(entry.source_key),
+          updateAvailable: Boolean(
+            installedRow &&
+            entry.bundle?.sha256 &&
+            entry.bundle.sha256 !== installedRow.source_code_hash,
+          ),
+        };
+      }),
+    );
+  }, [repositories, installed]);
 
   const loading = reposLoading || installedLoading;
-  return {
-    repositories,
-    entries,
-    installed,
-    loading,
-    hasNoRepositories: !loading && repositories.length === 0,
-  };
+  return useMemo(
+    () => ({
+      repositories,
+      entries,
+      installed,
+      loading,
+      hasNoRepositories: !loading && repositories.length === 0,
+    }),
+    [repositories, entries, installed, loading],
+  );
 }
 
 /**

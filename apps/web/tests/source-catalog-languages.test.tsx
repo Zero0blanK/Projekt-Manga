@@ -85,8 +85,8 @@ describe('Extension catalogue language sections', () => {
     expect(
       within(screen.getByRole('region', { name: 'English sources' })).getAllByRole('listitem'),
     ).toHaveLength(2);
-    expect(screen.getByText('v1.0.0 · Brazilian Portuguese')).toBeInTheDocument();
-    expect(screen.getByText('v1.0.0 · Japanese')).toBeInTheDocument();
+    expect(screen.getByText(/Brazilian Portuguese · v1\.0\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/Japanese · v1\.0\.0/)).toBeInTheDocument();
   });
 
   it('shows one language, or one repository, from the page filters', () => {

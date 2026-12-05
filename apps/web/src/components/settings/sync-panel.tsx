@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import {
   getDownloadStats,
   setDownloadStorageLimit,
@@ -31,6 +32,7 @@ import { isAborted, reportError } from '@/lib/report-error';
 import { useRestorePending } from '@/lib/restore-job';
 import { runDesktopSync, useDesktopSyncState } from '@/lib/desktop-sync';
 import { actions, useAppState, useSetting } from '@/lib/app-store';
+import { allRuleCategories, combinedCategoryMembers } from '@/lib/category-preferences';
 import { UPDATE_SETTING, parseCategoryList } from '@/lib/library-update';
 import { CATEGORY_UPDATE_SETTING, parseCategoryIntervals } from '@/lib/update-schedule';
 import { Button } from '@/components/ui/button';
@@ -85,7 +87,27 @@ function formatBytes(bytes: number): string {
  */
 export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'library' }) {
   // Library categories, for "Download new chapters" scoped to one of them.
-  const categoryNames = Object.keys(useAppState((s) => s.categoryMembers)).sort();
+  const flatCustomCategories = useAppState((s) => s.customCategories);
+  const categoriesByKind = useAppState((s) => s.categoriesByKind);
+  const flatCategoryMembers = useAppState((s) => s.categoryMembers);
+  const categoryMembersByKind = useAppState((s) => s.categoryMembersByKind);
+  const categoryNames = useMemo(() => {
+    const names = new Set<string>(
+      Object.keys(
+        combinedCategoryMembers({
+          categoryMembers: flatCategoryMembers,
+          categoryMembersByKind,
+        }),
+      ),
+    );
+    if (categoriesByKind) {
+      for (const kind of CONTENT_KIND_VALUES) {
+        for (const name of categoriesByKind[kind] ?? []) names.add(name);
+      }
+    }
+    for (const name of flatCustomCategories ?? []) names.add(name);
+    return [...names].sort();
+  }, [flatCustomCategories, categoriesByKind, flatCategoryMembers, categoryMembersByKind]);
   const [stats, setStats] = useState<DownloadStats | null>(null);
   const [limitGb, setLimitGb] = useState('');
   const [savingLimit, setSavingLimit] = useState(false);
@@ -429,35 +451,41 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
   );
 }
 
-/** Picks library categories for an update rule, stored as a JSON list. */
+/** Picks library categories (default shelves + custom) for an update rule, stored as a JSON list. */
 function CategoryListSetting({ settingKey }: { settingKey: string }) {
-  const categories = useAppState((state) => state.customCategories);
+  const settings = useAppState((state) => state.settings);
+  const customCategories = useAppState((state) => state.customCategories);
+  const categoriesByKind = useAppState((state) => state.categoriesByKind);
+  const categories = useMemo(
+    () => allRuleCategories({ settings, customCategories, categoriesByKind }),
+    [settings, customCategories, categoriesByKind],
+  );
   const selected = parseCategoryList(useSetting(settingKey, ''));
   if (categories.length === 0)
     return <span className="text-xs text-muted-foreground">No categories yet</span>;
-  const toggle = (name: string) => {
-    const next = selected.includes(name)
-      ? selected.filter((item) => item !== name)
-      : [...selected, name];
+  const toggle = (key: string) => {
+    const next = selected.includes(key)
+      ? selected.filter((item) => item !== key)
+      : [...selected, key];
     actions.setSetting(settingKey, next.length > 0 ? JSON.stringify(next) : '');
   };
   return (
     <div className="flex max-w-sm flex-wrap justify-end gap-1.5">
-      {categories.map((name) => {
-        const on = selected.includes(name);
+      {categories.map((category) => {
+        const on = selected.includes(category.key);
         return (
           <button
-            key={name}
+            key={category.key}
             type="button"
             aria-pressed={on}
-            onClick={() => toggle(name)}
+            onClick={() => toggle(category.key)}
             className={`rounded-full border px-2.5 py-1 text-xs transition ${
               on
                 ? 'border-primary/60 bg-primary/15 text-primary'
                 : 'border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground'
             }`}
           >
-            {name}
+            {category.label}
           </button>
         );
       })}
@@ -469,14 +497,20 @@ const CATEGORY_INTERVAL_OPTIONS = [1, 3, 6, 12, 24, 48, 72, 168];
 
 /** Per-category scheduled-check intervals, stored as a JSON `{ category: hours }` map. */
 function CategoryIntervalSetting() {
-  const categories = useAppState((state) => state.customCategories);
+  const settings = useAppState((state) => state.settings);
+  const customCategories = useAppState((state) => state.customCategories);
+  const categoriesByKind = useAppState((state) => state.categoriesByKind);
+  const categories = useMemo(
+    () => allRuleCategories({ settings, customCategories, categoriesByKind }),
+    [settings, customCategories, categoriesByKind],
+  );
   const intervals = parseCategoryIntervals(useSetting(CATEGORY_UPDATE_SETTING.intervals, ''));
   if (categories.length === 0)
     return <span className="text-xs text-muted-foreground">No categories yet</span>;
-  const choose = (name: string, hours: number | null) => {
+  const choose = (key: string, hours: number | null) => {
     const next = { ...intervals };
-    if (hours === null) delete next[name];
-    else next[name] = hours;
+    if (hours === null) delete next[key];
+    else next[key] = hours;
     actions.setSetting(
       CATEGORY_UPDATE_SETTING.intervals,
       Object.keys(next).length > 0 ? JSON.stringify(next) : '',
@@ -484,14 +518,14 @@ function CategoryIntervalSetting() {
   };
   return (
     <div className="space-y-1.5">
-      {categories.map((name) => {
-        const hours = intervals[name];
+      {categories.map((category) => {
+        const hours = intervals[category.key];
         return (
-          <div key={name} className="flex items-center justify-end gap-3">
-            <span className="truncate text-xs text-muted-foreground">{name}</span>
+          <div key={category.key} className="flex items-center justify-end gap-3">
+            <span className="truncate text-xs text-muted-foreground">{category.label}</span>
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger
-                aria-label={`${name} check interval`}
+                aria-label={`${category.label} check interval`}
                 className="flex h-8 min-w-32 items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
               >
                 {hours === undefined ? 'Global interval' : `${hours} hours`}
@@ -499,7 +533,7 @@ function CategoryIntervalSetting() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuItem
-                  onSelect={() => choose(name, null)}
+                  onSelect={() => choose(category.key, null)}
                   className={`text-xs ${hours === undefined ? 'text-primary' : ''}`}
                 >
                   Global interval
@@ -507,7 +541,7 @@ function CategoryIntervalSetting() {
                 {CATEGORY_INTERVAL_OPTIONS.map((option) => (
                   <DropdownMenuItem
                     key={option}
-                    onSelect={() => choose(name, option)}
+                    onSelect={() => choose(category.key, option)}
                     className={`text-xs ${option === hours ? 'text-primary' : ''}`}
                   >
                     {option} hours

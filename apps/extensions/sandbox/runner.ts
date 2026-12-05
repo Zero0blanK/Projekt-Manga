@@ -12,6 +12,7 @@
  * back to the parent rather than crashing the *parent* process.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { pathToFileURL } from 'node:url';
 import type {
   Source,
   SourceCapabilities,
@@ -178,7 +179,9 @@ function installFetchShim(): void {
       throw new TypeError(response.error);
     }
     const bodyBytes = Buffer.from(response.bodyBase64, 'base64');
-    return new Response(bodyBytes, {
+    const isNullBodyStatus =
+      response.status === 204 || response.status === 205 || response.status === 304;
+    return new Response(isNullBodyStatus ? null : bodyBytes, {
       status: response.status,
       statusText: response.statusText,
       headers: response.headers,
@@ -189,7 +192,7 @@ function installFetchShim(): void {
 }
 
 function pathToFileUrl(filePath: string): string {
-  return new URL(`file://${filePath.replace(/\\/g, '/')}`).href;
+  return pathToFileURL(filePath).href;
 }
 
 let sourcePromise: Promise<Source> | null = null;
@@ -326,6 +329,7 @@ const ALLOWED_METHODS: ReadonlySet<SourceCallRequest['method']> = new Set([
   'fetchMangaThumbnail',
   'fetchChapters',
   'fetchChapterPages',
+  'fetchEpisodeStreams',
   'getFilters',
   'fetchMangaUpdates',
   'keysFromUrls',
@@ -372,10 +376,19 @@ async function handleSourceCall(request: SourceCallRequest): Promise<void> {
       });
       return;
     }
+    // Each kind fetches content its own way; a manga bundle is never asked for streams, nor
+    // an anime bundle for pages, whatever the parent sends.
+    const contentMethod = { fetchChapterPages: 'manga', fetchEpisodeStreams: 'anime' } as const;
+    const wanted = contentMethod[request.method as keyof typeof contentMethod];
+    const kind = source.kind === 'anime' ? 'anime' : 'manga';
+    if (wanted && kind !== wanted) {
+      throw new Error(`A ${kind} source does not implement ${request.method}`);
+    }
     if (request.method === 'resolveMangaUrl' && !(await sourceCapabilities(source)).urlSearch) {
       throw new Error('This source does not support URL search');
     }
-    const method = source[request.method] as ((...args: unknown[]) => Promise<unknown>) | undefined;
+    const method = (source as unknown as Record<string, unknown>)[request.method] as
+      ((...args: unknown[]) => Promise<unknown>) | undefined;
     if (typeof method !== 'function') {
       throw new Error(`This source does not implement ${request.method}`);
     }

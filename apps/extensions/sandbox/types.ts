@@ -32,6 +32,7 @@ export type SandboxedMethod =
   | 'fetchMangaThumbnail'
   | 'fetchChapters'
   | 'fetchChapterPages'
+  | 'fetchEpisodeStreams'
   | 'getFilters'
   | 'fetchMangaUpdates'
   /** Batched `keyFromUrl`: one round-trip for a whole backup import instead of one per URL. */

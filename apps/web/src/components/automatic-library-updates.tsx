@@ -1,9 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from '@/hooks/use-toast';
 import { useLibraryState, useMangaLibrary } from '@/lib/library-store';
+import { isLibraryFilling, isShowingSavedLibrary } from '@/lib/offline-library';
 import { getReleaseEstimates, sendChapterAlert } from '@projekt-manga/api-client';
+import { combinedCategoryMembers } from '@/lib/category-preferences';
 import {
   UPDATE_SETTING,
   dueForSmartUpdate,
@@ -39,7 +41,7 @@ const BUSY_CHECK_RETRY_MS = 5 * 60_000;
  * updater used by the manual button runs at the reader's chosen cadence.
  */
 export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boolean }) {
-  const { manga: library, loading, refresh } = useMangaLibrary();
+  const { manga: library, loading, filling, fetching, refresh } = useMangaLibrary();
   const { shelf } = useLibraryState();
   const enabled = useSetting('automaticLibraryUpdates', true) as boolean;
   const intervalHours = useNumberSetting('automaticLibraryUpdateIntervalHours', 12);
@@ -55,7 +57,16 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
   const categoryIntervalsSetting = useSetting(CATEGORY_UPDATE_SETTING.intervals, '');
   const mutedCategoriesSetting = useSetting(CATEGORY_UPDATE_SETTING.mutedCategories, '');
   const settings = useAppState((state) => state.settings);
-  const categoryMembers = useAppState((state) => state.categoryMembers);
+  const flatCategoryMembers = useAppState((state) => state.categoryMembers);
+  const categoryMembersByKind = useAppState((state) => state.categoryMembersByKind);
+  const categoryMembers = useMemo(
+    () =>
+      combinedCategoryMembers({
+        categoryMembers: flatCategoryMembers,
+        categoryMembersByKind,
+      }),
+    [flatCategoryMembers, categoryMembersByKind],
+  );
   const { user, loading: sessionLoading } = useCurrentUser();
   const accountId = user?.id ?? 'anonymous';
   const currentAccount = useRef(accountId);
@@ -79,7 +90,17 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
   }, [suspended]);
 
   useEffect(() => {
-    if (suspended || !enabled || loading || sessionLoading) return;
+    if (
+      suspended ||
+      !enabled ||
+      loading ||
+      filling ||
+      // Also after a first load failed part-way: only its first pages are on screen.
+      isLibraryFilling() ||
+      (isShowingSavedLibrary() && fetching) ||
+      sessionLoading
+    )
+      return;
     const entries = entriesInGlobalUpdate(library, shelf, updateRules);
     if (entries.length === 0) return;
 
@@ -92,6 +113,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
         clampIntervalHours(settings[`automaticLibraryUpdateSourceIntervalHours:${source}`]),
       categoryIntervals: parseCategoryIntervals(categoryIntervalsSetting),
       categoryMembers,
+      shelf,
     });
     const lastCheckedKey = (bucketKey: string) =>
       `automaticLibraryUpdateLastCheckedAt:${accountId}:${bucketKey}`;
@@ -114,7 +136,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
     const nextDueAt = Math.min(...[...buckets.keys()].map(bucketDueAt));
     const dueIn = Math.max(0, nextDueAt - Date.now());
     const timer = window.setTimeout(() => {
-      if (currentlySuspended.current) return;
+      if (currentlySuspended.current || isLibraryFilling()) return;
       if (running.current || isLibraryUpdateRunning()) {
         setRetryAt(Date.now() + BUSY_CHECK_RETRY_MS);
         return;
@@ -170,6 +192,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
             sourceNotifies: notifyForSource,
             mutedCategories: parseMutedCategories(mutedCategoriesSetting),
             categoryMembers,
+            shelf,
           });
           if (notifiedNewChapters > 0 && notifyNewChapters) {
             const summary = `${notifiedNewChapters} new chapter${notifiedNewChapters === 1 ? '' : 's'} found automatically.`;
@@ -189,6 +212,7 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
                   sourceNotifies: notifyForSource,
                   mutedCategories: parseMutedCategories(mutedCategoriesSetting),
                   categoryMembers,
+                  shelf,
                 },
               );
               if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);
@@ -233,6 +257,8 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
     sessionLoading,
     library,
     loading,
+    filling,
+    fetching,
     shelf,
     updateRules,
     smartUpdate,

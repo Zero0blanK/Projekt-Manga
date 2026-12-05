@@ -1,4 +1,4 @@
-import type net from 'net';
+import net from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
 import { guardedLookup, isDisallowedIpAddress, UnsafeUrlError } from './ssrfGuard.js';
 
@@ -55,6 +55,30 @@ function pinnedDispatcher(pin: PinnedAddress): Agent {
  * (DNS rebinding); validating inside the lookup removes it. Created lazily so importing
  * this module costs nothing for callers that never fetch. */
 export function guardedFetch(url: URL, init: RequestInit, pin?: PinnedAddress): Promise<Response> {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    return Promise.reject(
+      new TypeError('fetch failed', { cause: new UnsafeUrlError('Unsupported URL protocol') }),
+    );
+  }
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    (net.isIP(host) && isDisallowedIpAddress(host))
+  ) {
+    return Promise.reject(
+      new TypeError('fetch failed', {
+        cause: new UnsafeUrlError(`Refusing to connect to ${host}`),
+      }),
+    );
+  }
+  if (pin && isDisallowedIpAddress(pin.address)) {
+    return Promise.reject(
+      new TypeError('fetch failed', {
+        cause: new UnsafeUrlError(`Refusing to connect to ${host} (${pin.address})`),
+      }),
+    );
+  }
   dispatcher ??= new Agent({ connect: { lookup: guardedLookup } });
   return undiciFetch(url, {
     ...init,

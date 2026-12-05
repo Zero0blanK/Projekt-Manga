@@ -4,6 +4,7 @@ import chapterService from '../services/chapter.service.js';
 import { ValidationError } from '../utils/customErrors.js';
 import type {
   ChapterMetaBody,
+  EpisodePositionBody,
   ChaptersBulkBody,
   AddChapterAsHistoryBody,
 } from '@projekt-manga/schemas';
@@ -58,8 +59,8 @@ const markChapterByLastPage = async (req: Request, res: Response, next: NextFunc
 
     const chapter_meta = req.validated as ChapterMetaBody;
     const lastPageRead = Number.parseInt(last_page_read, 10);
-    if (!Number.isFinite(lastPageRead)) {
-      throw new ValidationError('last_page_read must be a number');
+    if (!Number.isFinite(lastPageRead) || lastPageRead < 0) {
+      throw new ValidationError('last_page_read must be a non-negative integer');
     }
 
     const chapter = await chapterService.markChapterByLastPage(
@@ -70,6 +71,27 @@ const markChapterByLastPage = async (req: Request, res: Response, next: NextFunc
       req.user?.id,
     );
     return HTTPSuccessResponse(res, 200, 'Chapter marked by last page successfully', chapter);
+  } catch (error) {
+    next(error);
+  }
+};
+
+const setEpisodePosition = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { manga_slug, source_chapter_key } = req.params as {
+      manga_slug: string;
+      source_chapter_key: string;
+    };
+    const { position_sec, duration_sec, ...chapter_meta } = req.validated as EpisodePositionBody;
+    const chapter = await chapterService.setEpisodePosition(
+      manga_slug,
+      source_chapter_key,
+      position_sec,
+      duration_sec,
+      chapter_meta,
+      req.user?.id,
+    );
+    return HTTPSuccessResponse(res, 200, 'Episode position saved successfully', chapter);
   } catch (error) {
     next(error);
   }
@@ -177,6 +199,7 @@ const chapterController = {
   markChapterAsRead,
   markChapterAsUnread,
   markChapterByLastPage,
+  setEpisodePosition,
   markPreviousChaptersAsRead,
   markPreviousChaptersAsUnread,
   getChapter,

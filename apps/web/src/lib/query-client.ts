@@ -24,11 +24,33 @@ export const queryClient = new QueryClient({
       // enough to justify refetching on every focus, and a refetch storm on window focus
       // is exactly the kind of traffic the sources rate-limit.
       staleTime: 60_000,
+      gcTime: 15 * 60_000,
       refetchOnWindowFocus: false,
       retry: shouldRetry,
     },
   },
 });
+
+const clearListeners = new Set<() => void>();
+
+/**
+ * Registers a module-level cache reset hook that runs whenever `queryClient.clear()` clears
+ * the shared cache (for example on sign-out, account switches, or test isolation).
+ */
+export function onQueryClientClear(listener: () => void): () => void {
+  clearListeners.add(listener);
+  return () => {
+    clearListeners.delete(listener);
+  };
+}
+
+const baseQueryClientClear = queryClient.clear.bind(queryClient);
+queryClient.clear = () => {
+  baseQueryClientClear();
+  for (const listener of clearListeners) {
+    listener();
+  }
+};
 
 /**
  * One more try for a failure that might not happen twice: the server unreachable or slow,
@@ -52,11 +74,22 @@ export const queryKeys = {
   mangaLinks: ['manga-links'] as const,
   downloads: ['downloads'] as const,
   mangaLibrary: ['manga-library'] as const,
+  mangaChapters: (mangaId: string) => ['manga-chapters', mangaId] as const,
   libraryState: ['library-state'] as const,
   sources: ['sources'] as const,
+  sourceHealth: ['source-health'] as const,
   session: ['session'] as const,
   extensionRepositories: ['extension-repositories'] as const,
   installedExtensions: ['installed-extensions'] as const,
+  animeExtensions: ['extensions', 'anime'] as const,
+  animeEngine: ['anime-engine'] as const,
+  /** Every title's AniList data; refetch it all after a reader picks a different entry. */
+  titleMetadataAll: ['anime-metadata'] as const,
+  titleRelations: (anilistId: number) => ['title-relations', anilistId] as const,
+  trackerEntries: (userId: string, mangaId: string) =>
+    ['tracker-entries', userId, mangaId] as const,
+  titleMetadata: (kind: string, title: string, mangaId?: string) =>
+    ['anime-metadata', kind, mangaId ?? '', title.trim().toLowerCase()] as const,
   sourceBrowse: (sourceIds: string[], category: string, filters: unknown) =>
     ['source-browse', sourceIds.join(','), category, filters] as const,
   sourceCapabilities: (sourceId: string | null) => ['source-capabilities', sourceId] as const,
@@ -94,6 +127,7 @@ const SOURCE_DEPENDENT_KEY_PREFIXES = [
   queryKeys.sources,
   queryKeys.installedExtensions,
   queryKeys.extensionRepositories,
+  queryKeys.animeExtensions,
   ['source-browse'],
   ['source-filters'],
   ['source-capabilities'],

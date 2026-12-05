@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 // up with dist/sandbox/runner.js when loaded from dist. This matches how apps/server
 // consumes the built package.
 import { spawnSandboxedSource, CookieJar } from '../dist/sandbox/index.js';
+import type { MangaSource } from '@projekt-manga/types';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE_PATH = path.join(__dirname, 'fixtures', 'sandbox', 'hostile-source.mjs');
@@ -573,7 +574,7 @@ describe('spawnSandboxedSource (hostile fixture)', () => {
       // Both start together; the challenge comes back while the other call is still running.
       const [challenged, gone] = await Promise.all([
         caught(sandboxed.fetchChapters('anything')),
-        caught(sandboxed.fetchChapterPages('anything')),
+        caught((sandboxed as MangaSource).fetchChapterPages('anything')),
       ]);
       expect(challenged?.code).toBe('CHALLENGE_REQUIRED');
       expect(gone?.code).not.toBe('CHALLENGE_REQUIRED');

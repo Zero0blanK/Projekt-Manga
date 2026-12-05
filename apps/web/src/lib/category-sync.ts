@@ -8,26 +8,29 @@ import {
   updateCategory,
   type CategoryWithMembers,
 } from '@projekt-manga/api-client';
+import type { ContentKind } from '@projekt-manga/types';
 import {
   getPendingCategoryImport,
   setCategoryBackend,
   setServerCategories,
   clearPendingCategoryImport,
 } from '@/lib/app-store';
+import { DEFAULT_CATEGORY_KIND, categoryKey } from '@/lib/category-names';
+import { toContentKind } from '@/lib/content-kinds';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { reportError } from '@/lib/report-error';
 
 /**
  * Keeps the library's categories on the server, one list per account plus one for
- * anonymous use.
+ * anonymous use, isolated by media kind.
  *
  * The store still answers every read, so screens stay synchronous: an edit shows at once,
  * and this sends it. Writes run one at a time so "add, then put a title in it" keeps its
  * order. A failed write puts the store back to what the server says.
  */
 
-/** Category name → server id. Screens work in names; the API works in ids. */
-const idsByName = new Map<string, string>();
+/** Composite (kind, name) → server id. Screens work in (kind, name); the API works in ids. */
+const idsByKey = new Map<string, string>();
 let queue: Promise<unknown> = Promise.resolve();
 let pendingWrites = 0;
 let loadedOwner: string | null | undefined;
@@ -64,33 +67,37 @@ function enqueue(write: () => Promise<unknown>) {
     });
 }
 
-async function idOf(name: string): Promise<string> {
-  const known = idsByName.get(name);
+async function idOf(name: string, kind: ContentKind): Promise<string> {
+  const key = categoryKey(kind, name);
+  const known = idsByKey.get(key);
   if (known) return known;
-  const created = await addCategory(name);
-  idsByName.set(name, created.id);
+  const created = await addCategory(name, kind);
+  idsByKey.set(key, created.id);
   return created.id;
 }
 
 setCategoryBackend({
-  add: (name) => enqueue(() => idOf(name)),
-  remove: (name) =>
+  add: (name, kind) => enqueue(() => idOf(name, kind)),
+  remove: (name, kind) =>
     enqueue(async () => {
-      const id = idsByName.get(name);
+      const key = categoryKey(kind, name);
+      const id = idsByKey.get(key);
       if (id) await deleteCategory(id);
-      idsByName.delete(name);
+      idsByKey.delete(key);
     }),
-  rename: (name, nextName) =>
+  rename: (name, nextName, kind) =>
     enqueue(async () => {
-      const id = await idOf(name);
+      const id = await idOf(name, kind);
       await updateCategory(id, nextName);
-      idsByName.delete(name);
-      idsByName.set(nextName, id);
+      idsByKey.delete(categoryKey(kind, name));
+      idsByKey.set(categoryKey(kind, nextName), id);
     }),
-  setMember: (name, mangaId, member) =>
-    enqueue(async () => setCategoryMembership(await idOf(name), mangaId, member)),
-  merge: (categories) =>
-    enqueue(() => importCategories(categories.map(({ name, ids }) => ({ name, manga_ids: ids })))),
+  setMember: (name, mangaId, member, kind) =>
+    enqueue(async () => setCategoryMembership(await idOf(name, kind), mangaId, member)),
+  merge: (categories, kind) =>
+    enqueue(() =>
+      importCategories(categories.map(({ name, ids }) => ({ name, kind, manga_ids: ids }))),
+    ),
 });
 
 const cacheKey = (owner: string | null) => `category-cache:${owner ?? 'anonymous'}`;
@@ -114,8 +121,10 @@ function writeCache(owner: string | null, categories: CategoryWithMembers[]) {
 }
 
 function show(categories: CategoryWithMembers[]) {
-  idsByName.clear();
-  for (const { id, name } of categories) idsByName.set(name, id);
+  idsByKey.clear();
+  for (const { id, name, kind } of categories) {
+    idsByKey.set(categoryKey(toContentKind(kind), name), id);
+  }
   setServerCategories(categories);
 }
 
@@ -149,6 +158,7 @@ export async function uploadLocalCategories() {
     await importCategories(
       pending.customCategories.map((name) => ({
         name,
+        kind: DEFAULT_CATEGORY_KIND,
         manga_ids: pending.categoryMembers[name] ?? [],
       })),
     );

@@ -17,6 +17,7 @@
     "pretest": "npm run build",
     "test": "node --test tests/*.cjs",
     "package": "npm run build && npm run stage && node scripts/prepare-installer-script.mjs && electron-builder --config electron-builder.yml",
+    "package:patch": "node scripts/build-patch-bundle.mjs",
     "package:fast": "npm run build && npm run stage && node scripts/prepare-installer-script.mjs && electron-builder --config electron-builder.yml --dir",
     "format": "prettier --write . --ignore-path ../../.prettierignore",
     "lint": "eslint .",

@@ -6,7 +6,7 @@ import fs from 'fs/promises';
 // even if one were present — and importing the root would make the desktop installer carry
 // a browser stack it can never use.
 import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
-import type { Source } from '@projekt-manga/types';
+import { isContentKind, type Source } from '@projekt-manga/types';
 import extensionRepositoryRepository from '../repositories/extensionRepository.repository.js';
 import extensionRepositoryService from './extensionRepository.service.js';
 import { assertPublicHttpUrl } from '../utils/ssrfGuard.js';
@@ -21,10 +21,29 @@ import { browserSessionFor, forgetBrowserSessions } from './sourceBrowserSession
  */
 interface RegistryEntry {
   source: Source & { dispose(): void };
-  sourceCodeHash: string;
+  fingerprint: string;
 }
 
 const registry = new Map<string, RegistryEntry>();
+let refreshInFlight: Promise<Source[]> | null = null;
+
+function entryFingerprint(row: {
+  source_code_hash: string;
+  base_url: string;
+  allowed_hosts: unknown;
+  lang: string;
+  is_nsfw: boolean;
+  kind: string | null;
+}): string {
+  return JSON.stringify([
+    row.source_code_hash,
+    row.base_url,
+    row.allowed_hosts,
+    row.lang,
+    row.is_nsfw,
+    row.kind ?? 'manga',
+  ]);
+}
 
 async function validateOutboundUrl(url: URL): Promise<boolean> {
   try {
@@ -78,6 +97,7 @@ function buildSource(row: {
   lang: string;
   base_url: string;
   is_nsfw: boolean;
+  kind: string;
   allowed_hosts: unknown;
 }): Source & { dispose(): void } {
   // A respawn may follow an update that changed the allowlist the session is filtered by.
@@ -89,6 +109,7 @@ function buildSource(row: {
       lang: row.lang,
       base_url: row.base_url,
       isNSFW: row.is_nsfw,
+      kind: isContentKind(row.kind) ? row.kind : 'manga',
     },
     {
       bundlePath: extensionRepositoryService.getBundlePath(row.id),
@@ -113,13 +134,13 @@ function buildSource(row: {
  * downstream non-deterministic, and `manga.source` could no longer identify which source
  * a stored row came from. A colliding row is therefore skipped here for every caller;
  * first-installed wins, keeping the choice stable. */
-export async function getInstalledSandboxedSources(): Promise<Source[]> {
+async function refreshInstalledSandboxedSources(): Promise<Source[]> {
   const rows = await extensionRepositoryRepository.getInstalledExtensions();
   const rowById = new Map(rows.map((row) => [row.id, row]));
 
   for (const [id, entry] of registry) {
     const row = rowById.get(id);
-    if (!row || !row.enabled || row.source_code_hash !== entry.sourceCodeHash) {
+    if (!row || !row.enabled || entryFingerprint(row) !== entry.fingerprint) {
       entry.source.dispose();
       registry.delete(id);
     }
@@ -145,13 +166,24 @@ export async function getInstalledSandboxedSources(): Promise<Source[]> {
       if (!(await bundleMatchesRecordedHash(row))) {
         continue;
       }
-      entry = { source: buildSource(row), sourceCodeHash: row.source_code_hash };
+      entry = { source: buildSource(row), fingerprint: entryFingerprint(row) };
       registry.set(row.id, entry);
     }
     seenIds.add(row.source_key);
     sources.push(entry.source);
   }
   return sources;
+}
+
+export async function getInstalledSandboxedSources(): Promise<Source[]> {
+  // Coalesce concurrent cold-start/refresh callers so two requests never race across
+  // `bundleMatchesRecordedHash` and spawn duplicate child processes for the same source.
+  if (!refreshInFlight) {
+    refreshInFlight = refreshInstalledSandboxedSources().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
 }
 
 /** The one enabled installed extension whose `source_key` matches, or `undefined`.

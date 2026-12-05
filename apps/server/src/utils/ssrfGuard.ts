@@ -190,8 +190,54 @@ export const guardedLookup: net.LookupFunction = (hostname, options, callback) =
   });
 };
 
-export const guardedHttpAgent = new http.Agent({ lookup: guardedLookup });
-export const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup });
+function assertConnectHostPublic(options: { host?: string; hostname?: string }): void {
+  const raw = options.host ?? options.hostname ?? '';
+  const host = unbracketHost(String(raw));
+  if (!host) return;
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    throw new UnsafeUrlError(`Refusing to connect to ${host}`);
+  }
+  if (net.isIP(host) && isPrivateOrReservedIp(host)) {
+    throw new UnsafeUrlError(`Refusing to connect to ${host}`);
+  }
+}
+
+/** `http.Agent` that validates BOTH DNS resolutions (`lookup`) AND direct IP literals
+ * (`createConnection`), closing the Node `net.connect` gap where IP literals skip `lookup`. */
+class GuardedHttpAgent extends http.Agent {
+  override createConnection(
+    options: http.ClientRequestArgs,
+    callback?: (err: Error | null, stream: net.Socket) => void,
+  ): net.Socket {
+    assertConnectHostPublic(options as { host?: string; hostname?: string });
+    return (
+      http.Agent.prototype.createConnection as (
+        this: http.Agent,
+        opts: http.ClientRequestArgs,
+        cb?: (err: Error | null, stream: net.Socket) => void,
+      ) => net.Socket
+    ).call(this, options, callback);
+  }
+}
+
+class GuardedHttpsAgent extends https.Agent {
+  override createConnection(
+    options: https.RequestOptions,
+    callback?: (err: Error | null, stream: net.Socket) => void,
+  ): net.Socket {
+    assertConnectHostPublic(options as { host?: string; hostname?: string });
+    return (
+      https.Agent.prototype.createConnection as (
+        this: https.Agent,
+        opts: https.RequestOptions,
+        cb?: (err: Error | null, stream: net.Socket) => void,
+      ) => net.Socket
+    ).call(this, options, callback);
+  }
+}
+
+export const guardedHttpAgent: http.Agent = new GuardedHttpAgent({ lookup: guardedLookup });
+export const guardedHttpsAgent: https.Agent = new GuardedHttpsAgent({ lookup: guardedLookup });
 
 /**
  * One-off agents that open a brand-new connection and close it afterwards. Some CDNs
@@ -201,8 +247,8 @@ export const guardedHttpsAgent = new https.Agent({ lookup: guardedLookup });
  */
 export function freshGuardedAgents(): { httpAgent: http.Agent; httpsAgent: https.Agent } {
   return {
-    httpAgent: new http.Agent({ lookup: guardedLookup, keepAlive: false }),
-    httpsAgent: new https.Agent({ lookup: guardedLookup, keepAlive: false }),
+    httpAgent: new GuardedHttpAgent({ lookup: guardedLookup, keepAlive: false }),
+    httpsAgent: new GuardedHttpsAgent({ lookup: guardedLookup, keepAlive: false }),
   };
 }
 

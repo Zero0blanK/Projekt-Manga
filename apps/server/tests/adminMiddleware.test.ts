@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { NextFunction, Request, Response } from 'express';
 import { requireAdmin } from '../src/middleware/admin.middleware.js';
 
-function run(ip: string | undefined, token?: string) {
-  const req = { ip, headers: token === undefined ? {} : { 'x-admin-token': token } } as Request;
+function run(ip: string | undefined, token?: string, extraHeaders?: Record<string, string>) {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (token !== undefined) headers['x-admin-token'] = token;
+  const req = { ip, headers } as Request;
   const next = vi.fn() as unknown as NextFunction & ReturnType<typeof vi.fn>;
   requireAdmin(req, {} as Response, next);
   return next;
@@ -14,9 +16,25 @@ afterEach(() => {
 });
 
 describe('requireAdmin', () => {
-  it('admits every client when no ADMIN_TOKEN is configured', () => {
-    expect(run('203.0.113.9')).toHaveBeenCalledWith();
-    expect(run('203.0.113.9', 'anything-at-all-16chars')).toHaveBeenCalledWith();
+  it('admits loopback clients and rejects remote clients when no ADMIN_TOKEN is configured', () => {
+    expect(run('127.0.0.1')).toHaveBeenCalledWith();
+    expect(run('::1')).toHaveBeenCalledWith();
+    expect(run('203.0.113.9')).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(run('203.0.113.9', 'anything-at-all-16chars')).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 403 }),
+    );
+  });
+
+  it('rejects proxied requests arriving over loopback when trust proxy is disabled', () => {
+    expect(run('127.0.0.1', undefined, { 'x-forwarded-for': '203.0.113.9' })).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 403 }),
+    );
+    expect(run('127.0.0.1', undefined, { forwarded: 'for=203.0.113.9' })).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 403 }),
+    );
+    expect(run('127.0.0.1', undefined, { 'x-real-ip': '203.0.113.9' })).toHaveBeenCalledWith(
+      expect.objectContaining({ statusCode: 403 }),
+    );
   });
 
   it.each(['127.0.0.1', '::1', '::ffff:127.0.0.1'])(

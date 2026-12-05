@@ -12,8 +12,8 @@ export const chapterMetaSchema = z
     url: z.string().optional(),
     chapter_number: z.number().optional(),
     scanlator: z.string().optional(),
-    last_page_read: z.number().optional(),
-    page_count: z.number().optional(),
+    last_page_read: z.number().int().nonnegative().optional(),
+    page_count: z.number().int().nonnegative().optional(),
     release_date: z.string().optional(),
     source: z.string().optional(),
   })
@@ -22,6 +22,16 @@ export const chapterMetaSchema = z
   // would silently drop them instead.
   .passthrough();
 export type ChapterMetaBody = z.infer<typeof chapterMetaSchema>;
+
+/** An episode's playback position, with the same chapter metadata as the page routes so a
+ * first play can create the row. Whole seconds; a day bounds anything a player reports. */
+export const episodePositionBodySchema = chapterMetaSchema.and(
+  z.object({
+    position_sec: z.number().int().nonnegative().max(86400),
+    duration_sec: z.number().int().positive().max(86400).optional(),
+  }),
+);
+export type EpisodePositionBody = z.infer<typeof episodePositionBodySchema>;
 
 export const chaptersBulkBodySchema = z.object({
   // Each chapter is several writes, so this bounds how long one request holds SQLite's
@@ -50,8 +60,8 @@ export const addChapterAsHistoryBodySchema = z.object({
   url: z.string().default(''),
   chapter_number: z.number().default(0),
   scanlator: z.string().optional(),
-  last_page_read: z.number().default(0),
-  page_count: z.number().optional(),
+  last_page_read: z.number().int().nonnegative().default(0),
+  page_count: z.number().int().nonnegative().optional(),
   release_date: z.string().default(''),
   language: z.string().optional(),
   pages: z.array(z.any()).default([]),

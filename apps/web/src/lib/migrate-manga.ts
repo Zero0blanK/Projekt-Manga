@@ -47,7 +47,9 @@ export async function migrateManga(plan: MigrationPlan): Promise<MigrationResult
     if (!members.includes(plan.to.mangaId)) {
       appActions.toggleCategoryMember(category, plan.to.mangaId);
     }
-    appActions.toggleCategoryMember(category, plan.from.mangaId);
+    if (plan.removeOld) {
+      appActions.toggleCategoryMember(category, plan.from.mangaId);
+    }
     local_categories_moved++;
   }
 

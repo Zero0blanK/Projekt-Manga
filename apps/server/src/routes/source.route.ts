@@ -2,6 +2,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import { rateLimitBody } from '../utils/responseHandlers.js';
 import sourceController from '../controllers/source.controller.js';
+import animeMetadataController from '../controllers/animeMetadata.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
 import { requireAdmin } from '../middleware/admin.middleware.js';
 import {
@@ -14,7 +15,13 @@ import {
   sourceSearchPageQuerySchema,
   sourceBrowserSessionBodySchema,
   sourceUrlKeysBodySchema,
+  sourceEpisodeStreamsQuerySchema,
+  mediaProxyQuerySchema,
+  animeMetadataQuerySchema,
+  titleMetadataSearchQuerySchema,
+  titleRelationsQuerySchema,
 } from '@projekt-manga/schemas';
+import { proxyMedia } from '../controllers/mediaProxy.controller.js';
 
 const router = express.Router();
 
@@ -50,9 +57,55 @@ router.get(
   sourceController.proxyImage,
 );
 
+// A player fetches one playlist and then a segment every few seconds, sometimes ahead in
+// parallel, so this needs far more headroom than the image proxy. Only server-signed
+// tickets are fetched (mediaProxy.service.ts), so the limit guards load, not abuse.
+export const MEDIA_PROXY_REQUEST_LIMIT = 3000;
+const mediaProxyRateLimit = rateLimit({
+  windowMs: 30 * 1000,
+  limit: MEDIA_PROXY_REQUEST_LIMIT,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: rateLimitBody('Too many video requests — please try again shortly.'),
+});
+
+router.head('/media-proxy', mediaProxyRateLimit, validateQuery(mediaProxyQuerySchema), proxyMedia);
+router.get('/media-proxy', mediaProxyRateLimit, validateQuery(mediaProxyQuerySchema), proxyMedia);
+
 router.get('/sources', sourceController.getSources);
 router.get('/health', sourceController.getSourceHealth);
 router.get('/capabilities', sourceController.getAllCapabilities);
+router.get(
+  '/anime-metadata',
+  validateQuery(animeMetadataQuerySchema),
+  animeMetadataController.getAnimeMetadata,
+);
+// Each call is one AniList search, made on a reader's click in the edit dialog.
+router.get(
+  '/title-metadata/search',
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitBody('Too many AniList searches — please try again shortly.'),
+  }),
+  validateQuery(titleMetadataSearchQuerySchema),
+  animeMetadataController.searchMetadata,
+);
+// One AniList call per uncached entry, made when a watch page opens; cached for a day.
+router.get(
+  '/title-metadata/relations',
+  rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: rateLimitBody('Too many AniList lookups — please try again shortly.'),
+  }),
+  validateQuery(titleRelationsQuerySchema),
+  animeMetadataController.getRelations,
+);
 /**
  * Deliberately not behind requireAuth: an account is optional, so anonymous visitors must
  * be able to update their library. Each sweep scrapes an upstream source per library
@@ -93,6 +146,11 @@ router.get(
   '/:source_id/chapter/:chapter_id/pages',
   validateQuery(sourceChapterPagesQuerySchema),
   sourceController.getChapterPages,
+);
+router.get(
+  '/:source_id/episode/:episode_id/streams',
+  validateQuery(sourceEpisodeStreamsQuerySchema),
+  sourceController.getEpisodeStreams,
 );
 router.get('/:source_id/filters', sourceController.getFilters);
 router.post(

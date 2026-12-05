@@ -13,6 +13,7 @@ vi.mock('@/lib/session-resource', () => ({
   useCurrentUser: () => ({ user: state.user, loading: false }),
 }));
 vi.mock('next/navigation', () => ({
+  usePathname: () => '/discover',
   useSearchParams: () => new URLSearchParams(),
   useRouter: () => ({ replace: vi.fn(), push: vi.fn(), back: vi.fn() }),
 }));
@@ -108,7 +109,7 @@ describe('source display languages', () => {
     expect(screen.getByRole('heading', { name: 'B' })).toBeInTheDocument();
     expect(screen.getByLabelText('A language')).toHaveTextContent('en');
     expect(screen.getByLabelText('B language')).toHaveTextContent('all');
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Add sources' }), { button: 0 });
+    fireEvent.click(screen.getByRole('tab', { name: 'Extensions' }));
     expect(screen.getByText('Extension catalogue')).toBeInTheDocument();
   });
   it('only sends a language filter advertised by that source', () => {

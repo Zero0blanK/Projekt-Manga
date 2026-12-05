@@ -19,6 +19,9 @@ model manga {
    * Library" flips this true. Mirrors the `favorite` column of external backups. Defaults true
    * so every pre-existing row stays in the library. */
   in_library     Boolean          @default(true)
+  /// What the title is: one of ContentKind (packages/types) — `manga` or `anime`. Taken
+  /// from its source when the row is first saved; chapters of an `anime` title are episodes.
+  kind           String           @default("manga")
   created_at     DateTime         @default(now())
   updated_at     DateTime         @updatedAt
   cache          cache?
@@ -80,6 +83,9 @@ model chapter {
   is_bookmark    Boolean    @default(false)
   chapter_number Float
   last_page_read Int        @default(0)
+  /// Episode playback position and length, in seconds. Unused for manga chapters.
+  last_position_sec Int     @default(0)
+  duration_sec   Int?
   page_count     Int?
   fetched_at     DateTime?
   release_date   DateTime?
@@ -103,6 +109,8 @@ model chapter {
 model category {
   id             String           @id @default(cuid())
   user_id        String?
+  /// What media kind this category holds: one of ContentKind (packages/types) — `manga` or `anime`.
+  kind           String           @default("manga")
   name           String
   key            String
   created_at     DateTime         @default(now())
@@ -111,7 +119,7 @@ model category {
   manga_category manga_category[]
   user_manga_category user_manga_category[]
 
-  @@unique([user_id, key])
+  @@unique([user_id, kind, key])
   @@map("categories")
 }
 
@@ -213,6 +221,8 @@ model manga_override {
   status      String?
   /// `/cache-assets/<key>` under the server's thumbnails folder, like caches.thumbnail_url.
   cover_path  String?
+  /// The AniList entry this reader picked; 0 means "don't use AniList", null finds it itself.
+  anilist_id  Int?
   updated_at  DateTime @updatedAt
   manga       manga    @relation(fields: [manga_id], references: [id], onDelete: Cascade)
   user        user?    @relation(fields: [user_id], references: [id], onDelete: Cascade)
@@ -477,6 +487,7 @@ model user_chapter_state {
   is_read        Boolean  @default(false)
   is_bookmark    Boolean  @default(false)
   last_page_read Int      @default(0)
+  last_position_sec Int   @default(0)
   updated_at     DateTime @updatedAt
   user           user     @relation(fields: [user_id], references: [id], onDelete: Cascade)
   chapter        chapter  @relation(fields: [chapter_id], references: [id], onDelete: Cascade)
@@ -528,6 +539,10 @@ model extension_repository {
   badge_label          String?
   description          String?
   website              String?
+  /// What the index lists: `projekt` (this app's JS sources), `mihon` (Mihon/Tachiyomi
+  /// APKs, run by the extension engine) or `aniyomi` (Aniyomi anime APKs, which need an
+  /// anime engine). Decided from the index when the repository is added.
+  format               String                 @default("projekt")
   added_at             DateTime               @default(now())
   last_fetched_at      DateTime?
   enabled              Boolean                @default(true)
@@ -563,6 +578,8 @@ model installed_extension {
   /// between "badge it" and "show nothing". Nullable for rows installed before this was
   /// recorded; treat null as unknown and fall back to `is_nsfw`.
   content_rating   String?
+  /// One of ContentKind: which source contract the bundle implements. Old rows are manga.
+  kind             String               @default("manga")
   allowed_hosts    Json
   version          String
   /// Extension API contract required by this installed bundle. Old rows default to v1.

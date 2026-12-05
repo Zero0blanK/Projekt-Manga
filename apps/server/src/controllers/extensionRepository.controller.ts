@@ -1,7 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import extensionRepositoryService from '../services/extensionRepository.service.js';
-import type { AddExtensionRepositoryBody, InstallExtensionBody } from '@projekt-manga/schemas';
+import type {
+  AddExtensionRepositoryBody,
+  InstallAnimeExtensionBody,
+  InstallExtensionBody,
+} from '@projekt-manga/schemas';
+import animeExtensionsService from '../services/animeEngine/extensions.service.js';
+import { AnimeEngineError } from '../services/animeEngine/client.js';
+import { NotFoundError, UpstreamError } from '../utils/customErrors.js';
 
 const listRepositories = async (_req: Request, res: Response, next: NextFunction) => {
   try {
@@ -112,7 +119,50 @@ const getInstalledExtensionIcon = async (req: Request, res: Response, next: Next
   }
 };
 
+/** The engine's own refusal (a wrong APK, a site down) in the app's error types. */
+const fromEngine = (error: unknown) =>
+  error instanceof AnimeEngineError
+    ? error.code === 'NOT_FOUND'
+      ? new NotFoundError(error.message)
+      : new UpstreamError(error.message)
+    : error;
+
+const listAnimeExtensions = async (_req: Request, res: Response, next: NextFunction) => {
+  try {
+    const list = await animeExtensionsService.listAnimeExtensions();
+    return HTTPSuccessResponse(res, 200, 'Anime extensions retrieved successfully', list);
+  } catch (error) {
+    return next(fromEngine(error));
+  }
+};
+
+const installAnimeExtension = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const body = req.validated as InstallAnimeExtensionBody;
+    const installed = await animeExtensionsService.installAnimeExtension(
+      body.repository_id,
+      body.pkg,
+    );
+    return HTTPSuccessResponse(res, 201, 'Anime extension installed successfully', installed);
+  } catch (error) {
+    return next(fromEngine(error));
+  }
+};
+
+const removeAnimeExtension = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { pkg } = req.params as { pkg: string };
+    await animeExtensionsService.removeAnimeExtension(pkg);
+    return HTTPSuccessResponse(res, 200, 'Anime extension removed successfully', null);
+  } catch (error) {
+    return next(fromEngine(error));
+  }
+};
+
 const extensionRepositoryController = {
+  listAnimeExtensions,
+  installAnimeExtension,
+  removeAnimeExtension,
   listRepositories,
   addRepository,
   refreshRepository,

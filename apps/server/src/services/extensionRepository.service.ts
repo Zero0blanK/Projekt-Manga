@@ -6,6 +6,8 @@ import axios from 'axios';
 import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
 import type { Source } from '@projekt-manga/types';
 import { SUWAYOMI_PREFIX } from './suwayomi/source.js';
+import { syncEngineRepositoriesQuietly } from './engineRepositorySync.service.js';
+import { repositoryNameFromUrl } from '../utils/repositoryName.js';
 import extensionRepositoryRepository, {
   type RepositoryMetadataInput,
 } from '../repositories/extensionRepository.repository.js';
@@ -16,8 +18,12 @@ import {
   guardedHttpsAgent,
   UnsafeUrlError,
 } from '../utils/ssrfGuard.js';
+import { guardedFetch } from '../utils/guardedFetch.js';
 import {
   extensionRepositoryIndexSchema,
+  apkRepositoryIndexSchema,
+  apkIndexFormat,
+  type ExtensionRepositoryFormat,
   SUPPORTED_EXTENSION_API_VERSION,
   SUPPORTED_INDEX_FORMAT_VERSION,
   UNSIGNED_REPOSITORY_ERROR,
@@ -38,7 +44,9 @@ import {
 
 /** Repo indexes and source bundles are both fetched from a URL the user typed in — same
  * SSRF exposure as the existing image-proxy/thumbnail-sync code, guarded the same way. */
-const MAX_INDEX_BYTES = 1024 * 1024; // 1MB — a listing of installable sources is metadata, not a payload
+// A listing is metadata, not a payload; 8MB still fits the largest Mihon indexes (over a
+// thousand packages) that the one repository list now accepts.
+const MAX_INDEX_BYTES = 8 * 1024 * 1024;
 const MAX_BUNDLE_BYTES = 10 * 1024 * 1024; // 10MB — generous for a bundled scraper, not for a full app
 
 function resolveBundlesDir(): string {
@@ -88,7 +96,13 @@ async function fetchWithSizeCap(url: string, maxBytes: number): Promise<Buffer> 
   return buffer;
 }
 
+/** Whether a repository lists Android packages for an engine, not the app's own sources. */
+const isApkRepository = (repository: { format?: string | null }) =>
+  repository.format === 'mihon' || repository.format === 'aniyomi';
+
 interface FetchedIndex {
+  /** Which runtime the listed extensions need; see extension_repository.format. */
+  format: ExtensionRepositoryFormat;
   /** How the repository describes itself, flattened to what the columns hold. Every field
    * is null when it publishes no `repository` block, or omits that field. */
   repository: RepositoryMetadataInput;
@@ -134,6 +148,27 @@ const fetchRepositoryIndex = async (
     throw new ValidationError('Repository index is not valid JSON');
   }
 
+  // A bare array is a Mihon or Aniyomi index: Android packages for an engine to run. Only
+  // its shape is checked here; the engine reads it properly when it gets the repository.
+  if (Array.isArray(parsedJson)) {
+    const apks = apkRepositoryIndexSchema.safeParse(parsedJson);
+    if (!apks.success) {
+      throw new ValidationError(
+        "This doesn't look like an extension repository: its list has no extension packages",
+      );
+    }
+    return {
+      format: apkIndexFormat(apks.data),
+      repository: {
+        name: repositoryNameFromUrl(url),
+        badge_label: null,
+        description: null,
+        website: null,
+      },
+      sources: [],
+    };
+  }
+
   const result = extensionRepositoryIndexSchema.safeParse(parsedJson);
   if (!result.success) {
     throw new ValidationError(
@@ -153,6 +188,7 @@ const fetchRepositoryIndex = async (
 
   const published = result.data.repository;
   return {
+    format: 'projekt',
     repository: {
       name: published?.name ?? null,
       badge_label: published?.badge_label ?? null,
@@ -163,6 +199,27 @@ const fetchRepositoryIndex = async (
   };
 };
 
+/** A Mihon or Aniyomi repository's packages, read through the same guarded fetch. */
+export const fetchApkIndex = async (url: string) => {
+  let raw: Buffer;
+  try {
+    raw = await fetchWithSizeCap(url, MAX_INDEX_BYTES);
+  } catch {
+    throw new UpstreamError('Could not fetch the repository index');
+  }
+  const parsed = apkRepositoryIndexSchema.safeParse(
+    (() => {
+      try {
+        return JSON.parse(raw.toString('utf-8'));
+      } catch {
+        return null;
+      }
+    })(),
+  );
+  if (!parsed.success) throw new ValidationError('The repository index is not an APK index');
+  return parsed.data;
+};
+
 const addRepository = async (url: string) => {
   const existing = await extensionRepositoryRepository.getRepositoryByUrl(url);
   if (existing) {
@@ -171,11 +228,14 @@ const addRepository = async (url: string) => {
 
   // Fetching now (rather than only when first listed) fails loudly at add-time if the
   // URL doesn't actually serve a valid index, instead of silently storing a dead repo.
-  const { repository } = await fetchRepositoryIndex(url);
+  const { repository, format } = await fetchRepositoryIndex(url);
 
   // Stored so the UI can show the repository's own name rather than a raw githubusercontent
   // URL. Null when the repository publishes none; the panel already falls back to the URL.
-  return await extensionRepositoryRepository.createRepository(url, repository);
+  const created = await extensionRepositoryRepository.createRepository(url, repository, format);
+  // Saved whether or not the engine is installed; it gets the repository once it runs.
+  if (format === 'mihon') await syncEngineRepositoriesQuietly();
+  return created;
 };
 
 /**
@@ -209,9 +269,19 @@ async function syncIcons(repositoryId: string, sources: ExtensionListingEntry[])
 }
 
 const listRepositoriesWithListings = async () => {
-  const repositories = await extensionRepositoryRepository.getAllRepositories();
+  const stored = await extensionRepositoryRepository.getAllRepositories();
+  // Rows added before names were derived (and any index that publishes none) get one here.
+  const repositories = stored.map((repository) => ({
+    ...repository,
+    name: repository.name ?? repositoryNameFromUrl(repository.url),
+  }));
   return await Promise.all(
     repositories.map(async (repository) => {
+      // The engine lists an APK repository's extensions itself (Discover's engine
+      // section), so its index isn't fetched on every listing.
+      if (isApkRepository(repository)) {
+        return { ...repository, sources: [] as ExtensionListingEntry[], fetchError: null };
+      }
       try {
         const { sources } = await fetchRepositoryIndex(repository.url);
         await syncIcons(repository.id, sources);
@@ -243,6 +313,7 @@ const refreshRepository = async (id: string) => {
   });
   const updated = await extensionRepositoryRepository.touchRepositoryFetchedAt(id, metadata);
   await syncIcons(id, sources);
+  if (repository.format === 'mihon') await syncEngineRepositoriesQuietly();
   return { ...updated, sources };
 };
 
@@ -260,6 +331,7 @@ const deleteRepository = async (id: string) => {
     await removeBundleFile(extension.id);
     failedUpdateVersions.delete(extension.id);
   }
+  if (repository.format === 'mihon') await syncEngineRepositoriesQuietly();
 };
 
 async function bundleDirFor(installedExtensionId: string): Promise<string> {
@@ -378,6 +450,7 @@ function findListingEntry(
 function listingMetadata(entry: ExtensionListingEntry) {
   return {
     api_version: entry.api_version ?? 1,
+    kind: entry.kind ?? 'manga',
     content_rating: entry.content_rating ?? null,
     version_code: entry.version_code ?? null,
     description: entry.description ?? null,
@@ -506,10 +579,12 @@ async function smokeTestBundle(
         lang: entry.lang,
         base_url: entry.base_url,
         isNSFW: entry.isNSFW,
+        kind: entry.kind,
       },
       {
         bundlePath,
         allowedNetHosts: entry.allowed_hosts,
+        fetchImpl: guardedFetch,
         validateOutboundUrl: async (url: URL) => {
           try {
             await assertPublicHttpUrl(url.href);
@@ -540,6 +615,13 @@ const installExtension = async (
   if (!repository) {
     throw new NotFoundError('Repository not found');
   }
+  if (isApkRepository(repository)) {
+    throw new ValidationError(
+      repository.format === 'mihon'
+        ? "This repository's extensions are installed through the extension engine."
+        : 'Anime extensions from Aniyomi repositories need the anime engine, which is not available yet.',
+    );
+  }
 
   // Without an operator-trusted key the bundle checksum comes from the same index that lists
   // the bundle, so it proves nothing about who wrote the code. Installing is still allowed,
@@ -555,10 +637,12 @@ const installExtension = async (
     );
   }
 
-  // Reserved for the connected Suwayomi server's sources (services/suwayomi), which are
-  // looked up by that prefix first; an extension using it would never load.
-  if (source_key.toLowerCase().startsWith(SUWAYOMI_PREFIX)) {
-    throw new ValidationError(`Source keys starting "${SUWAYOMI_PREFIX}" are reserved`);
+  // Reserved for built-in/engine-backed source namespaces (Suwayomi, Aniyomi, Torrent, Local).
+  const lowerKey = source_key.toLowerCase();
+  const reservedPrefixes = [SUWAYOMI_PREFIX, 'aniyomi-', 'torrent-', 'local-'];
+  const matchedReserved = reservedPrefixes.find((prefix) => lowerKey.startsWith(prefix));
+  if (matchedReserved) {
+    throw new ValidationError(`Source keys starting "${matchedReserved}" are reserved`);
   }
 
   const existing = await extensionRepositoryRepository.getInstalledExtensionByKey(
@@ -722,14 +806,17 @@ const updateExtension = async (id: string) => {
     // Both sides normalised: the column is nullable, and a row written before it existed
     // reads back as null, so comparing an absent listing field against it directly would
     // report drift on every check forever.
-    (entry.content_rating ?? null) !== (installed.content_rating ?? null);
+    (entry.content_rating ?? null) !== (installed.content_rating ?? null) ||
+    (entry.kind ?? 'manga') !== (installed.kind ?? 'manga');
   const changed =
     hash !== installed.source_code_hash || entry.version !== installed.version || metadataChanged;
   if (!changed) {
     return { installed, changed: false };
   }
 
-  const stagedPath = path.join(dir, 'bundle.next.js');
+  const runId = crypto.randomBytes(6).toString('hex');
+  const stagedPath = path.join(dir, `bundle.next.${runId}.js`);
+  const uniqueBackupPath = path.join(dir, `bundle.prev.${runId}.js`);
 
   /**
    * Staged promotion rather than an in-place overwrite: the new bundle is written beside
@@ -754,7 +841,7 @@ const updateExtension = async (id: string) => {
   let keepBackup = false;
   let updated;
   try {
-    await fs.copyFile(livePath, backupPath);
+    await fs.copyFile(livePath, uniqueBackupPath);
     await fs.rename(stagedPath, livePath);
     promoted = true;
     updated = await extensionRepositoryRepository.updateInstalledExtension(id, {
@@ -770,7 +857,7 @@ const updateExtension = async (id: string) => {
   } catch (error) {
     if (promoted) {
       try {
-        await fs.copyFile(backupPath, livePath);
+        await fs.copyFile(uniqueBackupPath, livePath);
       } catch (rollbackError) {
         keepBackup = true;
         throw new Error(
@@ -782,7 +869,7 @@ const updateExtension = async (id: string) => {
     throw error;
   } finally {
     await fs.rm(stagedPath, { force: true });
-    if (!keepBackup) await fs.rm(backupPath, { force: true });
+    if (!keepBackup) await fs.rm(uniqueBackupPath, { force: true });
   }
   failedUpdateVersions.delete(id);
   if (entry.icon_url && entry.icon_url !== installed.icon_url) {

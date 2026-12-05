@@ -8,6 +8,7 @@ import downloadRepository from '../repositories/download.repository.js';
 import chapterRepository from '../repositories/chapter.repository.js';
 import { NotFoundError, ValidationError, UpstreamError } from '../utils/customErrors.js';
 import { writeChapterIdentity, writeTitleIdentity } from '../utils/downloadIdentity.js';
+import { downloadEpisodeMedia } from '../services/episodeDownload.service.js';
 import path from 'path';
 import { promises as fsp } from 'fs';
 import { EventEmitter } from 'events';
@@ -416,14 +417,27 @@ export class DownloadWorker extends EventEmitter {
     // against one installed five minutes ago must see that change, not a stale reference
     // to a process that may already have been torn down.
     const source = await verifiedSource.requireSource(sourceId);
+    const sourceKind =
+      (source as SourceInfo & { kind?: string }).kind ??
+      (typeof verifiedSource.kindOf === 'function'
+        ? await verifiedSource.kindOf(sourceId)
+        : undefined);
+    const isAnime = chapter.manga.kind === 'anime' || sourceKind === 'anime';
 
     const run = () =>
-      this.downloadChapterPages(
-        downloadId,
-        download,
-        chapter as DownloadRecord['chapter'] & { manga: manga },
-        source,
-      );
+      isAnime
+        ? this.downloadEpisode(
+            downloadId,
+            download,
+            chapter as DownloadRecord['chapter'] & { manga: manga },
+            source,
+          )
+        : this.downloadChapterPages(
+            downloadId,
+            download,
+            chapter as DownloadRecord['chapter'] & { manga: manga },
+            source,
+          );
     if (download.request_id) await withRequestId(download.request_id, run);
     else await run();
   }
@@ -532,6 +546,197 @@ export class DownloadWorker extends EventEmitter {
     }
   }
 
+  private async downloadEpisode(
+    downloadId: string,
+    download: DownloadRecord,
+    chapter: Chapter & { manga: manga },
+    source: SourceInfo,
+  ): Promise<void> {
+    await this.assertDiskSpaceAvailable();
+    await downloadRepository.updateDownloadStatus(downloadId, 'IN_PROGRESS');
+
+    const abortController = new AbortController();
+    this.activeDownloads.set(downloadId, abortController);
+
+    try {
+      await this.rateLimiter.wait();
+
+      const episodeStreams = await Promise.race([
+        verifiedSource.getEpisodeStreams(source.id, chapter.source_chapter_key, chapter.manga.slug),
+        new Promise<never>((_, reject) => {
+          abortController.signal.addEventListener('abort', () => reject(new Error('Cancelled')), {
+            once: true,
+          });
+        }),
+      ]);
+
+      if (!episodeStreams.streams || episodeStreams.streams.length === 0) {
+        throw new UpstreamError('No streams found');
+      }
+
+      const downloadRoot = path.resolve(downloadService.getDownloadDir());
+      const downloadedPath = path.resolve(downloadRoot, download.file_path);
+      if (!downloadedPath.startsWith(downloadRoot + path.sep)) {
+        throw new ValidationError('Resolved path escapes the download directory');
+      }
+
+      let lastTotal = 0;
+      const result = await downloadEpisodeMedia({
+        sourceId: source.id,
+        streams: episodeStreams,
+        chapterDir: downloadedPath,
+        signal: abortController.signal,
+        checkStorageQuota: (bytes) => downloadService.assertStorageCapacity(bytes),
+        onProgress: async (current, total, succeeded) => {
+          this.armStallTimer(downloadId);
+          const safeTotal = Math.max(total, 1);
+          if (safeTotal !== lastTotal) {
+            lastTotal = safeTotal;
+            await downloadRepository.updateDownloadProgress(downloadId, {
+              pages_total: safeTotal,
+            });
+          }
+          await this.reportPageProgress(downloadId, current, safeTotal, succeeded);
+          this.emit('progress', {
+            downloadId,
+            currentPage: current,
+            totalPages: safeTotal,
+            pagesDownloaded: succeeded,
+          } satisfies DownloadProgress);
+        },
+      });
+
+      const totalUnits = Math.max(result.totalUnits, 1);
+      await downloadRepository.updateDownloadProgress(downloadId, {
+        downloaded_path: downloadedPath,
+        pages_total: totalUnits,
+        current_page: totalUnits,
+        pages_downloaded: totalUnits,
+      });
+      await downloadRepository.updateDownloadStatus(downloadId, 'COMPLETED');
+      downloadService.invalidateDownloadStorageUsage();
+      await this.writeIdentityFiles(downloadId, downloadedPath, chapter, totalUnits);
+
+      this.retryCounts.delete(downloadId);
+
+      this.emit('complete', downloadId);
+      announceLibraryChange(EVERYONE, 'library');
+      recordDiagnosticEvent({
+        level: 'info',
+        area: 'download',
+        event: 'download.episode_finished',
+        jobId: downloadId,
+        counts: {
+          segments: result.manifest.segmentCount ?? 1,
+          remuxed: result.manifest.remuxed ? 1 : 0,
+          subtitles: result.manifest.subtitles.length,
+        },
+      });
+    } catch (error) {
+      const msg = (error as Error).message;
+
+      if (abortController.signal.aborted || msg === 'Cancelled' || msg === 'Download cancelled') {
+        if (this.stalledDownloads.has(downloadId)) return;
+        const status = this.pausedDownloads.has(downloadId) ? 'PAUSED' : 'PENDING';
+        await downloadRepository.updateDownloadStatus(downloadId, status).catch(() => {
+          recordDiagnosticEvent({
+            level: 'error',
+            area: 'download',
+            event: 'download.status_persist_failed',
+            jobId: downloadId,
+            code: 'DATABASE_ERROR',
+          });
+        });
+        return;
+      }
+
+      if (error instanceof ValidationError && msg.startsWith('Download storage limit reached')) {
+        this.pausedDownloads.add(downloadId);
+        await downloadRepository.updateDownloadStatus(downloadId, 'PAUSED').catch(() => {
+          recordDiagnosticEvent({
+            level: 'error',
+            area: 'download',
+            event: 'download.status_persist_failed',
+            jobId: downloadId,
+            code: 'DATABASE_ERROR',
+          });
+        });
+        return;
+      }
+
+      recordDiagnosticEvent({
+        level: 'error',
+        area: 'download',
+        event: 'download.attempt_failed',
+        jobId: downloadId,
+        code:
+          error instanceof ValidationError
+            ? 'VALIDATION_ERROR'
+            : error instanceof UpstreamError
+              ? 'UPSTREAM_ERROR'
+              : 'DOWNLOAD_FAILED',
+      });
+
+      try {
+        const filePath = path.join(downloadService.getDownloadDir(), download.file_path);
+        await fsp.rm(filePath, { recursive: true, force: true });
+        downloadService.invalidateDownloadStorageUsage();
+      } catch {
+        recordDiagnosticEvent({
+          level: 'warn',
+          area: 'download',
+          event: 'download.partial_files_cleanup_failed',
+          jobId: downloadId,
+          code: 'FILESYSTEM_ERROR',
+        });
+      }
+
+      const retries = (this.retryCounts.get(downloadId) ?? 0) + 1;
+      this.retryCounts.set(downloadId, retries);
+
+      if (retries <= DownloadWorker.MAX_RETRIES) {
+        const delay = DownloadWorker.RETRY_BASE_DELAY_MS * Math.pow(2, retries - 1);
+        recordDiagnosticEvent({
+          level: 'warn',
+          area: 'download',
+          event: 'download.retry_scheduled',
+          jobId: downloadId,
+          counts: { attempt: retries, delayMs: delay },
+        });
+        const retryTimer = setTimeout(() => {
+          this.retryTimers.delete(downloadId);
+          if (!this.pausedDownloads.has(downloadId) && !this.isShuttingDown) {
+            this.queue.push(downloadId);
+            this.processQueue();
+          }
+        }, delay);
+        retryTimer.unref?.();
+        this.retryTimers.set(downloadId, retryTimer);
+      } else {
+        recordDiagnosticEvent({
+          level: 'error',
+          area: 'download',
+          event: 'download.retries_exhausted',
+          jobId: downloadId,
+          code: 'RETRIES_EXHAUSTED',
+          counts: { attempts: retries },
+        });
+        this.emit('failed', downloadId);
+        await downloadRepository.updateDownloadStatus(downloadId, 'FAILED').catch(() => {
+          recordDiagnosticEvent({
+            level: 'error',
+            area: 'download',
+            event: 'download.status_persist_failed',
+            jobId: downloadId,
+            code: 'DATABASE_ERROR',
+          });
+        });
+      }
+    } finally {
+      this.activeDownloads.delete(downloadId);
+    }
+  }
+
   private async downloadChapterPages(
     downloadId: string,
     download: DownloadRecord,
@@ -607,7 +812,14 @@ export class DownloadWorker extends EventEmitter {
             totalPages: pages.length,
             pagesDownloaded: successCount,
           } satisfies DownloadProgress);
-        } catch {
+        } catch (error) {
+          if (
+            abortController.signal.aborted ||
+            error instanceof ValidationError ||
+            (error as NodeJS.ErrnoException | null)?.code === 'ENOSPC'
+          ) {
+            throw error;
+          }
           failureCount++;
           if (failureCount > pages.length * 0.5) {
             throw new UpstreamError(`Too many failures (${failureCount}/${pages.length})`);

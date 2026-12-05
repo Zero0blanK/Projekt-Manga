@@ -1,7 +1,6 @@
 import type { SuwayomiEngineSettingsBody, SuwayomiSettingsBody } from '@projekt-manga/schemas';
 import { request } from './client.js';
 import type {
-  ExtensionEngineRepository,
   ExtensionEngineStatus,
   SuwayomiConnectionTest,
   SuwayomiExtension,
@@ -10,7 +9,6 @@ import type {
 } from '@projekt-manga/types';
 export type {
   EngineDownloadProgress,
-  ExtensionEngineRepository,
   ExtensionEngineStatus,
   SuwayomiConnectionTest,
   SuwayomiExtension,
@@ -90,23 +88,13 @@ export const removeExtensionEngine = (keepData: boolean) =>
     query: { keep_data: keepData ? 'true' : 'false' },
   });
 
-/** Turns the Cloudflare bypass on (downloads FlareSolverr in the background) or off. */
-export const setExtensionEngineCloudflareBypass = (on: boolean) =>
-  request<ExtensionEngineStatus>('/suwayomi/engine/cloudflare-bypass', {
-    method: on ? 'POST' : 'DELETE',
-  });
+/** Installs FlareSolverr, the Cloudflare bypass, in the background; it runs once installed. */
+export const installExtensionEngineCloudflareBypass = () =>
+  request<ExtensionEngineStatus>('/suwayomi/engine/cloudflare-bypass', { method: 'POST' });
+
+/** Uninstalls FlareSolverr. Turning it off and on is `cloudflare_bypass` in the settings. */
+export const uninstallExtensionEngineCloudflareBypass = () =>
+  request<ExtensionEngineStatus>('/suwayomi/engine/cloudflare-bypass', { method: 'DELETE' });
 
 export const saveExtensionEngineSettings = (body: SuwayomiEngineSettingsBody) =>
   request<ExtensionEngineStatus>('/suwayomi/engine/settings', { method: 'PUT', body });
-
-export const getExtensionEngineRepositories = (signal?: AbortSignal) =>
-  request<ExtensionEngineRepository[]>('/suwayomi/engine/repositories', {
-    signal,
-    cache: 'no-store',
-  });
-
-export const saveExtensionEngineRepositories = (repositories: string[]) =>
-  request<ExtensionEngineRepository[]>('/suwayomi/engine/repositories', {
-    method: 'PUT',
-    body: { repositories },
-  });

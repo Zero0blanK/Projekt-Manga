@@ -12,7 +12,7 @@ export type GoalPeriod = (typeof GOAL_PERIODS)[number];
 export const GOAL_COUNTS = [0, 3, 5, 7, 10, 15, 20, 30, 50, 100] as const;
 
 type Entry = Pick<HistoryEntry, 'last_read' | 'time_read' | 'title' | 'manga_id' | 'manga_slug'> &
-  Partial<Pick<HistoryEntry, 'source' | 'thumbnail_url' | 'pages_read'>>;
+  Partial<Pick<HistoryEntry, 'source' | 'thumbnail_url' | 'pages_read' | 'chapter_number'>>;
 
 const dayKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
@@ -90,6 +90,12 @@ export interface YearTitle {
 
 export interface YearInManga {
   year: number;
+  /** Set when the recap covers one month (0 = January) rather than the year. */
+  month: number | null;
+  /** Chapters per day of the month, the 1st first; empty for a whole year. */
+  days: number[];
+  /** What was read on each day with reading (day key `YYYY-MM-DD`), earliest first. */
+  daily: Record<string, YearRead[]>;
   chapters: number;
   titles: number;
   /** Pages turned, where the reader counted them. */
@@ -112,6 +118,14 @@ export interface YearInManga {
   kind: ReaderKind;
   /** The covers to show with each highlight: the most-read titles behind it, most first. */
   covers: YearCovers;
+}
+
+/** One chapter read, for the reading calendar's day details. */
+export interface YearRead {
+  title: string;
+  chapter?: number;
+  /** When it was read, ISO. */
+  at: string;
 }
 
 export interface YearCovers {
@@ -164,18 +178,32 @@ export function yearInManga(
   history: readonly Entry[],
   year: number,
   genresOf: (entry: Entry) => readonly string[] = () => [],
+  /** Narrows the recap to one month of the year (0 = January). */
+  month: number | null = null,
 ): YearInManga {
+  // A title is new in the period it was first read in: the year, or the month of it.
+  const periodOf = (at: Date) =>
+    month === null ? at.getFullYear() : at.getFullYear() * 12 + at.getMonth();
+  const period = month === null ? year : year * 12 + month;
   const titleOf = (entry: Entry) => entry.title?.trim() || entry.manga_slug;
   const firstYear = new Map<string, number>();
   for (const entry of history) {
-    const at = new Date(entry.last_read).getFullYear();
+    const at = periodOf(new Date(entry.last_read));
     const title = titleOf(entry);
     if (!(firstYear.get(title)! <= at)) firstYear.set(title, at);
   }
-  const entries = history.filter((entry) => new Date(entry.last_read).getFullYear() === year);
+  const entries = history.filter((entry) => {
+    const at = new Date(entry.last_read);
+    return at.getFullYear() === year && (month === null || at.getMonth() === month);
+  });
+  const days = Array.from(
+    { length: month === null ? 0 : new Date(year, month + 1, 0).getDate() },
+    () => 0,
+  );
   const months = Array.from({ length: 12 }, () => 0);
   const hoursOfDay = Array.from({ length: 24 }, () => 0);
   const perDay = new Map<string, number>();
+  const daily: Record<string, YearRead[]> = {};
   const perTitle = new Map<string, YearTitle>();
   const perGenre = new Map<string, number>();
   const perSource = new Map<string, number>();
@@ -191,10 +219,12 @@ export function yearInManga(
   for (const entry of entries) {
     const at = new Date(entry.last_read);
     months[at.getMonth()]++;
+    if (month !== null) days[at.getDate() - 1]++;
     hoursOfDay[at.getHours()]++;
     const key = dayKey(at);
     perDay.set(key, (perDay.get(key) ?? 0) + 1);
     const title = titleOf(entry);
+    (daily[key] ??= []).push({ title, chapter: entry.chapter_number, at: entry.last_read });
     const row = perTitle.get(title) ?? { title, chapters: 0, manga_slug: entry.manga_slug };
     row.chapters++;
     if (!row.thumbnail_url && entry.thumbnail_url) {
@@ -240,11 +270,19 @@ export function yearInManga(
       topSources.map(([source]) => [source, coversOf(titlesIn.get(`source:${source}`))]),
     ),
     newTitles: coversOf(
-      new Map([...titleCounts].filter(([title]) => firstYear.get(title) === year)),
+      new Map([...titleCounts].filter(([title]) => firstYear.get(title) === period)),
     ),
   };
   const stats = {
     year,
+    month,
+    days,
+    daily: Object.fromEntries(
+      Object.entries(daily).map(([key, reads]) => [
+        key,
+        reads.sort((a, b) => a.at.localeCompare(b.at)),
+      ]),
+    ),
     chapters: entries.length,
     titles: perTitle.size,
     pages,
@@ -259,7 +297,7 @@ export function yearInManga(
       .slice(0, 5),
     topGenres: topGenres.map(([genre, chapters]) => ({ genre, chapters })),
     topSources: topSources.map(([source, chapters]) => ({ source, chapters })),
-    newTitles: [...perTitle.keys()].filter((title) => firstYear.get(title) === year).length,
+    newTitles: [...perTitle.keys()].filter((title) => firstYear.get(title) === period).length,
   };
   return { ...stats, kind: readerKind(stats), covers };
 }

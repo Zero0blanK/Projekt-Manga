@@ -155,13 +155,13 @@ export function ToggleSwitch({
       aria-label={label}
       aria-labelledby={label ? undefined : fieldLabelId}
       // The pseudo-element widens the touch target without changing the switch's look.
-      className={`relative h-6 w-11 rounded-full transition after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[''] disabled:opacity-50 ${
-        on ? 'bg-primary' : 'bg-muted'
+      className={`relative h-6 w-11 rounded-full border transition after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-[''] disabled:opacity-50 ${
+        on ? 'border-transparent bg-primary' : 'border-border/80 bg-muted'
       }`}
     >
       <span
-        className={`absolute top-0.5 h-5 w-5 rounded-full bg-background transition ${
-          on ? 'left-[22px]' : 'left-0.5'
+        className={`absolute top-[3px] h-4 w-4 rounded-full bg-background shadow-sm transition-[left] ${
+          on ? 'left-[23px]' : 'left-[3px]'
         }`}
       />
     </button>
@@ -277,7 +277,7 @@ export function Range({
         value={value}
         onChange={(e) => actions.setSetting(settingKey, Number(e.target.value))}
         aria-label={settingKey}
-        className="h-1 w-40 cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+        className="h-1.5 w-40 cursor-pointer appearance-none rounded-full bg-muted ring-1 ring-border/60 accent-primary"
       />
       <span className="w-12 text-right text-xs tabular-nums text-muted-foreground">
         {format(value)}

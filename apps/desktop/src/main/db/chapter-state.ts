@@ -169,6 +169,22 @@ export function setChapterPage(
   );
 }
 
+/**
+ * Where an episode was left off. Not part of the reading-progress rules above and not
+ * synced, so it leaves `updated_at` alone: a position saved every few seconds must not
+ * queue the row for a push. A new row is stamped as already pushed for the same reason.
+ *
+ * shortcut: positions stay on this device; carry them in sync rows if signing in on a
+ * second device should resume episodes too.
+ */
+export function setChapterPosition(db: DatabaseSync, chapterId: string, positionSec: number): void {
+  db.prepare(
+    `INSERT INTO chapter_state (chapter_id, last_position_sec, updated_at)
+     VALUES (?, ?, '1970-01-01T00:00:00.000Z')
+     ON CONFLICT(chapter_id) DO UPDATE SET last_position_sec = excluded.last_position_sec`,
+  ).run(chapterId, positionSec);
+}
+
 /** Puts a state on top of whatever is stored: unsent local reading over a restored copy. */
 export function overwriteChapterState(
   db: DatabaseSync,
