@@ -7,6 +7,7 @@ import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
 import type { Source } from '@projekt-manga/types';
 import { SUWAYOMI_PREFIX } from './suwayomi/source.js';
 import { syncEngineRepositoriesQuietly } from './engineRepositorySync.service.js';
+import { repositoryNameFromUrl } from '../utils/repositoryName.js';
 import extensionRepositoryRepository, {
   type RepositoryMetadataInput,
 } from '../repositories/extensionRepository.repository.js';
@@ -157,7 +158,12 @@ const fetchRepositoryIndex = async (
     }
     return {
       format: apkIndexFormat(apks.data),
-      repository: { name: null, badge_label: null, description: null, website: null },
+      repository: {
+        name: repositoryNameFromUrl(url),
+        badge_label: null,
+        description: null,
+        website: null,
+      },
       sources: [],
     };
   }
@@ -262,7 +268,12 @@ async function syncIcons(repositoryId: string, sources: ExtensionListingEntry[])
 }
 
 const listRepositoriesWithListings = async () => {
-  const repositories = await extensionRepositoryRepository.getAllRepositories();
+  const stored = await extensionRepositoryRepository.getAllRepositories();
+  // Rows added before names were derived (and any index that publishes none) get one here.
+  const repositories = stored.map((repository) => ({
+    ...repository,
+    name: repository.name ?? repositoryNameFromUrl(repository.url),
+  }));
   return await Promise.all(
     repositories.map(async (repository) => {
       // The engine lists an APK repository's extensions itself (Discover's engine
