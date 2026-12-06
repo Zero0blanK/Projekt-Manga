@@ -44,6 +44,15 @@ your browser. Your library stays on your machine.
   </tr>
 </table>
 
+## Appearance
+
+Three interface styles, each with its own themes, and an accent colour that works with all of
+them (Settings › Appearance): **Classic** (Dark, Dim, Midnight, Light, Paper), **Frost**
+(Original, Dark, Midnight, Warm, Light) and **Ink** (Paper, Blueprint, Night). Each style can
+also follow your system's light or dark mode.
+
+![Every style and theme, one after another](./.github/assets/screenshots/appearances.gif)
+
 ## Features
 
 - **Bring your own sources.** No source ships with the app. Add a repository by its URL in
