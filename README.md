@@ -4,38 +4,63 @@
 
 # Projekt Manga
 
-Read manga, webtoons and comics from the sources you choose, on your desktop or in your browser.
-Your library stays on your machine.
+Read manga, webtoons and comics and watch anime from the sources you choose, on your desktop or in
+your browser. Your library stays on your machine.
 
 ![Next.js](https://img.shields.io/badge/Frontend-Next.js%2016-black?style=flat-square&logo=next.js&logoColor=white) ![React](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white) ![Electron](https://img.shields.io/badge/Desktop-Electron-47848F?style=flat-square&logo=electron&logoColor=white) ![Express](https://img.shields.io/badge/Backend-Express-000000?style=flat-square&logo=express&logoColor=white) ![Prisma](https://img.shields.io/badge/ORM-Prisma-0284c7?style=flat-square&logo=prisma&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
 
-[Download](https://github.com/Zero0blanK/Projekt-Manga/releases/latest) · [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/Zero0blanK/Projekt-Manga/issues) · [Request a feature](https://github.com/Zero0blanK/Projekt-Manga/issues)
+[Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/Zero0blanK/Projekt-Manga/issues) · [Request a feature](https://github.com/Zero0blanK/Projekt-Manga/issues)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-0877d2?labelColor=27303D)](LICENSE)
 
 </div>
 
-## Download
+![The library](./.github/assets/screenshots/library.png)
 
-Get the Windows installer from the [latest release](https://github.com/Zero0blanK/Projekt-Manga/releases/latest)
-(about 190 MB).
-
-When a new version is out, the app shows what changed and waits for you. Nothing downloads until
-you choose **Update now**. The update then installs into the same folder and the app reopens by
-itself.
-
-The installer isn't code-signed yet, so Windows may show "Windows protected your PC" on first
-run. Choose **More info → Run anyway**.
+<table>
+  <tr>
+    <td width="50%"><img src="./.github/assets/screenshots/title.png" alt="A manga title page" /></td>
+    <td width="50%"><img src="./.github/assets/screenshots/reader.png" alt="The reader" /></td>
+  </tr>
+  <tr>
+    <td align="center">Title page</td>
+    <td align="center">Reader</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./.github/assets/screenshots/anime-title.png" alt="An anime title page" /></td>
+    <td width="50%"><img src="./.github/assets/screenshots/watch.png" alt="The episode player" /></td>
+  </tr>
+  <tr>
+    <td align="center">Anime title page</td>
+    <td align="center">Episode player</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./.github/assets/screenshots/discover.png" alt="Discover, browsing installed sources" /></td>
+    <td width="50%"><img src="./.github/assets/screenshots/settings-engines.png" alt="Settings, extension engines" /></td>
+  </tr>
+  <tr>
+    <td align="center">Discover</td>
+    <td align="center">Extension engines</td>
+  </tr>
+</table>
 
 ## Features
 
 - **Bring your own sources.** No source ships with the app. Add a repository by its URL in
   Discover and install the sources you want. Each one runs in its own sandboxed process, can only
   reach the sites it declares, and can be updated without a new app release.
-- **Suwayomi extensions**, through a Suwayomi-Server you host or a built-in engine the app
-  downloads and runs for you on request (Settings › Extensions).
-- **Library** with shelves, categories, filters for unread, downloaded, publication status and
-  tags, and "new since your last visit" markers on each title.
+- **Manga and anime extensions.** Mihon/Tachiyomi extensions run through a Suwayomi-Server you
+  host or a built-in engine; Aniyomi anime extensions run through the built-in anime engine. The
+  app downloads an engine and its Java runtime only when you ask, checks every download, and
+  can keep it up to date by itself (Settings › Extensions).
+- **Cloudflare checks** pass through an optional FlareSolverr beside the manga engine, which you
+  can turn off or uninstall on its own. Without it, a source that asks for a check opens in a
+  window for you to pass it.
+- **Library** for manga and anime side by side, with shelves, categories, filters for unread,
+  downloaded, publication status and tags, and "new since your last visit" markers on each title.
+- **Watch anime** in a built-in player: episode lists, stream and subtitle choice, resume where
+  you stopped, next-episode countdowns and episode downloads. Bring your own Torznab or RSS
+  indexers, with an optional TorrServer, to stream torrents.
 - **Reader** for paged and long-strip formats: reading direction, fit and zoom, two-page spreads,
   tap zones, keyboard shortcuts and an optional auto-advance to the next chapter.
 - **Translate pages.** Japanese text is read on your device, then translated with LibreTranslate
@@ -48,7 +73,10 @@ run. Choose **More info → Run anyway**.
 - **Backups**, automatic or on demand, and imports from Tachiyomi/Mihon backups and Suwayomi.
 - **No account needed.** Signing in is optional and adds sync between devices.
 - **Tracker sync** with AniList, MyAnimeList, MangaUpdates, Kitsu, Shikimori, Bangumi, Komga and
-  Kavita.
+  Kavita, for manga and anime.
+- **Title details from AniList**, with MangaUpdates (manga) and Kitsu (anime) filling in when
+  AniList has no match: ratings, staff, genres, synopsis, airing schedule and related titles.
+- **Your year in manga and anime**: a recap of what you read and watched, made on your device.
 - **Desktop app or web app** from the same code. The desktop app bundles everything it needs,
   including its own local database, and can be locked with a PIN.
 
@@ -121,10 +149,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for local setup, conventions and how to w
 ## Credits
 
 Projekt Manga stands on other people's work. Thank you to everyone below. Each project keeps its
-own licence, and the engine and the translation models are not bundled: they are downloaded only
+own licence, and the engines and the translation models are not bundled: they are downloaded only
 when you ask.
 
-**Extension engine** (Settings › Extensions › Extension engine)
+**Manga engine** (Settings › Extensions › Manga engine)
 
 - [Suwayomi-Server](https://github.com/Suwayomi/Suwayomi-Server) by the Suwayomi contributors
   (MPL-2.0) runs the extensions. You can install extensions from any repository that supports it.
@@ -132,6 +160,16 @@ when you ask.
   Classpath Exception) is the Java runtime the engine runs on.
 - [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) by the FlareSolverr contributors
   (MIT) passes Cloudflare checks for the engine's sources, when you turn on its Cloudflare bypass.
+
+**Anime engine** (Settings › Extensions › Anime engine)
+
+- [Projekt Manga Anime Engine](https://github.com/Zero0blanK/projektmanga-anime-engine) (MPL-2.0)
+  runs Aniyomi anime extensions, on the same Eclipse Temurin runtime.
+
+**Player**
+
+- [hls.js](https://github.com/video-dev/hls.js) by the video-dev contributors (Apache-2.0) plays
+  HLS streams.
 
 **Page translation** (runs on your computer)
 
