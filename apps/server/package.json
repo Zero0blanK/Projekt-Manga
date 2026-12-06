@@ -31,7 +31,7 @@
     "@projekt-manga/extensions": "*",
     "@projekt-manga/schemas": "*",
     "@projekt-manga/types": "*",
-    "axios": "^1.21.1",
+    "axios": "^1.22.0",
     "bcrypt": "^6.0.0",
     "cheerio": "^1.2.0",
     "cookie-parser": "^1.4.7",
@@ -64,6 +64,6 @@
     "vitest": "^5.1.2"
   },
   "optionalDependencies": {
-    "sharp": "^0.35.5"
+    "sharp": "^0.35.6"
   }
 }
