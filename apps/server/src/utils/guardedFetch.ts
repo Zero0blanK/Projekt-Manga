@@ -80,8 +80,12 @@ export function guardedFetch(url: URL, init: RequestInit, pin?: PinnedAddress): 
     );
   }
   dispatcher ??= new Agent({ connect: { lookup: guardedLookup } });
+  // Never automatically follow redirects: an HTTP 302 to an IP literal (e.g., 127.0.0.1 or
+  // 169.254.169.254) skips DNS lookup in Node's net.connect and would bypass guardedLookup.
+  const safeRedirect = init.redirect === 'error' ? 'error' : 'manual';
   return undiciFetch(url, {
     ...init,
+    redirect: safeRedirect,
     dispatcher: pin ? pinnedDispatcher(pin) : dispatcher,
   } as Parameters<typeof undiciFetch>[1]) as Promise<Response>;
 }

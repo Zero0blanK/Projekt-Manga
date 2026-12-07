@@ -86,7 +86,7 @@ const markManyUnread = async (user_id: string, chapter_ids: string[]): Promise<v
   }
   await prisma.user_chapter_state.updateMany({
     where: { user_id, chapter_id: { in: chapter_ids } },
-    data: { is_read: false, last_page_read: 0 },
+    data: { is_read: false, last_page_read: 0, last_position_sec: 0 },
   });
 };
 
@@ -114,7 +114,13 @@ const getChangedSince = async (user_id: string, since: Date, limit?: number, aft
 const mergeIncoming = async (
   user_id: string,
   chapter_id: string,
-  incoming: { is_read: boolean; is_bookmark: boolean; last_page_read: number; updated_at: Date },
+  incoming: {
+    is_read: boolean;
+    is_bookmark: boolean;
+    last_page_read: number;
+    last_position_sec?: number;
+    updated_at: Date;
+  },
 ) => {
   const existing = await prisma.user_chapter_state.findUnique({
     where: { user_id_chapter_id: { user_id, chapter_id } },
@@ -127,13 +133,26 @@ const mergeIncoming = async (
         is_read: incoming.is_read,
         is_bookmark: incoming.is_bookmark,
         last_page_read: incoming.last_page_read,
+        ...(incoming.last_position_sec !== undefined
+          ? { last_position_sec: incoming.last_position_sec }
+          : {}),
       },
     });
   }
 
   return await prisma.user_chapter_state.update({
     where: { user_id_chapter_id: { user_id, chapter_id } },
-    data: mergePushedReadingProgress(existing, incoming),
+    data: {
+      ...mergePushedReadingProgress(existing, incoming),
+      ...(incoming.last_position_sec !== undefined
+        ? {
+            last_position_sec: Math.max(
+              existing.last_position_sec ?? 0,
+              incoming.last_position_sec,
+            ),
+          }
+        : {}),
+    },
   });
 };
 

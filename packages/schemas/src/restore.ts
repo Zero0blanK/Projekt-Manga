@@ -19,6 +19,7 @@ const chapter = z.object({
   scanlator: z.string().nullable(),
   chapter_number: z.number(),
   last_page_read: z.number().int().nonnegative(),
+  last_position_sec: z.number().int().nonnegative().optional(),
   is_read: z.boolean(),
   is_bookmark: z.boolean(),
   release_date: date.nullable(),
@@ -35,7 +36,7 @@ export const backupChapterKey = (item: { id: string; source_chapter_key?: string
  * catalog's, which restore writes to the shared row so an edit never leaks into it. A
  * custom cover is a file, not part of the backup, so `has_cover` is ignored. */
 const mangaOverride = z.object({
-  title: z.string().min(1).max(255).nullable(),
+  title: z.string().min(1).max(1000).nullable(),
   author: z.string().min(1).max(255).nullable(),
   description: z.string().max(20_000).nullable(),
   /** Normalized on restore like the title's own status; an unknown value is dropped. */
@@ -44,7 +45,7 @@ const mangaOverride = z.object({
   anilist_id: z.number().int().min(0).max(2_147_483_647).nullable().optional(),
   original: z
     .object({
-      title: z.string().min(1).max(255),
+      title: z.string().min(1).max(1000),
       author: z.string().min(1),
       description: z.string().nullable(),
       status: z.string().nullable(),
@@ -57,7 +58,7 @@ const mangaOverride = z.object({
 const mangaLink = z.object({
   source: z.string().min(1).max(128),
   slug: z.string().min(1).max(512),
-  title: z.string().min(1).max(255),
+  title: z.string().min(1).max(1000),
   author: z.string().max(255),
   thumbnail_url: z.string().max(2048),
   priority: z.number().int().min(0).max(1000),
@@ -106,7 +107,7 @@ const restoreBackupSchema = z.object({
         /** Older backups: held the source's key under the old name. */
         chapter_id: z.string().nullable().optional(),
         source_manga_id: z.string().nullable().optional(),
-        title: z.string().max(255).nullable().optional(),
+        title: z.string().max(1000).nullable().optional(),
         thumbnail_url: z.string().nullable().optional(),
         read_at: date,
         last_read: date,

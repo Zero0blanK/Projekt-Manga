@@ -28,6 +28,7 @@ const markChapterAsUnread = async (manga_id: string, chapter_id: string) => {
       is_read: false,
       ...(manga_id ? { manga_id } : {}),
       last_page_read: 0,
+      last_position_sec: 0,
     },
   });
 };
@@ -45,7 +46,7 @@ const setReadMany = async (manga_id: string, chapter_ids: string[], is_read: boo
     data: {
       is_read,
       ...(manga_id ? { manga_id } : {}),
-      ...(is_read ? {} : { last_page_read: 0 }),
+      ...(is_read ? {} : { last_page_read: 0, last_position_sec: 0 }),
     },
   });
 };
@@ -279,10 +280,14 @@ async function mergeChapterInto(tx: Tx, fromId: string, intoId: string) {
     tx.chapter.findUniqueOrThrow({ where: { id: fromId } }),
     tx.chapter.findUniqueOrThrow({ where: { id: intoId } }),
   ]);
+  const mergedPosition = Math.max(into.last_position_sec ?? 0, from.last_position_sec ?? 0);
+  const mergedDuration = into.duration_sec ?? from.duration_sec;
   await tx.chapter.update({
     where: { id: intoId },
     data: {
       ...foldReadingProgress(into, from),
+      ...(mergedPosition > 0 ? { last_position_sec: mergedPosition } : {}),
+      ...(mergedDuration != null ? { duration_sec: mergedDuration } : {}),
       page_count: into.page_count || from.page_count,
     },
   });
@@ -299,9 +304,16 @@ async function mergeChapterInto(tx: Tx, fromId: string, intoId: string) {
       });
       continue;
     }
+    const mergedUserPosition = Math.max(
+      existing.last_position_sec ?? 0,
+      state.last_position_sec ?? 0,
+    );
     await tx.user_chapter_state.update({
       where: { id: existing.id },
-      data: foldReadingProgress(existing, state),
+      data: {
+        ...foldReadingProgress(existing, state),
+        ...(mergedUserPosition > 0 ? { last_position_sec: mergedUserPosition } : {}),
+      },
     });
     await tx.user_chapter_state.delete({ where: { id: state.id } });
   }
@@ -598,9 +610,12 @@ const getChapterFetchDate = async () => {
       manga_id: {
         not: null,
       },
+      manga: {
+        in_library: true,
+      },
     },
     orderBy: {
-      release_date: 'desc',
+      fetched_at: 'desc',
     },
     include: {
       manga: true,

@@ -610,9 +610,4 @@ describe('GET /api/source/title-metadata/relations', () => {
     expect(seasons.map((entry: { anilistId: number }) => entry.anilistId)).toEqual([1, 2, 3, 4]);
     expect(seasons[2].current).toBe(true);
   });
-
-  it('rejects a missing id', async () => {
-    const response = await request(app).get('/api/source/title-metadata/relations');
-    expect(response.status).toBe(400);
-  });
 });

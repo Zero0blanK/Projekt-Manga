@@ -296,8 +296,10 @@
     border-color: var(--color-border);
   }
   html {
-    /* Reserve scrollbar space permanently so scroll-locking overlays (modal dialogs)
-       don't shift layout width. */
+    /* Reserve scrollbar space permanently on the root scroll container so
+       modal scroll-locking never removes the gutter or shifts layout width. */
+    overflow-x: clip;
+    overflow-y: auto;
     scrollbar-gutter: stable;
   }
   html,
@@ -346,6 +348,24 @@
     background: var(--scrollbar-thumb-hover);
     background-clip: padding-box;
   }
+}
+
+/* Keep the root scroll gutter intact while a modal locks scrolling.
+   - lenis.css sets `overflow: clip` on `html.lenis-stopped`, which drops `scrollbar-gutter: stable`
+     and expands the viewport by the scrollbar width.
+   - react-remove-scroll-bar sets `overflow: hidden !important` and `margin-right: <gap>px !important`
+     on `body[data-scroll-locked]`, shifting or expanding the page when the gutter is already reserved.
+   Wheel/touch scrolling is still blocked by react-remove-scroll + Lenis stop(), and focus remains
+   trapped inside the modal. */
+html.lenis:not(.lenis-autoToggle).lenis-stopped {
+  overflow-x: clip;
+  overflow-y: auto;
+}
+html body[data-scroll-locked] {
+  overflow: visible !important;
+  margin-right: 0 !important;
+  padding-right: 0 !important;
+  --removed-body-scroll-bar-size: 0px;
 }
 
 /* A link's "opening" hint (useLinkStatus). Hidden until the navigation has taken 120ms, so

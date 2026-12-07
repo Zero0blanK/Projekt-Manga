@@ -55,12 +55,12 @@ describe('UpdateControls', () => {
   });
 
   it('renders nothing when the shell reports no update feed (a dev run)', async () => {
-    installBridge({ supported: false, status: 'unsupported' });
+    const bridge = installBridge({ supported: false, status: 'unsupported' });
 
     const { container } = render(<UpdateControls />);
 
-    // Give the initial poll a chance to resolve — the point is that it stays empty after it does.
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    await waitFor(() => expect(bridge.getState).toHaveBeenCalled());
+    expect(container).toBeEmptyDOMElement();
   });
 
   it('shows the current state once supported, with no background download option', async () => {

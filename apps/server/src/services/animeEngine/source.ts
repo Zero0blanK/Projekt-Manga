@@ -3,6 +3,7 @@ import type {
   Chapters,
   EpisodeAudioTrack,
   EpisodeStream,
+  EpisodeStreamFetchOptions,
   EpisodeStreams,
   EpisodeSubtitle,
   FilterValue,
@@ -262,20 +263,26 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
       return toAnimeMangaFilters(await sourceFilters());
     },
 
-    async fetchEpisodeStreams(episodeId: string): Promise<EpisodeStreams> {
-      const videos = await animeEngineRequest<VideoDto[]>(`${base}/videos`, {
+    async fetchEpisodeStreams(
+      episodeId: string,
+      _mangaSlug?: string,
+      options?: EpisodeStreamFetchOptions,
+    ): Promise<EpisodeStreams> {
+      const videosPath = options?.firstOnly ? `${base}/videos?first=1` : `${base}/videos`;
+      const videos = await animeEngineRequest<VideoDto[]>(videosPath, {
         method: 'POST',
         body: { url: decodeKey(episodeId) },
         // Resolving several servers' videos can take a while.
         timeoutMs: 120_000,
       });
       const subtitles = new Map<string, EpisodeSubtitle>();
+      const seenStreams = new Set<string>();
       const rawStreams: EpisodeStream[] = [];
       for (const video of videos) {
         const videoHeaders =
           video.headers && Object.keys(video.headers).length > 0 ? video.headers : undefined;
         for (const track of video.subtitles ?? []) {
-          if (subtitles.has(track.url)) continue;
+          if (subtitles.size >= 100 || subtitles.has(track.url)) continue;
           subtitles.set(track.url, {
             url: track.url,
             lang: track.lang,
@@ -283,9 +290,14 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
             ...(videoHeaders ? { headers: videoHeaders } : {}),
           });
         }
+        if (rawStreams.length >= 100) continue;
+        const streamKey = `${video.url}\0${video.quality ?? ''}`;
+        if (seenStreams.has(streamKey)) continue;
+        seenStreams.add(streamKey);
         const rawAudios = video.audioTracks ?? video.audios ?? [];
         const audioTracks: EpisodeAudioTrack[] = rawAudios
           .filter((track) => Boolean(track?.url))
+          .slice(0, 20)
           .map((track) => ({
             url: track.url,
             lang: track.lang || 'Audio',

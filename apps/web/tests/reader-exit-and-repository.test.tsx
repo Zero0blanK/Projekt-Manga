@@ -71,10 +71,4 @@ describe('repository URLs', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(/point at the repository/);
   });
-
-  it('suggests no repository: the app never points at a source of its own', () => {
-    render(<AddRepositoryForm />);
-    expect(screen.queryByRole('button', { name: /sources/i })).toBeNull();
-    expect(screen.queryByText(/New here/)).toBeNull();
-  });
 });

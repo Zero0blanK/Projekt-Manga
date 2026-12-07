@@ -172,6 +172,7 @@ export class DownloadWorker extends EventEmitter {
     this.retryCounts.delete(downloadId);
     this.clearRetryTimer(downloadId);
     const ctrl = this.activeDownloads.get(downloadId);
+    const thread = this.downloadThreads.get(downloadId);
     if (ctrl) {
       recordDiagnosticEvent({
         level: 'info',
@@ -183,6 +184,17 @@ export class DownloadWorker extends EventEmitter {
       this.activeDownloads.delete(downloadId);
     }
     this.queue = this.queue.filter((id) => id !== downloadId);
+    if (thread) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        thread.catch(() => undefined),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 3_000);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private clearRetryTimer(downloadId: string): void {
@@ -557,6 +569,8 @@ export class DownloadWorker extends EventEmitter {
 
     const abortController = new AbortController();
     this.activeDownloads.set(downloadId, abortController);
+    const jobDownloadRoot = path.resolve(downloadService.getDownloadDir());
+    let validatedDownloadPath: string | null = null;
 
     try {
       await this.rateLimiter.wait();
@@ -574,11 +588,12 @@ export class DownloadWorker extends EventEmitter {
         throw new UpstreamError('No streams found');
       }
 
-      const downloadRoot = path.resolve(downloadService.getDownloadDir());
-      const downloadedPath = path.resolve(downloadRoot, download.file_path);
-      if (!downloadedPath.startsWith(downloadRoot + path.sep)) {
+      const downloadedPath = path.resolve(jobDownloadRoot, download.file_path);
+      const relPath = path.relative(jobDownloadRoot, downloadedPath);
+      if (!relPath || relPath.startsWith('..') || path.isAbsolute(relPath)) {
         throw new ValidationError('Resolved path escapes the download directory');
       }
+      validatedDownloadPath = downloadedPath;
 
       let lastTotal = 0;
       const result = await downloadEpisodeMedia({
@@ -677,18 +692,19 @@ export class DownloadWorker extends EventEmitter {
               : 'DOWNLOAD_FAILED',
       });
 
-      try {
-        const filePath = path.join(downloadService.getDownloadDir(), download.file_path);
-        await fsp.rm(filePath, { recursive: true, force: true });
-        downloadService.invalidateDownloadStorageUsage();
-      } catch {
-        recordDiagnosticEvent({
-          level: 'warn',
-          area: 'download',
-          event: 'download.partial_files_cleanup_failed',
-          jobId: downloadId,
-          code: 'FILESYSTEM_ERROR',
-        });
+      if (validatedDownloadPath) {
+        try {
+          await fsp.rm(validatedDownloadPath, { recursive: true, force: true });
+          downloadService.invalidateDownloadStorageUsage();
+        } catch {
+          recordDiagnosticEvent({
+            level: 'warn',
+            area: 'download',
+            event: 'download.partial_files_cleanup_failed',
+            jobId: downloadId,
+            code: 'FILESYSTEM_ERROR',
+          });
+        }
       }
 
       const retries = (this.retryCounts.get(downloadId) ?? 0) + 1;
@@ -751,6 +767,8 @@ export class DownloadWorker extends EventEmitter {
 
     const abortController = new AbortController();
     this.activeDownloads.set(downloadId, abortController);
+    const jobDownloadRoot = path.resolve(downloadService.getDownloadDir());
+    let validatedDownloadPath: string | null = null;
 
     try {
       // ── Fetch page list from source ──
@@ -901,17 +919,24 @@ export class DownloadWorker extends EventEmitter {
               : 'DOWNLOAD_FAILED',
       });
 
-      try {
-        const filePath = path.join(downloadService.getDownloadDir(), download.file_path);
-        await fsp.rm(filePath, { recursive: true, force: true });
-      } catch {
-        recordDiagnosticEvent({
-          level: 'warn',
-          area: 'download',
-          event: 'download.partial_files_cleanup_failed',
-          jobId: downloadId,
-          code: 'FILESYSTEM_ERROR',
-        });
+      const candidateCleanup = path.resolve(jobDownloadRoot, download.file_path);
+      const cleanupRel = path.relative(jobDownloadRoot, candidateCleanup);
+      if (cleanupRel && !cleanupRel.startsWith('..') && !path.isAbsolute(cleanupRel)) {
+        validatedDownloadPath = candidateCleanup;
+      }
+      if (validatedDownloadPath) {
+        try {
+          await fsp.rm(validatedDownloadPath, { recursive: true, force: true });
+          downloadService.invalidateDownloadStorageUsage();
+        } catch {
+          recordDiagnosticEvent({
+            level: 'warn',
+            area: 'download',
+            event: 'download.partial_files_cleanup_failed',
+            jobId: downloadId,
+            code: 'FILESYSTEM_ERROR',
+          });
+        }
       }
 
       // Retry with exponential backoff

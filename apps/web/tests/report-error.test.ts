@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const toast = vi.fn();
 vi.mock('@/hooks/use-toast', () => ({ toast: (...a: unknown[]) => toast(...a) }));
@@ -27,6 +27,10 @@ beforeEach(() => {
   // own point on the clock rather than a frozen one.
   clock += 60_000;
   vi.setSystemTime(new Date(clock));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe('reportError', () => {

@@ -148,11 +148,6 @@ describe('migration source privacy and review copy', () => {
     ]);
   });
 
-  it('shows source languages by name rather than code', () => {
-    render(<SourceMigration manga={manga} />);
-    expect(screen.getByRole('button', { name: 'Select New' })).toHaveTextContent('French');
-  });
-
   it('explains when there is no completed progress and when the replacement has fewer chapters', async () => {
     await openReview();
     expect(

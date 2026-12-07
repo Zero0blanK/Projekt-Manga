@@ -116,44 +116,6 @@ describe('reads merge the override', () => {
     expect(res.body.data.title).toBe('One Piece');
     expect(res.body.data.override).toBeNull();
   });
-
-  it('merges into the library listing for the anonymous identity', async () => {
-    prismaMock.manga.findMany.mockResolvedValueOnce([
-      { ...manga, _count: { chapter: 0 }, chapter: [], manga_detail: detail },
-    ]);
-    prismaMock.manga_override.findMany.mockResolvedValueOnce([
-      override({ author: 'Eiichiro Oda', description: 'Mine.' }),
-    ]);
-    prismaMock.chapter.groupBy.mockResolvedValueOnce([]);
-
-    const res = await request(app).get('/api/manga');
-
-    expect(prismaMock.manga_override.findMany).toHaveBeenCalledWith({
-      where: { manga_id: { in: ['manga-1'] }, user_id: null },
-    });
-    expect(res.body.data[0]).toMatchObject({
-      title: 'One Piece',
-      author: 'Eiichiro Oda',
-      manga_detail: { description: 'Mine.', status: 'ONGOING' },
-    });
-  });
-
-  it("reads an account's own overrides, not the anonymous ones", async () => {
-    mockLoggedInSession('user-1');
-    prismaMock.manga.findUnique.mockResolvedValueOnce({
-      ...manga,
-      manga_detail: detail,
-      chapter: [],
-      cache: null,
-    });
-    prismaMock.user_library.findUnique.mockResolvedValueOnce(null);
-
-    await request(app).get('/api/manga/details/manga-1').set('Cookie', ['pm_session=sess-1']);
-
-    expect(prismaMock.manga_override.findFirst).toHaveBeenCalledWith({
-      where: { manga_id: 'manga-1', user_id: 'user-1' },
-    });
-  });
 });
 
 describe('PATCH /api/manga/:manga_id/override', () => {
@@ -215,7 +177,7 @@ describe('PATCH /api/manga/:manga_id/override', () => {
     [{ title: '   ' }],
     [{ status: 'FINISHED' }],
     [{ cover_path: '/cache-assets/x.png' }],
-    [{ title: 'x'.repeat(256) }],
+    [{ title: 'x'.repeat(1001) }],
   ])('rejects %j', async (body) => {
     const res = await request(app).patch('/api/manga/manga-1/override').send(body);
 

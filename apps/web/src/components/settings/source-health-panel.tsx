@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
+import { queryClient, queryKeys } from '@/lib/query-client';
 import { Activity } from 'lucide-react';
 import {
   getScraperHealth,
@@ -143,12 +144,14 @@ function SourceHealthRow({
   breaker,
   observationsUnavailable,
   breakersUnavailable,
+  breakersRequireSignIn,
 }: {
   extension: InstalledExtension;
   entry: SourceHealth | undefined;
   breaker: Breakers[number] | undefined;
   observationsUnavailable: boolean;
   breakersUnavailable: boolean;
+  breakersRequireSignIn: boolean;
 }) {
   const verdict = verdictFor(extension, entry, breaker, observationsUnavailable);
   const retryAfter = [entry?.browse, entry?.update]
@@ -228,15 +231,17 @@ function SourceHealthRow({
         <Observation
           label="Scraper circuit"
           value={
-            breakersUnavailable
-              ? 'Not available in this build'
-              : breaker
-                ? breaker.isOpen
-                  ? `Open · retries in ${countdown(breaker.openRemainingMs)}`
-                  : `Closed · ${breaker.consecutiveFailures} consecutive failure(s)`
-                : 'No failures recorded'
+            breakersRequireSignIn
+              ? 'Sign in to inspect'
+              : breakersUnavailable
+                ? 'Not available in this build'
+                : breaker
+                  ? breaker.isOpen
+                    ? `Open · retries in ${countdown(breaker.openRemainingMs)}`
+                    : `Closed · ${breaker.consecutiveFailures} consecutive failure(s)`
+                  : 'No failures recorded'
           }
-          muted={breakersUnavailable || !breaker}
+          muted={breakersRequireSignIn || breakersUnavailable || !breaker}
         />
       </dl>
     </li>
@@ -250,6 +255,8 @@ function SourceHealthRow({
  * free. `enabled` keeps the requests lazy until the dialog opens.
  */
 function useSourceHealthDetail(open: boolean) {
+  const sessionData = queryClient.getQueryData<unknown>(queryKeys.session);
+  const knownSignedOut = sessionData === null;
   const installed = useQuery({
     queryKey: ['installed-extensions'],
     queryFn: ({ signal }) => listInstalledExtensions(signal),
@@ -266,12 +273,19 @@ function useSourceHealthDetail(open: boolean) {
     queryKey: ['scraper-health'],
     queryFn: ({ signal }) => getScraperHealth(signal),
     staleTime: 60_000,
-    enabled: open,
+    enabled: open && !knownSignedOut,
     retry: false,
   });
 
-  const breakers: Breakers | null =
-    scraper.isSuccess && scraper.data.available !== false
+  const isAuthError =
+    scraper.error !== null &&
+    typeof scraper.error === 'object' &&
+    'status' in scraper.error &&
+    (scraper.error as { status?: unknown }).status === 401;
+  const breakersRequireSignIn = knownSignedOut || isAuthError;
+  const breakers: Breakers | null = breakersRequireSignIn
+    ? null
+    : scraper.isSuccess && scraper.data.available !== false
       ? (scraper.data.circuitBreakers ?? [])
       : scraper.isPending
         ? []
@@ -287,6 +301,7 @@ function useSourceHealthDetail(open: boolean) {
     observations: observations.data ?? [],
     observationsUnavailable: observations.isError,
     breakers,
+    breakersRequireSignIn,
   };
 }
 
@@ -369,6 +384,7 @@ function SourceHealthDetail({ open }: { open: boolean }) {
             breaker={row.breaker}
             observationsUnavailable={detail.observationsUnavailable}
             breakersUnavailable={detail.breakers === null}
+            breakersRequireSignIn={detail.breakersRequireSignIn}
           />
         ))}
       </ul>

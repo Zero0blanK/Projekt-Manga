@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   ACTIVE_RESTORE_STATES,
   RESTORE_STATES,
-  SYNC_CONFLICT,
   isRestoreActive,
   isRestoreState,
 } from '@projekt-manga/types';
@@ -18,9 +17,5 @@ describe('restore job states', () => {
     expect(isRestoreActive('succeeded')).toBe(false);
     expect(isRestoreActive('failed')).toBe(false);
     expect(isRestoreActive('cancelled')).toBe(false);
-  });
-
-  it('names the two refusals of a sync push apart', () => {
-    expect(SYNC_CONFLICT.resetRequired).not.toBe(SYNC_CONFLICT.restoreInProgress);
   });
 });

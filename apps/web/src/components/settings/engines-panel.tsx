@@ -185,7 +185,7 @@ export function EnginesPanel() {
               onClick={() => setActive(tab.id)}
               onKeyDown={(event) => handleKeyDown(event, index)}
               className={cn(
-                'flex cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-left transition-colors',
+                'flex min-w-0 w-full cursor-pointer items-center gap-3 rounded-xl border p-3.5 text-left transition-colors',
                 selected
                   ? 'border-primary/60 bg-primary/[0.06] ring-1 ring-primary/20'
                   : 'border-border/55 bg-background/40 hover:border-border hover:bg-background/70',

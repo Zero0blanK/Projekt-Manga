@@ -11,17 +11,16 @@ function tokenMatches(supplied: string | undefined, expected: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** True only when the connection itself came directly from loopback without untrusted
- * reverse-proxy forwarding headers. If a local proxy forwards remote traffic over
- * 127.0.0.1 while `trust proxy` is disabled, those forwarding headers signal that the
- * client is NOT local and must not inherit loopback privileges. */
+/** True only when the TCP peer itself is loopback and the request carries no reverse-proxy
+ * forwarding headers. A proxied request arriving over 127.0.0.1 is NOT a direct local host
+ * call even when `trust proxy` is enabled (Express's `req.ip` ignores `X-Real-IP` and RFC
+ * 7239 `Forwarded`, and `TRUST_PROXY=true` trusts arbitrary `X-Forwarded-For` headers), so
+ * proxied admins must always authenticate with `X-Admin-Token`. */
 function isDirectLoopback(req: Request): boolean {
   if (!LOOPBACK.test(req.ip ?? '')) return false;
-  const trustProxy = Boolean(req.app?.get?.('trust proxy'));
-  if (!trustProxy) {
-    const h = req.headers ?? {};
-    if (h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
-  }
+  if (req.socket?.remoteAddress && !LOOPBACK.test(req.socket.remoteAddress)) return false;
+  const h = req.headers ?? {};
+  if (h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
   return true;
 }
 

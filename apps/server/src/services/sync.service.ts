@@ -299,6 +299,7 @@ const push = async (user_id: string, body: SyncPushBody) =>
           {
             is_bookmarked: row.is_bookmarked,
             shelf_status: row.shelf_status,
+            ...(row.score !== undefined ? { score: row.score } : {}),
             notification_read: row.notification_read,
           },
           clampClientTime(row.updated_at),
@@ -327,6 +328,9 @@ const push = async (user_id: string, body: SyncPushBody) =>
           is_read: row.is_read,
           is_bookmark: row.is_bookmark,
           last_page_read: row.last_page_read,
+          ...(row.last_position_sec !== undefined
+            ? { last_position_sec: row.last_position_sec }
+            : {}),
           updated_at: clampClientTime(row.updated_at),
         });
         // A chapter read on a linked source, offline: read on the main title as well. Only

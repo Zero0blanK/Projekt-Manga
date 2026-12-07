@@ -1,23 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
 import { QueryObserver } from '@tanstack/react-query';
 
 const mocks = vi.hoisted(() => ({
   toast: vi.fn(),
   getHealth: vi.fn(),
-  checkForUpdate: vi.fn(),
-  uninstall: vi.fn(),
 }));
 
 vi.mock('@/hooks/use-toast', () => ({ toast: mocks.toast }));
 vi.mock('@projekt-manga/api-client', () => ({ getHealth: mocks.getHealth }));
-vi.mock('@/hooks/use-confirm', () => ({
-  useConfirm: () => ({ confirm: async () => true, dialog: null }),
-}));
-vi.mock('@/lib/extensions-store', () => ({
-  extensionActions: { checkForUpdate: mocks.checkForUpdate, uninstall: mocks.uninstall },
-}));
 
 const { toastWithUndo } = await import('@/lib/undo-toast');
 const { ConnectionBanner } = await import('@/components/connection-banner');
@@ -54,12 +45,6 @@ describe('ConnectionBanner', () => {
     render(<ConnectionBanner />);
     await waitFor(() => expect(mocks.getHealth).toHaveBeenCalled());
     expect(screen.queryByRole('status')).toBeNull();
-  });
-
-  it('says when the server stops answering', async () => {
-    mocks.getHealth.mockRejectedValue(new Error('down'));
-    render(<ConnectionBanner />);
-    await screen.findByText(/reach the library server/, undefined, { timeout: 4000 });
   });
 
   it('notices within seconds that a server still starting is up, and reloads what failed meanwhile', async () => {

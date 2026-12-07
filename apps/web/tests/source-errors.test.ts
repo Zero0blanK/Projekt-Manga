@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const toast = vi.fn();
 vi.mock('@/hooks/use-toast', () => ({ toast: (...a: unknown[]) => toast(...a) }));
@@ -37,6 +37,10 @@ beforeEach(() => {
   // so a frozen clock would let one test's entry suppress the next test's toast.
   testClock += 60_000;
   vi.setSystemTime(new Date(testClock));
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 /**

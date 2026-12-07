@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { KIND_META, kindOf, sourceKindOf } from '@/lib/content-kinds';
@@ -126,6 +126,10 @@ function toJoined(
 /** How long a removed entry stays hidden-but-recoverable before the delete actually
  * reaches the server — gives the "Undo" toast action something to cancel. */
 const REMOVE_GRACE_MS = 5000;
+
+/** Number of history rows (each SingleRow or GroupedRow) mounted per infinite-scroll batch.
+ * Keeps initial render and cover image loading fast even with thousands of history entries. */
+export const HISTORY_PAGE_SIZE = 25;
 
 function useHistoryEntries() {
   const { data, isPending: loading, error, refetch } = useHistory();
@@ -409,6 +413,8 @@ export function HistoryPageClient() {
   const [filterRange, setFilterRange] = useState<RangeFilter>('All time');
   const [clearOpen, setClearOpen] = useState(false);
   const [selectedDays, setSelectedDays] = useState<Set<string>>(new Set());
+  const [visibleRowLimit, setVisibleRowLimit] = useState(HISTORY_PAGE_SIZE);
+  const loadMoreRef = useRef<HTMLDivElement>(null);
 
   const presentKinds = useMemo(
     () => CONTENT_KIND_VALUES.filter((k) => history.some((entry) => entry.kind === k)),
@@ -459,13 +465,80 @@ export function HistoryPageClient() {
     });
   };
 
-  const visible = scopedHistory.filter((e) => withinRange(e.readAt, filterRange));
+  const visible = useMemo(
+    () => scopedHistory.filter((e) => withinRange(e.readAt, filterRange)),
+    [scopedHistory, filterRange],
+  );
   const filtersActive = filterRange !== 'All time' || effectiveKind !== 'all';
 
-  const groups = groupByDay(visible);
+  const daySections = useMemo(
+    () =>
+      Object.entries(groupByDay(visible)).map(([day, items]) => ({
+        day,
+        label: dayLabel(day),
+        mangaGroups: groupByManga(items),
+      })),
+    [visible],
+  );
+
+  const totalRenderedRows = useMemo(
+    () => daySections.reduce((sum, section) => sum + section.mangaGroups.length, 0),
+    [daySections],
+  );
+
+  // Reset the infinite-scroll window whenever the active filter changes so switching tabs
+  // or date ranges never mounts hundreds of rows at once.
+  useEffect(() => {
+    setVisibleRowLimit(HISTORY_PAGE_SIZE);
+  }, [effectiveKind, filterRange]);
+
+  const renderedSections = useMemo(() => {
+    let remaining = visibleRowLimit;
+    const out: Array<{ day: string; label: string; mangaGroups: JoinedEntry[][] }> = [];
+    for (const section of daySections) {
+      if (remaining <= 0) break;
+      if (section.mangaGroups.length <= remaining) {
+        out.push(section);
+        remaining -= section.mangaGroups.length;
+      } else {
+        out.push({
+          ...section,
+          mangaGroups: section.mangaGroups.slice(0, remaining),
+        });
+        remaining = 0;
+      }
+    }
+    return out;
+  }, [daySections, visibleRowLimit]);
+
+  const hasMoreRows = visibleRowLimit < totalRenderedRows;
+  const remainingRows = Math.max(0, totalRenderedRows - visibleRowLimit);
+
+  const loadMoreRows = useCallback(() => {
+    setVisibleRowLimit((current) => Math.min(totalRenderedRows, current + HISTORY_PAGE_SIZE));
+  }, [totalRenderedRows]);
+
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel || !hasMoreRows || loading || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          loadMoreRows();
+        }
+      },
+      { rootMargin: '400px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasMoreRows, loading, loadMoreRows]);
+
   // Real accrued time from the reader/player clock (history.time_read), not an estimate —
   // matches the figure Settings > Statistics reports from the same field.
-  const totalTimeMs = scopedHistory.reduce((sum, e) => sum + e.timeReadMs, 0);
+  const totalTimeMs = useMemo(
+    () => scopedHistory.reduce((sum, e) => sum + e.timeReadMs, 0),
+    [scopedHistory],
+  );
 
   const activeSingleKind: ContentKind | null =
     effectiveKind !== 'all' ? effectiveKind : presentKinds.length === 1 ? presentKinds[0] : null;
@@ -674,28 +747,44 @@ export function HistoryPageClient() {
             )}
           </EmptyState>
         ) : (
-          Object.entries(groups).map(([day, items]) => (
-            <section key={day}>
-              <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-                {dayLabel(day)}
-              </h2>
-              <div className="mt-3">
-                <RowList>
-                  {groupByManga(items).map((entries) =>
-                    entries.length === 1 ? (
-                      <SingleRow key={entries[0].id} e={entries[0]} onRemove={removeWithUndo} />
-                    ) : (
-                      <GroupedRow
-                        key={entries[0].mangaId}
-                        entries={entries}
-                        onRemove={removeWithUndo}
-                      />
-                    ),
-                  )}
-                </RowList>
+          <>
+            {renderedSections.map(({ day, label, mangaGroups }) => (
+              <section key={day}>
+                <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+                  {label}
+                </h2>
+                <div className="mt-3">
+                  <RowList>
+                    {mangaGroups.map((entries) =>
+                      entries.length === 1 ? (
+                        <SingleRow key={entries[0].id} e={entries[0]} onRemove={removeWithUndo} />
+                      ) : (
+                        <GroupedRow
+                          key={entries[0].mangaId}
+                          entries={entries}
+                          onRemove={removeWithUndo}
+                        />
+                      ),
+                    )}
+                  </RowList>
+                </div>
+              </section>
+            ))}
+
+            <div ref={loadMoreRef} className="h-1" aria-hidden />
+
+            {hasMoreRows && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  onClick={loadMoreRows}
+                  className="rounded-full border border-border/60 bg-surface/40 px-5 py-2 text-xs font-medium text-foreground transition hover:border-primary/50 hover:text-primary"
+                >
+                  Load more ({remainingRows} remaining)
+                </button>
               </div>
-            </section>
-          ))
+            )}
+          </>
         )}
       </div>
     </PageShell>

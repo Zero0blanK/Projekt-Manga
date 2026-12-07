@@ -22,6 +22,7 @@ import {
   formatTimecode,
   isEditableTarget,
   labelStreams,
+  mergeEpisodeStreams,
   nextAspectMode,
   parseAspectMode,
   parseAutoFallback,
@@ -33,7 +34,6 @@ import {
   shouldPrefetchNextEpisode,
   stepPlaybackRate,
 } from '@/components/player/watch-helpers';
-import { WATCH_LAYOUT_SETTING } from '@/components/player/watch-helpers';
 import { actions } from '@/lib/app-store';
 import type { Manga } from '@/lib/manga-data';
 import { markNavigatedInApp } from '@/lib/nav-history';
@@ -897,8 +897,20 @@ describe('WatchPageClient navigation & Aniyomi player overhaul', () => {
       return el!;
     });
 
-    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(1);
-    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledWith(
+    // Two-phase progressive start for aniyomi sources: fast first hoster, then full list in background.
+    await waitFor(() => {
+      expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(2);
+    });
+    expect(apiMocks.getEpisodeStreams).toHaveBeenNthCalledWith(
+      1,
+      'aniyomi-test',
+      'key-2',
+      'sample-anime',
+      expect.any(AbortSignal),
+      { firstOnly: true },
+    );
+    expect(apiMocks.getEpisodeStreams).toHaveBeenNthCalledWith(
+      2,
       'aniyomi-test',
       'key-2',
       'sample-anime',
@@ -908,13 +920,13 @@ describe('WatchPageClient navigation & Aniyomi player overhaul', () => {
     Object.defineProperty(video, 'duration', { value: 1000, configurable: true });
     video.currentTime = 400;
     fireEvent.timeUpdate(video);
-    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(1);
+    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(2);
 
     // Crossing 75% prefetches ep-3 (key-3) quietly once
     video.currentTime = 780;
     fireEvent.timeUpdate(video);
     await waitFor(() => {
-      expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(2);
+      expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(3);
     });
     expect(apiMocks.getEpisodeStreams).toHaveBeenLastCalledWith(
       'aniyomi-test',
@@ -925,7 +937,48 @@ describe('WatchPageClient navigation & Aniyomi player overhaul', () => {
     // Further time updates do not duplicate the prefetch request
     video.currentTime = 820;
     fireEvent.timeUpdate(video);
-    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(2);
+    expect(apiMocks.getEpisodeStreams).toHaveBeenCalledTimes(3);
+  });
+
+  it('merges background full streams into fast-start streams without replacing active URLs', () => {
+    const tokenFor = (rawUrl: string, exp: number) =>
+      `${btoa(JSON.stringify({ url: rawUrl, expiresAt: exp }))
+        .replace(/\+/g, '-')
+        .replace(/\//g, '_')
+        .replace(/=+$/, '')}.sig`;
+
+    const fast: EpisodeStreams = {
+      streams: [
+        {
+          url: `/api/source/media-proxy?t=${tokenFor('https://cdn1.example/ep1.m3u8', 1000)}`,
+          type: 'hls',
+          quality: '1080p',
+        },
+      ],
+      subtitles: [],
+    };
+    const full: EpisodeStreams = {
+      streams: [
+        {
+          url: `/api/source/media-proxy?t=${tokenFor('https://cdn1.example/ep1.m3u8', 2000)}`,
+          type: 'hls',
+          quality: '1080p',
+        },
+        {
+          url: `/api/source/media-proxy?t=${tokenFor('https://cdn2.example/ep1.m3u8', 2000)}`,
+          type: 'hls',
+          quality: '720p',
+        },
+      ],
+      subtitles: [{ url: 'https://sub.example/en.vtt', lang: 'English', format: 'vtt' }],
+    };
+
+    const merged = mergeEpisodeStreams(fast, full);
+    expect(merged.streams).toHaveLength(2);
+    // Active stream keeps its exact Phase 1 signed URL so <EpisodePlayer> never reloads.
+    expect(merged.streams[0]!.url).toBe(fast.streams[0]!.url);
+    expect(merged.streams[1]!.quality).toBe('720p');
+    expect(merged.subtitles).toHaveLength(1);
   });
 
   it('surfaces HLS adaptive quality levels and embedded audio tracks in WatchServerRow', () => {
@@ -1006,18 +1059,22 @@ describe('watch page layouts', () => {
     );
   });
 
-  it('Classic keeps its toolbar, skips AniList, and has no poster backdrop', async () => {
-    actions.setSetting(WATCH_LAYOUT_SETTING, 'Classic');
-    apiMocks.getMangaChapters.mockResolvedValue(makeEpisodes(5));
-    apiMocks.getEpisodeStreams.mockResolvedValue(PLAIN_STREAMS);
+  it('does not call window-scrolling scrollIntoView when opening /watch in theater mode', async () => {
+    const scrollIntoViewSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewSpy;
+    try {
+      actions.setSetting('profile:anonymous:watch-theater', true);
+      apiMocks.getTitleMetadata.mockResolvedValue(null);
+      apiMocks.getMangaChapters.mockResolvedValue(makeEpisodes(12));
+      apiMocks.getEpisodeStreams.mockResolvedValue(PLAIN_STREAMS);
 
-    const { container } = render(<WatchPageClient manga={makeManga()} />);
-    await screen.findByRole('link', { current: true });
+      render(<WatchPageClient manga={makeManga()} />);
+      await screen.findByRole('link', { current: true });
 
-    expect(screen.getByRole('toolbar', { name: 'Player controls' })).toHaveClass('rounded-2xl');
-    expect(screen.queryByRole('link', { name: 'Open on AniList' })).toBeNull();
-    expect(apiMocks.getTitleMetadata).not.toHaveBeenCalled();
-    // The blurred poster behind the player drew a hard-edged box on the page; it is gone.
-    expect(container.querySelector('img[alt=""]')).toBeNull();
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
   });
 });

@@ -71,7 +71,10 @@ export function LibraryFilterMenu({
           <SlidersHorizontal className="h-4 w-4" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="max-h-[70vh] w-80 overflow-y-auto">
+      <PopoverContent
+        align="end"
+        className="max-h-[min(70vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
+      >
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-sm font-semibold">Filters</h2>
           <button

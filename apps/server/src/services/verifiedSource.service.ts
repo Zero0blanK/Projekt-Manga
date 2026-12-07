@@ -12,6 +12,7 @@ import type {
   SourceCapabilities,
   SourceCataloguePage,
   SourcePageRequest,
+  EpisodeStreamFetchOptions,
   EpisodeStreams,
 } from '@projekt-manga/types';
 import { sourceKind, type ContentKind } from '@projekt-manga/types';
@@ -316,16 +317,24 @@ const getEpisodeStreams = (
   source_id: string,
   episode_id: string,
   manga_slug?: string,
+  options?: EpisodeStreamFetchOptions,
 ): Promise<EpisodeStreams> =>
   call(source_id, 'browse', async (source, parse) => {
     if (source.kind !== 'anime') {
       throw new ValidationError('This source serves manga chapters, not episode streams.');
     }
-    return parse(
-      sourceEpisodeStreamsSchema,
-      await source.fetchEpisodeStreams(episode_id, manga_slug),
-      'fetchEpisodeStreams',
-    );
+    const raw = await source.fetchEpisodeStreams(episode_id, manga_slug, options);
+    if (raw && typeof raw === 'object' && Array.isArray(raw.streams) && raw.streams.length === 0) {
+      // A source returning 0 playable streams is a real "no working servers/hosters" outcome,
+      // not a corrupt schema payload — surface a clean 404 message instead of raw Zod JSON.
+      throw Object.assign(
+        new NotFoundError(
+          'No playable streams were found for this episode. Try another source or retry later.',
+        ),
+        { code: 'NOT_FOUND' as const },
+      );
+    }
+    return parse(sourceEpisodeStreamsSchema, raw, 'fetchEpisodeStreams');
   });
 
 const getFilters = (source_id: string): Promise<MangaFilter[]> =>

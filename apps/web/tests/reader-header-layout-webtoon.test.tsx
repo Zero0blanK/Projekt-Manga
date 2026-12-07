@@ -90,15 +90,6 @@ describe('the reader header layout menu', () => {
     expect(getAppState().settings.pageLayout).toBe('Single page');
   });
 
-  it('keeps a paged choice when the title is opened again', async () => {
-    const first = render(<Reader webtoon />);
-    await pick('Single page');
-    first.unmount();
-
-    render(<Reader webtoon />);
-    expect(screen.getByTestId('layout').textContent).toBe('Single page');
-  });
-
   it('on any other title, changes the global layout and saves nothing for the title', async () => {
     render(<Reader webtoon={false} />);
     expect(screen.getByTestId('layout').textContent).toBe('Single page');

@@ -400,11 +400,17 @@ export async function transcodeStreamAudioToMp4Opus(
   const stdin = child.stdin;
   const stdout = child.stdout;
   let cleaned = false;
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseTranscodeSlot();
+  };
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    releaseTranscodeSlot();
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     input.unpipe(stdin);
     if (!input.destroyed) input.destroy();
@@ -422,8 +428,9 @@ export async function transcodeStreamAudioToMp4Opus(
   input.on('error', () => {
     if (!stdin.destroyed) stdin.end();
   });
-  child.on('error', () => cleanup());
-  child.on('close', () => {
+  child.once('error', () => cleanup());
+  child.once('close', () => {
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });
 
@@ -447,6 +454,7 @@ export async function transcodeFileAudioToMp4Opus(
   if (signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
+  if (!tryAcquireTranscodeSlot()) return null;
 
   let child: ChildProcess;
   try {
@@ -477,20 +485,29 @@ export async function transcodeFileAudioToMp4Opus(
       { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     );
   } catch {
+    releaseTranscodeSlot();
     return null;
   }
 
   if (!child.stdout) {
     killFfmpegProcess(child);
+    releaseTranscodeSlot();
     return null;
   }
 
   const stdout = child.stdout;
   let cleaned = false;
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseTranscodeSlot();
+  };
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     if (!stdout.destroyed) stdout.destroy();
     killFfmpegProcess(child);
@@ -499,8 +516,9 @@ export async function transcodeFileAudioToMp4Opus(
   const onAbort = () => cleanup();
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  child.on('error', () => cleanup());
-  child.on('close', () => {
+  child.once('error', () => cleanup());
+  child.once('close', () => {
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });
 

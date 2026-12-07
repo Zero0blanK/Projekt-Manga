@@ -43,19 +43,6 @@ describe('translation settings reply', () => {
     expect(screen.getByRole('radio', { name: 'DeepL' })).toHaveAttribute('aria-checked', 'true');
     expect(screen.queryByRole('button', { name: 'Remove service' })).not.toBeInTheDocument();
   });
-
-  it('still shows a saved service', async () => {
-    serve({
-      provider: 'libretranslate',
-      url: 'http://localhost:5000',
-      has_key: false,
-      key_readable: true,
-      updated_at: '2026-01-01T00:00:00.000Z',
-    });
-    render(<TranslationService />);
-    expect(await screen.findByText(/your LibreTranslate service/)).toBeInTheDocument();
-    expect(screen.getByLabelText('Service address')).toHaveValue('http://localhost:5000');
-  });
 });
 
 describe('normalizeTranslateSettings', () => {

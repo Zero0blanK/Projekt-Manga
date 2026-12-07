@@ -238,7 +238,7 @@ describe('Shikimori adapter', () => {
       {
         tracker_media_id: '2',
         title: 'Berserk',
-        cover_image_url: 'https://shikimori.io/system/mangas/preview/2.jpg?1',
+        cover_image_url: 'https://shikimori.io/uploads/poster/mangas/2/preview.webp',
       },
       { tracker_media_id: '3', title: 'Без обложки', cover_image_url: null },
     ]);
@@ -271,8 +271,9 @@ describe('Shikimori adapter', () => {
     process.env.SHIKIMORI_CLIENT_ID = 'id';
     process.env.SHIKIMORI_CLIENT_SECRET = 'secret';
     process.env.SHIKIMORI_REDIRECT_URI = 'http://localhost:4000/api/trackers/shikimori/callback';
-    vi.mocked(axios.post).mockReturnValueOnce(ok(shiki.token));
-    vi.mocked(axios.request).mockReturnValueOnce(ok(shiki.whoami));
+    vi.mocked(axios.post)
+      .mockReturnValueOnce(ok(shiki.token))
+      .mockReturnValueOnce(ok(shiki.whoami));
 
     const tokens = await shikimoriTracker.exchangeCode!('code-1', 'verifier');
     expect(tokens).toMatchObject({
@@ -281,6 +282,26 @@ describe('Shikimori adapter', () => {
       tracker_user_id: '4242',
       tracker_username: 'reader',
     });
+  });
+
+  it('updates an existing list entry in place', async () => {
+    vi.mocked(axios.post).mockReturnValueOnce(
+      ok({ data: { currentUser: { id: '4242' }, mangas: [{ userRate: { id: '31337' } }] } }),
+    );
+    vi.mocked(axios.request).mockReturnValueOnce(ok({}));
+    await shikimoriTracker.updateProgress('shiki-access', '2', 301);
+    expect(vi.mocked(axios.request).mock.calls[0][0]).toMatchObject({
+      method: 'patch',
+      url: 'https://shikimori.io/api/v2/user_rates/31337',
+      data: { user_rate: { chapters: 301 } },
+    });
+  });
+
+  it('turns a GraphQL error reply into an upstream error', async () => {
+    vi.mocked(axios.post).mockReturnValueOnce(ok({ errors: [{ message: 'Field is missing' }] }));
+    await expect(shikimoriTracker.getProgress('shiki-access', '2')).rejects.toThrow(
+      /Shikimori API error: Field is missing/,
+    );
   });
 });
 

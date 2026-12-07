@@ -83,7 +83,7 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
     if (customCover) {
       res.setHeader('Cache-Control', coverCacheControl(req, customCover.version));
       const sized = width ? await resizedThumbnail(customCover.path, width) : customCover.path;
-      return res.sendFile(sized, (error) => {
+      return res.sendFile(sized, { dotfiles: 'allow' }, (error) => {
         if (error) next(error);
       });
     }
@@ -103,7 +103,7 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
       if (file) {
         res.setHeader('Cache-Control', coverCacheControl(req, cache.sha256_url ?? ''));
         const sized = width ? await resizedThumbnail(file, width) : file;
-        return res.sendFile(sized, (error) => {
+        return res.sendFile(sized, { dotfiles: 'allow' }, (error) => {
           if (error) next(error);
         });
       }

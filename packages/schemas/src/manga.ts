@@ -32,19 +32,17 @@ const addMangaChapterSchema = z.object({
 
 export const addMangaBodySchema = z.object({
   source: z.string().min(1),
-  // Capped at the length the column used to enforce itself. MariaDB's VARCHAR(255)
-  // truncated or rejected an over-long title; SQLite's TEXT has no length limit at
-  // all, so this schema is now the only thing keeping it bounded.
-  title: z.string().min(1).max(255),
+  // Bounded generously for long light-novel / video titles while still preventing abuse.
+  title: z.string().trim().min(1).max(1000),
   slug: z.string().min(1),
   // The repository defaults a missing author to "Unknown" — mirror that here rather
   // than rejecting the request outright.
   author: z.string().min(1).default('Unknown'),
-  thumbnail_url: z.string().min(1),
+  thumbnail_url: z.string().default(''),
   artist: z.string().optional(),
   description: z.string(),
   genres: z.string(),
-  status: z.string().min(1),
+  status: z.string().default('UNKNOWN'),
   rating: z.number().optional(),
   in_library: z.boolean().optional(),
   chapters: z.array(addMangaChapterSchema).default([]),
@@ -90,7 +88,7 @@ export const mangaStatusSchema = z.enum(['ONGOING', 'COMPLETED', 'HIATUS', 'CANC
  */
 export const updateMangaOverrideBodySchema = z
   .object({
-    title: z.string().trim().min(1).max(255).nullable().optional(),
+    title: z.string().trim().min(1).max(1000).nullable().optional(),
     author: z.string().trim().min(1).max(255).nullable().optional(),
     description: z.string().max(20_000).nullable().optional(),
     status: mangaStatusSchema.nullable().optional(),

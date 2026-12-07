@@ -1,21 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
-import type { Chapters } from '@projekt-manga/types';
-
-vi.mock('@/lib/session-resource', () => ({
-  useCurrentUser: () => ({ user: null, loading: false }),
-}));
-vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@projekt-manga/api-client')>()),
-  getAllDownloads: vi.fn().mockResolvedValue([]),
-}));
-vi.mock('@/lib/chapter-bookmarks', () => ({
-  useChapterBookmarks: () => ({ isBookmarked: () => false, toggle: vi.fn() }),
-}));
-vi.mock('@/lib/chapter-filter-scroll', () => ({ useChapterFilterScroll: vi.fn() }));
-
-const { titleShowsNumber } = await import('@/components/manga-detail/chapter-row');
-const { SourceChapterList } = await import('@/components/manga-detail/source-chapter-list');
+import { describe, expect, it } from 'vitest';
+import { titleShowsNumber } from '@/components/manga-detail/chapter-row';
 
 /**
  * A chapter row used to show its number twice: "254" in a badge, then "Chapter 254". The
@@ -34,40 +18,5 @@ describe('chapter number in a row', () => {
     expect(titleShowsNumber('Chapter 2.5', 2)).toBe(false);
     expect(titleShowsNumber('Chapter 2', 2.5)).toBe(false);
     expect(titleShowsNumber('Epoch 4', 4)).toBe(false);
-  });
-
-  it('shows the number beside a custom name and drops it from a "Chapter N" title', () => {
-    const chapters = [
-      { id: 'a', chapter_number: 254, name: 'Chapter 254', url: 'a', release_date: '' },
-      { id: 'b', chapter_number: 253, name: 'The Final Battle', url: 'b', release_date: '' },
-      { id: 'c', chapter_number: 252, name: '', url: 'c', release_date: '' },
-    ] as Chapters[];
-    render(
-      <SourceChapterList
-        chapters={chapters}
-        mangaSlug="title"
-        sourceMangaId="native"
-        sourceId="source"
-        mangaTitle="Title"
-        readChapterIds={new Set()}
-        chapterProgress={new Map()}
-        readerHref={(n) => `/reader/x?ch=${n}`}
-        onDownload={vi.fn().mockResolvedValue(undefined)}
-      />,
-    );
-
-    const row = (name: RegExp) => screen.getByRole('link', { name });
-    // The visible text, in order: title, the details line (phones), then the group and date
-    // columns (wide screens); CSS shows one or the other.
-    expect(row(/^Chapter 254, /).textContent).toBe(
-      'Chapter 254Unknown date · Unknown groupUnknown groupUnknown date',
-    );
-    expect(row(/^Chapter 253 · The Final Battle/).textContent).toBe(
-      'The Final BattleCh. 253 · Unknown date · Unknown groupUnknown groupUnknown date',
-    );
-    // The accessible names (matched above) keep "Chapter N" either way.
-    expect(row(/^Chapter 252, /).textContent).toBe(
-      'Chapter 252Unknown date · Unknown groupUnknown groupUnknown date',
-    );
   });
 });

@@ -450,36 +450,50 @@ function applyContentSecurityPolicy(webUrl: string): void {
   // and this resolves to the loopback API the renderer never calls directly.
   const apiOrigin = new URL(resolveApiUrl()).origin;
 
-  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    // Header names arrive in whatever case the server used. Dropping any existing CSP
-    // (case-insensitively) keeps a server-sent one from sitting beside ours, where the
-    // browser would enforce both.
-    const responseHeaders = Object.fromEntries(
-      Object.entries(details.responseHeaders ?? {}).filter(
-        ([name]) => name.toLowerCase() !== 'content-security-policy',
-      ),
-    );
-    callback({
-      responseHeaders: {
-        ...responseHeaders,
-        'Content-Security-Policy': [
-          `default-src 'self' ${origin}`,
-          `script-src 'self' ${origin} 'unsafe-inline' 'unsafe-eval'`,
-          `style-src 'self' ${origin} 'unsafe-inline'`,
-          `img-src 'self' ${origin} ${apiOrigin} data: blob:`,
-          `font-src 'self' ${origin} data:`,
-          // Deliberately broader than the other directives: not scoped to 'self'/${origin}/
-          // ${apiOrigin}. Could likely be narrowed to those plus ws:/wss: (for HMR), but
-          // that needs a test that nothing else depends on the wider allowance.
-          `connect-src 'self' ${origin} http: https: ws: wss:`,
-          `media-src 'self' ${origin} ${apiOrigin} data: blob:`,
-          `worker-src 'self' ${origin} blob:`,
-          `frame-src 'none'`,
-          `object-src 'none'`,
-        ].join('; '),
-      },
-    });
-  });
+  session.defaultSession.webRequest.onHeadersReceived(
+    { urls: [`${origin}/*`] },
+    (details, callback) => {
+      // Preserve stricter server-sent sandbox CSPs (e.g., untrusted SVG extension icons or
+      // proxied media responses) so the app CSP never widens them with script-src/unsafe-eval.
+      const existingCsp = Object.entries(details.responseHeaders ?? {})
+        .filter(([name]) => name.toLowerCase() === 'content-security-policy')
+        .flatMap(([, values]) => values)
+        .join('; ');
+      if (/\bsandbox\b/i.test(existingCsp) || /\bdefault-src\s+'none'/i.test(existingCsp)) {
+        callback({ responseHeaders: details.responseHeaders });
+        return;
+      }
+
+      // Header names arrive in whatever case the server used. Dropping any existing CSP
+      // (case-insensitively) keeps a server-sent one from sitting beside ours, where the
+      // browser would enforce both.
+      const responseHeaders = Object.fromEntries(
+        Object.entries(details.responseHeaders ?? {}).filter(
+          ([name]) => name.toLowerCase() !== 'content-security-policy',
+        ),
+      );
+      callback({
+        responseHeaders: {
+          ...responseHeaders,
+          'Content-Security-Policy': [
+            `default-src 'self' ${origin}`,
+            `script-src 'self' ${origin} 'unsafe-inline' 'unsafe-eval'`,
+            `style-src 'self' ${origin} 'unsafe-inline'`,
+            `img-src 'self' ${origin} ${apiOrigin} data: blob:`,
+            `font-src 'self' ${origin} data:`,
+            // Deliberately broader than the other directives: not scoped to 'self'/${origin}/
+            // ${apiOrigin}. Could likely be narrowed to those plus ws:/wss: (for HMR), but
+            // that needs a test that nothing else depends on the wider allowance.
+            `connect-src 'self' ${origin} http: https: ws: wss:`,
+            `media-src 'self' ${origin} ${apiOrigin} data: blob:`,
+            `worker-src 'self' ${origin} blob:`,
+            `frame-src 'none'`,
+            `object-src 'none'`,
+          ].join('; '),
+        },
+      });
+    },
+  );
 }
 
 /**

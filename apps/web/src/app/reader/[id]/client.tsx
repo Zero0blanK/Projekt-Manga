@@ -859,7 +859,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
         {chaptersError && (
           <div
             role="alert"
-            className="fixed inset-x-4 top-20 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white"
+            className="fixed inset-x-4 top-28 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white sm:top-24"
           >
             Couldn&apos;t load the chapter list.
             <button
@@ -898,7 +898,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
         {pagesError && !missingChapter && effectiveLayout !== 'Long strip' && (
           <div
             role="alert"
-            className="fixed inset-x-4 top-20 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white"
+            className="fixed inset-x-4 top-28 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white sm:top-24"
           >
             Couldn&apos;t load this chapter&apos;s pages.
             <button

@@ -79,6 +79,33 @@ export function pendingProgressWrites(): PendingWrite[] {
   return store?.read() ?? [];
 }
 
+let lastTimestamp = 0;
+function nextTimestamp(): number {
+  const now = Date.now();
+  lastTimestamp = now > lastTimestamp ? now : lastTimestamp + 1;
+  return lastTimestamp;
+}
+
+const keyLocks = new Map<string, Promise<void>>();
+async function withKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const prior = keyLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = prior.then(() => next);
+  keyLocks.set(key, tail);
+  await prior;
+  try {
+    return await work();
+  } finally {
+    release();
+    if (keyLocks.get(key) === tail) {
+      keyLocks.delete(key);
+    }
+  }
+}
+
 function save(entry: Omit<PendingWrite, 'owner' | 'at'>): boolean {
   if (!store) return false;
   const owner = store.owner();
@@ -90,18 +117,17 @@ function save(entry: Omit<PendingWrite, 'owner' | 'at'>): boolean {
     body.time_read = (Number(body.time_read) || 0) + prior.body.time_read;
   }
   const next = entries.filter((e) => !(e.key === entry.key && e.owner === owner));
-  next.push({ ...entry, body, owner, at: Date.now() });
+  next.push({ ...entry, body, owner, at: nextTimestamp() });
   store.write(next);
   changed();
   return true;
 }
 
-/** A write for `key` reached the server: an older queued one for it is superseded. */
-function superseded(key: string) {
-  if (!store) return;
-  const owner = store.owner();
+/** A write for `key` reached the server: remove queued writes at or older than `sentAt`. */
+function superseded(key: string, owner: string | null, sentAt: number) {
+  if (!store || owner === null) return;
   const entries = store.read();
-  const next = entries.filter((e) => !(e.key === key && e.owner === owner));
+  const next = entries.filter((e) => !(e.key === key && e.owner === owner && e.at <= sentAt));
   if (next.length !== entries.length) {
     store.write(next);
     changed();
@@ -116,27 +142,29 @@ export async function sendOrKeep<T>(
   entry: Omit<PendingWrite, 'owner' | 'at'>,
   queued: T,
 ): Promise<T> {
-  // If a prior cumulative `time_read` write is queued for this key, fold its pending
-  // seconds into this online request so superseding the queue never loses offline watch/read time.
-  let body = entry.body;
-  if (store && typeof entry.body.time_read === 'number') {
-    const owner = store.owner();
-    const prior =
-      owner !== null
-        ? store.read().find((e) => e.key === entry.key && e.owner === owner)
-        : undefined;
-    if (prior && typeof prior.body.time_read === 'number' && prior.body.time_read > 0) {
-      body = { ...entry.body, time_read: entry.body.time_read + prior.body.time_read };
+  return withKeyLock(entry.key, async () => {
+    const owner = store?.owner() ?? null;
+    const sentAt = nextTimestamp();
+    // If a prior cumulative `time_read` write is queued for this key, fold its pending
+    // seconds into this online request so superseding the queue never loses offline watch/read time.
+    let body = entry.body;
+    if (store && owner !== null && typeof entry.body.time_read === 'number') {
+      const prior = store
+        .read()
+        .find((e) => e.key === entry.key && e.owner === owner && e.at <= sentAt);
+      if (prior && typeof prior.body.time_read === 'number' && prior.body.time_read > 0) {
+        body = { ...entry.body, time_read: entry.body.time_read + prior.body.time_read };
+      }
     }
-  }
-  try {
-    const result = await request<T>(entry.path, { method: 'POST', body });
-    superseded(entry.key);
-    return result;
-  } catch (error) {
-    if (isUnreachable(error) && save(entry)) return queued;
-    throw error;
-  }
+    try {
+      const result = await request<T>(entry.path, { method: 'POST', body });
+      superseded(entry.key, owner, sentAt);
+      return result;
+    } catch (error) {
+      if (isUnreachable(error) && save(entry)) return queued;
+      throw error;
+    }
+  });
 }
 
 let flushing: Promise<{ sent: number; remaining: number }> | null = null;
@@ -157,27 +185,31 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
         .filter((e) => e.owner === owner)
         .sort((a, b) => a.at - b.at);
       for (const entry of mine) {
-        // Re-check the live store right before sending: if a newer online write already
-        // superseded or updated this key while an earlier entry was flushing, skip it so
-        // stale progress can never overwrite newer server state.
-        const stillCurrent = store
-          .read()
-          .some((e) => e.key === entry.key && e.owner === owner && e.at === entry.at);
-        if (!stillCurrent) continue;
-        try {
-          await request(entry.path, { method: 'POST', body: entry.body });
-          sent++;
-        } catch (error) {
-          if (isUnreachable(error) || (error instanceof ApiError && error.status === 401)) {
-            break;
+        const outcome = await withKeyLock(entry.key, async () => {
+          // Re-check the live store right before sending: if a newer online write already
+          // superseded or updated this key while an earlier entry was flushing, skip it so
+          // stale progress can never overwrite newer server state.
+          const stillCurrent = store!
+            .read()
+            .some((e) => e.key === entry.key && e.owner === owner && e.at === entry.at);
+          if (!stillCurrent) return 'skip' as const;
+          try {
+            await request(entry.path, { method: 'POST', body: entry.body });
+            sent++;
+          } catch (error) {
+            if (isUnreachable(error) || (error instanceof ApiError && error.status === 401)) {
+              return 'stop' as const;
+            }
           }
-        }
-        // Sent or refused: either way it leaves, unless a newer write replaced it meanwhile.
-        const now = store.read();
-        store.write(
-          now.filter((e) => !(e.key === entry.key && e.owner === owner && e.at === entry.at)),
-        );
-        changed();
+          // Sent or refused: either way it leaves, unless a newer write replaced it meanwhile.
+          const now = store!.read();
+          store!.write(
+            now.filter((e) => !(e.key === entry.key && e.owner === owner && e.at === entry.at)),
+          );
+          changed();
+          return 'continue' as const;
+        });
+        if (outcome === 'stop') break;
       }
       return { sent, remaining: store.read().filter((e) => e.owner === owner).length };
     } finally {

@@ -258,6 +258,7 @@ export function DiscoverBrowsePage({
     hasMore,
     nextCursor,
     loadMoreError,
+    loadMoreStalled,
     retryLoadMore,
     loadMore,
     error,
@@ -395,7 +396,9 @@ export function DiscoverBrowsePage({
         title={query ? `Results for “${query}”` : (activeSortLabel ?? defaultTitle)}
         description={
           <>
-            {loading ? 'Loading…' : `${items.length}${hasMore ? '+' : ''} titles`}
+            {loading
+              ? 'Loading…'
+              : `${items.length}${hasMore && !loadMoreStalled ? '+' : ''} titles`}
             {active ? ` on ${active.name}` : ''}
           </>
         }
@@ -630,7 +633,7 @@ export function DiscoverBrowsePage({
 
         <div ref={sentinelRef} className="h-1" />
 
-        {hasMore && (
+        {hasMore && !loadMoreStalled && (
           <div className="mt-10 flex justify-center">
             <button
               type="button"
@@ -647,7 +650,7 @@ export function DiscoverBrowsePage({
           </div>
         )}
 
-        {!hasMore && items.length > 0 && (
+        {(!hasMore || loadMoreStalled) && items.length > 0 && (
           <p className="mt-10 text-center text-xs text-muted-foreground">
             End of results — {items.length} titles.
           </p>

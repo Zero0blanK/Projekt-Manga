@@ -224,8 +224,9 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
       />,
     );
 
-    const select = screen.getByLabelText('Move titles to');
-    await user.selectOptions(select, 'shelf:completed');
+    await user.click(screen.getByLabelText('Move titles to'));
+    expect(screen.queryByRole('menuitem', { name: 'Library (no shelf)' })).toBeNull();
+    await user.click(await screen.findByRole('menuitem', { name: 'Completed' }));
     await user.click(screen.getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
@@ -252,7 +253,8 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
       />,
     );
 
-    await user.selectOptions(screen.getByLabelText('Move titles to'), 'category:Keepers');
+    await user.click(screen.getByLabelText('Move titles to'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Keepers' }));
     await user.click(screen.getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
@@ -289,6 +291,24 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
     expect(getAppState().categoryMembersByKind.manga.Fragile).toContain('m1');
   });
 
+  it('blocks deletion when titles exist and no other shelf or category is available', () => {
+    render(
+      <CategoryDeleteDialog
+        open
+        onOpenChange={vi.fn()}
+        kind="manga"
+        target={{ type: 'shelf', status: 'reading', label: 'Reading' }}
+        affectedIds={['m1']}
+        availableShelves={[]}
+        availableCategories={[]}
+        onDeleted={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByLabelText('Move titles to')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Migrate & delete' })).toBeDisabled();
+  });
+
   it('supports editing and migrating-before-deleting a default shelf from FilterPills', async () => {
     const user = userEvent.setup();
     mockLibrary.current = [makeTitle('m1'), makeTitle('m2')];
@@ -298,12 +318,18 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
 
     render(<FilterPills filter="plan" onChange={onChange} kind="manga" />);
 
-    expect(screen.getByRole('button', { name: /Backlog/ })).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Delete shelf' }));
+    const backlogPill = screen.getByRole('button', { name: /Backlog/ });
+    expect(backlogPill).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Rename shelf' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Delete shelf' })).toBeNull();
+
+    fireEvent.contextMenu(backlogPill, { clientX: 16, clientY: 16 });
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
 
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete "Backlog"?' });
     expect(within(dialog).getByText(/1 title is currently in “Backlog”/)).toBeInTheDocument();
-    await user.selectOptions(within(dialog).getByLabelText('Move titles to'), 'shelf:reading');
+    await user.click(within(dialog).getByLabelText('Move titles to'));
+    await user.click(await screen.findByRole('menuitem', { name: 'Reading' }));
     await user.click(within(dialog).getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('all'));

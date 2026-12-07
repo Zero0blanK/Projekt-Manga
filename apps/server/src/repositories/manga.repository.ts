@@ -167,8 +167,21 @@ const getManga = async (options: GetMangaOptions) => {
 /** Per-account equivalent of getManga: membership comes from user_library instead of
  * manga.in_library, and unread_count is computed from user_chapter_state instead of the
  * shared chapter.is_read column. Returns the same shape as withListingCounts. */
-const getMangaForUser = async (user_id: string, options: GetMangaOptions) => {
+const getMangaForUser = async (
+  user_id: string,
+  options: GetMangaOptions & { categoryId?: string },
+) => {
   const membershipFilter = { some: { user_id, deleted_at: null } };
+  const where: Prisma.mangaWhereInput = {
+    user_library: membershipFilter,
+    ...(options.categoryId
+      ? {
+          user_manga_category: {
+            some: { user_id, category_id: options.categoryId, deleted_at: null },
+          },
+        }
+      : {}),
+  };
   const orderBy = [resolveOrderBy(options), { id: 'asc' as const }];
   const [mangaPages, readCounts] = await Promise.all([
     (async () => {
@@ -177,7 +190,7 @@ const getMangaForUser = async (user_id: string, options: GetMangaOptions) => {
       for (let skip = options.offset ?? 0; pages.length < wanted;) {
         const take = Math.min(USER_LIBRARY_QUERY_BATCH_SIZE, wanted - pages.length);
         const page = await prisma.manga.findMany({
-          where: { user_library: membershipFilter },
+          where,
           orderBy,
           skip,
           take,
@@ -206,19 +219,38 @@ const getMangaForUser = async (user_id: string, options: GetMangaOptions) => {
       }
       return pages;
     })(),
-    prisma.$queryRaw<Array<{ manga_id: string; read_count: number | bigint }>>(Prisma.sql`
-      SELECT c.manga_id, COUNT(s.chapter_id) AS read_count
-      FROM chapters AS c
-      INNER JOIN user_library AS ul
-        ON ul.manga_id = c.manga_id
-        AND ul.user_id = ${user_id}
-        AND ul.deleted_at IS NULL
-      INNER JOIN user_chapter_state AS s
-        ON s.chapter_id = c.id
-        AND s.user_id = ${user_id}
-        AND s.is_read = 1
-      GROUP BY c.manga_id
-    `),
+    options.categoryId
+      ? prisma.$queryRaw<Array<{ manga_id: string; read_count: number | bigint }>>(Prisma.sql`
+          SELECT c.manga_id, COUNT(s.chapter_id) AS read_count
+          FROM chapters AS c
+          INNER JOIN user_library AS ul
+            ON ul.manga_id = c.manga_id
+            AND ul.user_id = ${user_id}
+            AND ul.deleted_at IS NULL
+          INNER JOIN user_manga_category AS umc
+            ON umc.manga_id = c.manga_id
+            AND umc.user_id = ${user_id}
+            AND umc.category_id = ${options.categoryId}
+            AND umc.deleted_at IS NULL
+          INNER JOIN user_chapter_state AS s
+            ON s.chapter_id = c.id
+            AND s.user_id = ${user_id}
+            AND s.is_read = 1
+          GROUP BY c.manga_id
+        `)
+      : prisma.$queryRaw<Array<{ manga_id: string; read_count: number | bigint }>>(Prisma.sql`
+          SELECT c.manga_id, COUNT(s.chapter_id) AS read_count
+          FROM chapters AS c
+          INNER JOIN user_library AS ul
+            ON ul.manga_id = c.manga_id
+            AND ul.user_id = ${user_id}
+            AND ul.deleted_at IS NULL
+          INNER JOIN user_chapter_state AS s
+            ON s.chapter_id = c.id
+            AND s.user_id = ${user_id}
+            AND s.is_read = 1
+          GROUP BY c.manga_id
+        `),
   ]);
 
   const readCountByManga = new Map(readCounts.map((row) => [row.manga_id, Number(row.read_count)]));
@@ -239,33 +271,13 @@ const getMangaForUser = async (user_id: string, options: GetMangaOptions) => {
 };
 
 /** Per-account equivalent of getMangaByCategoryId: resolves manga ids via the private
- * user_manga_category join instead of the shared manga_category table. */
+ * user_manga_category join directly in SQLite so filtering and pagination stay native. */
 const getMangaByCategoryIdForUser = async (
   user_id: string,
   category_id: string,
   options: GetMangaOptions,
 ) => {
-  const assignments = await prisma.user_manga_category.findMany({
-    where: { user_id, category_id, deleted_at: null },
-    select: { manga_id: true },
-  });
-  if (assignments.length === 0) {
-    return [];
-  }
-
-  // Filter category membership BEFORE applying offset/limit pagination so pages are never
-  // truncated or empty when the user has titles outside this category.
-  const members = new Set(assignments.map((a) => a.manga_id));
-  const library = await getMangaForUser(user_id, {
-    ...options,
-    offset: undefined,
-    limit: undefined,
-  });
-  const filtered = library.filter((manga) => members.has(manga.id));
-  const start = options.offset ?? 0;
-  return options.limit !== undefined
-    ? filtered.slice(start, start + options.limit)
-    : filtered.slice(start);
+  return getMangaForUser(user_id, { ...options, categoryId: category_id });
 };
 
 /** Per-account equivalent of getMangaDetailsById: overlays is_read/is_bookmark/

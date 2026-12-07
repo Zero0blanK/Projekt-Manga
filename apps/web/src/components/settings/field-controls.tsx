@@ -291,11 +291,13 @@ export function TextInput({
   settingKey,
   defaultValue = '',
   placeholder,
+  ariaLabel,
   className = 'w-56',
 }: {
   settingKey: string;
   defaultValue?: string;
   placeholder?: string;
+  ariaLabel?: string;
   className?: string;
 }) {
   const value = useSetting(settingKey, defaultValue) as string;
@@ -303,6 +305,7 @@ export function TextInput({
     <input
       value={value}
       placeholder={placeholder}
+      aria-label={ariaLabel}
       onChange={(e) => actions.setSetting(settingKey, e.target.value)}
       className={`${className} rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60`}
     />

@@ -61,7 +61,11 @@ export function StorageStats() {
   const [orphanNotice, setOrphanNotice] = useState<string | null>(null);
   // Totals are re-read whenever a download finishes, fails or is removed, so they stay in
   // step with the list.
-  const { active, completed } = useDownloadRows();
+  const { active, completed, loading: rowsLoading } = useDownloadRows();
+  const failedCount = rowsLoading
+    ? (stats?.failed ?? 0)
+    : active.filter((row) => row.status === 'failed').length;
+  const completedCount = rowsLoading ? (stats?.completed ?? 0) : completed.length;
   const downloadsKey = `${completed.length}:${active.filter((row) => row.status === 'failed').length}`;
 
   useEffect(() => {
@@ -168,14 +172,14 @@ export function StorageStats() {
       <StatCard
         icon={<CheckCircle2 className="h-4 w-4" />}
         label="Downloaded"
-        value={`${stats?.completed ?? 0}`}
-        sub={`${stats?.completed === 1 ? 'chapter' : 'chapters'} available offline`}
+        value={`${completedCount}`}
+        sub={`${completedCount === 1 ? 'chapter' : 'chapters'} available offline`}
       />
       <StatCard
         icon={<TriangleAlert className="h-4 w-4" />}
         label="Failed"
-        value={`${stats?.failed ?? 0}`}
-        sub="need attention"
+        value={`${failedCount}`}
+        sub={failedCount === 1 ? 'needs attention' : 'need attention'}
       />
       {stats?.freeBytes !== null &&
         stats?.freeBytes !== undefined &&

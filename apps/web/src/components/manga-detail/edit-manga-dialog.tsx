@@ -105,6 +105,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Values | null>(null);
   const [cover, setCover] = useState<{ file: File; preview: string } | null>(null);
+  const [coverLoadError, setCoverLoadError] = useState(false);
   const [removeCover, setRemoveCover] = useState(false);
   const [busy, setBusy] = useState<'save' | 'reset' | null>(null);
   const [anilist, setAnilist] = useState<AniListChoice | undefined>(undefined);
@@ -117,10 +118,11 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
   );
 
   useEffect(() => {
+    setCoverLoadError(false);
     return () => {
       if (cover) URL.revokeObjectURL(cover.preview);
     };
-  }, [cover]);
+  }, [cover, open]);
 
   if (!editable) return null;
   const override = editable.override;
@@ -238,14 +240,15 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
           <div className="space-y-2">
             <div
               className="aspect-[2/3] w-32 overflow-hidden rounded-lg border border-border/60 bg-muted"
-              style={coverPreview ? undefined : { background: manga.color }}
+              style={coverPreview && !coverLoadError ? undefined : { background: manga.color }}
             >
-              {coverPreview && (
+              {coverPreview && !coverLoadError && (
                 // A local object URL or an API route; next/image cannot optimize either.
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={coverPreview}
                   alt="Cover preview"
+                  onError={() => setCoverLoadError(true)}
                   className="h-full w-full object-cover"
                 />
               )}
@@ -294,7 +297,7 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
                   id={id}
                   className={inputClass}
                   value={form.title}
-                  maxLength={255}
+                  maxLength={1000}
                   placeholder={original.title}
                   disabled={busy !== null}
                   onChange={set('title')}

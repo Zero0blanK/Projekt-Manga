@@ -124,12 +124,24 @@ export function foldChapterStateInto(
   if (!from) return;
   if (stored(db, intoId)) {
     foldChapterState(db, intoId, from, at, 'if-changed');
+    const positions = db
+      .prepare(
+        `SELECT MAX(COALESCE(last_position_sec, 0)) AS max_pos
+         FROM chapter_state WHERE chapter_id IN (?, ?)`,
+      )
+      .get(fromId, intoId) as { max_pos?: number } | undefined;
+    if ((positions?.max_pos ?? 0) > 0) {
+      db.prepare(`UPDATE chapter_state SET last_position_sec = ? WHERE chapter_id = ?`).run(
+        positions!.max_pos!,
+        intoId,
+      );
+    }
   } else {
     db.prepare(`UPDATE chapter_state SET chapter_id = ? WHERE chapter_id = ?`).run(intoId, fromId);
   }
 }
 
-/** The reader marking a chapter read or unread. Unread also forgets the saved page. */
+/** The reader marking a chapter read or unread. Unread also forgets the saved page and playback position. */
 export function setChapterRead(
   db: DatabaseSync,
   chapterId: string,
@@ -147,6 +159,11 @@ export function setChapterRead(
     },
     at,
   );
+  if (!isRead) {
+    db.prepare(`UPDATE chapter_state SET last_position_sec = 0 WHERE chapter_id = ?`).run(
+      chapterId,
+    );
+  }
 }
 
 /** The reader turning to a page. A direct edit: paging back moves the saved page back. */

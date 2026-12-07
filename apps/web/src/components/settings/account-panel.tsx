@@ -340,7 +340,11 @@ function SignedInAccount({ email, displayName }: { email: string; displayName: s
       </Field>
       {/* Local-only: there is no PATCH /api/auth/me to update the account's display_name. */}
       <Field label="Display name" hint="Stored on this device only">
-        <TextInput settingKey="displayName" placeholder={displayName || 'Reader'} />
+        <TextInput
+          settingKey="displayName"
+          ariaLabel="Display name"
+          placeholder={displayName || 'Reader'}
+        />
       </Field>
 
       <Group label="Session & security" />
@@ -416,7 +420,7 @@ export function AccountPanel() {
 
         {!userLoading && !user && (
           <Field label="Display name" hint="Shown on this device">
-            <TextInput settingKey="displayName" placeholder="Reader" />
+            <TextInput settingKey="displayName" ariaLabel="Display name" placeholder="Reader" />
           </Field>
         )}
 

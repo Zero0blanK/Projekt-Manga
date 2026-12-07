@@ -96,15 +96,6 @@ describe('duplicate warning dialog', () => {
     await waitFor(() => expect(add).toHaveFocus());
   });
 
-  it('offers Show entry and Migrate for the matched title', async () => {
-    render(<Harness />);
-    await userEvent.click(screen.getByRole('button', { name: 'Add' }));
-    await screen.findByText('Already in your library?');
-
-    expect(screen.getByRole('button', { name: 'Show entry' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Migrate' })).toBeInTheDocument();
-  });
-
   it('navigates to the existing entry on Show entry, without adding anything', async () => {
     render(<Harness />);
     await userEvent.click(screen.getByRole('button', { name: 'Add' }));

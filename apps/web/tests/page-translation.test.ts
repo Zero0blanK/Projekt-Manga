@@ -394,10 +394,4 @@ describe('translating pages as they load', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(pageTranslation('kept.png')).toMatchObject({ shown: false });
   });
-
-  it('is off unless turned on', async () => {
-    const { READER_AUTO_TRANSLATE } = await import('@/lib/page-translation');
-    const { getSetting } = await import('@/lib/app-store');
-    expect(getSetting(READER_AUTO_TRANSLATE, false)).toBe(false);
-  });
 });

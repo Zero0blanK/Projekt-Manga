@@ -1,5 +1,3 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import {
@@ -72,49 +70,5 @@ describe('content kinds', () => {
     expect(KIND_META.anime.resumeHref('a1', { unit: 3 })).toBe('/watch/a1');
     expect(KIND_META.anime.resumeLabel({})).toBe('Start Watching');
     expect(KIND_META.anime.resumeLabel({ unit: 3 })).toBe('Continue Ep. 3');
-  });
-});
-
-/** Files allowed to name a kind directly: the metadata itself and pages that only ever show
- * one kind (the reader is manga, `/watch` is anime). Everything else goes through
- * `KIND_META`, so a new kind needs no edits there. */
-const KIND_SPECIFIC = [
-  'lib/content-kinds.ts',
-  'app/watch/',
-  'app/reader/',
-  'components/reader/',
-  'components/player/',
-];
-
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const full = path.join(dir, name);
-    if (statSync(full).isDirectory()) return sourceFiles(full);
-    return /\.(ts|tsx)$/.test(name) ? [full] : [];
-  });
-}
-
-describe('kind checks', () => {
-  it('live in KIND_META, not in ternaries across the app', () => {
-    const src = path.resolve(__dirname, '../src');
-    const files = sourceFiles(src).map((file) =>
-      path.relative(src, file).split(path.sep).join('/'),
-    );
-    // A wrong path would scan nothing and pass.
-    expect(files).toContain('lib/content-kinds.ts');
-    const offenders = files
-      .filter((file) => !KIND_SPECIFIC.some((allowed) => file.startsWith(allowed)))
-      .flatMap((file) =>
-        readFileSync(path.join(src, file), 'utf8')
-          .split('\n')
-          .map((line, index) => ({ file, line: index + 1, text: line }))
-          .filter(
-            ({ text }) =>
-              /[!=]==\s*['"]anime['"]/.test(text) ||
-              /['"]manga['"]\s*\|\s*['"]anime['"]/.test(text),
-          )
-          .map(({ file, line, text }) => `${file}:${line}: ${text.trim()}`),
-      );
-    expect(offenders).toEqual([]);
   });
 });

@@ -165,6 +165,7 @@ export async function pingTorrServer(
       },
       responseType: 'text',
       proxy: false,
+      maxRedirects: 0,
       validateStatus: () => true,
     });
     if (response.status === 401 || response.status === 403) {
@@ -184,7 +185,7 @@ export async function pingTorrServer(
   } catch (error) {
     throw classifyAxiosError(
       error,
-      `Could not reach TorrServer at ${connection.baseUrl}. Check that TorrServer is running.`,
+      'Could not reach TorrServer. Check that TorrServer is running.',
     );
   }
 }
@@ -266,6 +267,7 @@ export async function addTorrentToTorrServer(
           ...authHeaders(connection),
         },
         proxy: false,
+        maxRedirects: 0,
         validateStatus: () => true,
       },
     );
@@ -297,6 +299,7 @@ export async function addTorrentToTorrServer(
             ...authHeaders(connection),
           },
           proxy: false,
+          maxRedirects: 0,
           validateStatus: () => true,
         },
       );
@@ -308,10 +311,7 @@ export async function addTorrentToTorrServer(
 
     return stat;
   } catch (error) {
-    throw classifyAxiosError(
-      error,
-      `Could not reach TorrServer at ${connection.baseUrl} while resolving torrent`,
-    );
+    throw classifyAxiosError(error, 'Could not reach TorrServer while resolving torrent');
   }
 }
 
@@ -349,6 +349,7 @@ export async function openTorrServerStream(
     signal: options.signal,
     headers,
     proxy: false,
+    maxRedirects: 0,
     validateStatus: () => true,
   };
 

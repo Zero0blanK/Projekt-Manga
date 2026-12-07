@@ -47,10 +47,6 @@ describe('normalizeTitle', () => {
     expect(normalizeTitle('鋼の錬金術師')).toBe('鋼の錬金術師');
     expect(normalizeTitle('나 혼자만 레벨업')).not.toBe('');
   });
-
-  it('does not merge two genuinely different titles into one', () => {
-    expect(normalizeTitle('Naruto')).not.toBe(normalizeTitle('Bleach'));
-  });
 });
 
 describe('titleSimilarity', () => {

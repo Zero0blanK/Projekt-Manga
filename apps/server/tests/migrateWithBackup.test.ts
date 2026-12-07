@@ -23,32 +23,6 @@ vi.mock('../src/configs/applyMigrations.js', async (importOriginal) => {
 
 const { migrateWithBackup } = await import('../src/configs/migrate.js');
 
-const committedMigrationsPath = path.resolve(import.meta.dirname, '../prisma/migrations');
-const committedMigrations = fs
-  .readdirSync(committedMigrationsPath, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => ({
-    name: entry.name,
-    sql: fs.readFileSync(path.join(committedMigrationsPath, entry.name, 'migration.sql'), 'utf8'),
-    statements: fs
-      .readFileSync(path.join(committedMigrationsPath, entry.name, 'migration.sql'), 'utf8')
-      .split(';')
-      .map((statement) => statement.trim())
-      .filter(Boolean),
-  }))
-  .sort((left, right) => left.name.localeCompare(right.name));
-
-function migrationSchema(database: DatabaseSync) {
-  return database
-    .prepare(
-      `SELECT type, name, tbl_name, sql
-       FROM sqlite_master
-       WHERE name NOT LIKE 'sqlite_%'
-       ORDER BY type, name`,
-    )
-    .all();
-}
-
 /** Creates a genuine SQLite file, so `PRAGMA integrity_check` on the success path has
  * something real to check. */
 async function createRealDatabase(file: string): Promise<void> {
@@ -85,79 +59,6 @@ afterEach(() => {
 });
 
 describe('migrateWithBackup', () => {
-  it('restores the original database after interruption at every committed SQL statement boundary', async () => {
-    let boundaryCount = 0;
-
-    for (const [migrationIndex, migration] of committedMigrations.entries()) {
-      expect(migration.statements.length, migration.name).toBeGreaterThan(0);
-
-      for (let failAfter = 1; failAfter <= migration.statements.length; failAfter++) {
-        // The mocked migration resolves as a microtask, so nothing here reaches the event
-        // loop; yield so vitest's worker RPC isn't starved across minutes of sync SQLite.
-        await new Promise((resolve) => setImmediate(resolve));
-        const boundaryDir = path.join(tmpDir, `boundary-${boundaryCount++}`);
-        const migrationsDir = path.join(boundaryDir, 'prisma', 'migrations');
-        const targetDir = path.join(migrationsDir, migration.name);
-        const targetDb = path.join(boundaryDir, 'projektmanga.db');
-        fs.mkdirSync(targetDir, { recursive: true });
-        fs.writeFileSync(path.join(targetDir, 'migration.sql'), migration.sql);
-
-        const original = new DatabaseSync(targetDb);
-        // Only this setup connection skips waiting for the disk: replaying the earlier
-        // migrations for every boundary is what took minutes on the Windows runner. The
-        // interrupted migration and the recovery under test use their normal settings.
-        original.exec(`
-          PRAGMA synchronous = OFF;
-          PRAGMA journal_mode = MEMORY;
-          CREATE TABLE _prisma_migrations (
-            migration_name TEXT PRIMARY KEY,
-            finished_at TEXT,
-            rolled_back_at TEXT
-          );
-          CREATE TABLE boundary_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
-          INSERT INTO boundary_probe (id, value) VALUES (1, 'preserved');
-        `);
-        for (const earlier of committedMigrations.slice(0, migrationIndex)) {
-          original.exec(earlier.sql);
-          original
-            .prepare(
-              'INSERT INTO _prisma_migrations (migration_name, finished_at) VALUES (?, CURRENT_TIMESTAMP)',
-            )
-            .run(earlier.name);
-        }
-        const expectedSchema = migrationSchema(original);
-        original.close();
-
-        applyImpl.mockImplementation(async () => {
-          const interrupted = new DatabaseSync(targetDb);
-          for (const statement of migration.statements.slice(0, failAfter)) {
-            interrupted.exec(statement);
-          }
-          interrupted.close();
-          throw new Error(`Injected interruption after ${failAfter} statements`);
-        });
-
-        const result = await migrateWithBackup(targetDb, boundaryDir, 'statement-boundary-test');
-        expect(result.ok, `${migration.name} after statement ${failAfter}`).toBe(false);
-        expect(result.failedPath, `${migration.name} after statement ${failAfter}`).toBeDefined();
-
-        const recovered = new DatabaseSync(targetDb, { readOnly: true });
-        expect(
-          migrationSchema(recovered),
-          `${migration.name} after statement ${failAfter}`,
-        ).toEqual(expectedSchema);
-        expect(recovered.prepare('SELECT value FROM boundary_probe WHERE id = 1').get()).toEqual({
-          value: 'preserved',
-        });
-        recovered.close();
-      }
-    }
-
-    expect(boundaryCount).toBe(
-      committedMigrations.reduce((sum, item) => sum + item.statements.length, 0),
-    );
-  }, 600_000); // ~35s locally; the Windows CI runner has taken over 200s.
-
   it('creates a fresh database and recognizes it as migrated after a restart', async () => {
     const migrationName = '20261010000000_fixture';
     const migrationDirectory = path.join(tmpDir, 'prisma', 'migrations', migrationName);

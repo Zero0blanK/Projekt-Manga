@@ -291,6 +291,8 @@ export function PagedViewer({
   // retreats flips with reading direction to match the visual page layout.
   const leftAction = rtl ? advance : retreat;
   const rightAction = rtl ? retreat : advance;
+  const leftLabel = rtl ? 'Next' : 'Previous';
+  const rightLabel = rtl ? 'Previous' : 'Next';
   const pointer = useRef<{ x: number; y: number; id: number } | null>(null);
   const performTap = (action: string) => {
     if (action === 'Forward') advance();
@@ -408,7 +410,7 @@ export function PagedViewer({
       <button
         type="button"
         onClick={leftAction}
-        aria-label="Previous"
+        aria-label={leftLabel}
         className="absolute left-6 z-30 grid h-12 w-12 place-items-center rounded-full border border-white/10 bg-black/50 text-white/70 backdrop-blur transition hover:text-white"
       >
         <ChevronLeft className="h-5 w-5" />
@@ -637,7 +639,7 @@ export function PagedViewer({
       <button
         type="button"
         onClick={rightAction}
-        aria-label="Next"
+        aria-label={rightLabel}
         className="absolute right-6 z-30 grid h-12 w-12 place-items-center rounded-full border border-white/10 bg-black/50 text-white/70 backdrop-blur transition hover:text-white"
       >
         <ChevronRight className="h-5 w-5" />

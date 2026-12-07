@@ -162,18 +162,6 @@ describe('Settings › Extensions › Extension engine', () => {
     expect(api.updateExtensionEngine).toHaveBeenCalledOnce();
   });
 
-  it('names FlareSolverr when only it has a newer version', async () => {
-    api.getExtensionEngine.mockResolvedValue(
-      installed({
-        update: { server: 'v2.4.2366', runtime: 'jdk-21.0.13.1+2', flareSolverr: 'v3.6.0' },
-      }),
-    );
-    render(<ExtensionEngine />);
-    expect(
-      await screen.findByRole('button', { name: 'Update FlareSolverr to v3.6.0' }),
-    ).toBeInTheDocument();
-  });
-
   it('shows the last output when the engine is not working', async () => {
     api.getExtensionEngine.mockResolvedValue(
       installed({

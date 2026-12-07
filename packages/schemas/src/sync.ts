@@ -17,6 +17,7 @@ const mangaStateRowSchema = z.object({
   manga_id: z.string().min(1),
   is_bookmarked: z.boolean(),
   shelf_status: z.enum(SHELF_STATUSES).nullable(),
+  score: z.number().int().min(1).max(10).nullable().optional(),
   notification_read: z.boolean(),
   updated_at: z.string().datetime(),
 });
@@ -33,6 +34,7 @@ const chapterStateFields = {
   is_read: z.boolean(),
   is_bookmark: z.boolean(),
   last_page_read: z.number().int().min(0),
+  last_position_sec: z.number().int().min(0).optional(),
   updated_at: z.string().datetime(),
 };
 
@@ -62,7 +64,7 @@ const historyRowSchema = z.object({
   manga_id: z.string().min(1).nullable(),
   manga_slug: z.string().min(1),
   source_manga_id: z.string().min(1).nullable().optional(),
-  title: z.string().max(255).nullable(),
+  title: z.string().max(1000).nullable(),
   thumbnail_url: z.string().nullable(),
   // Null for a title-level entry. Older clients send the chapter's row id as
   // `chapter_id` instead; the server translates it.

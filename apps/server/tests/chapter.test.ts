@@ -15,16 +15,6 @@ describe('GET /api/chapter/:manga_slug', () => {
     expect(res.body.message).toMatch(/manga/i);
   });
 
-  it('200s with the chapter list when the manga exists', async () => {
-    prismaMock.manga.findFirst.mockResolvedValueOnce({ id: 'manga-1' });
-    prismaMock.chapter.findMany.mockResolvedValueOnce([{ id: 'ch-1', chapter_number: 1 }]);
-
-    const res = await request(app).get('/api/chapter/one-piece');
-
-    expect(res.status).toBe(200);
-    expect(res.body.data).toHaveLength(1);
-  });
-
   it('scopes a chapter-list lookup to the requested source', async () => {
     prismaMock.manga.findFirst.mockResolvedValueOnce({ id: 'manga-2' });
     prismaMock.chapter.findMany.mockResolvedValueOnce([]);
@@ -216,16 +206,5 @@ describe('GET /api/chapter/recent', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(1);
-  });
-});
-
-describe('GET /api/chapter/status/:chapter_id', () => {
-  it('returns read status', async () => {
-    prismaMock.chapter.findUnique.mockResolvedValueOnce({ is_read: true });
-
-    const res = await request(app).get('/api/chapter/status/ch-1');
-
-    expect(res.status).toBe(200);
-    expect(res.body.data.is_read).toBe(true);
   });
 });

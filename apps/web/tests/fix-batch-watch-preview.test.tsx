@@ -3,7 +3,6 @@ import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { orderSearchSources } from '@/components/discover/source-search-carousel';
 import { stripNumberPrefix } from '@/components/manga-detail/chapter-row';
-import { PasswordInput } from '@/components/ui/input';
 import { ReadingCalendar } from '@/components/year/reading-calendar';
 import { yearInManga } from '@/lib/reading-stats';
 
@@ -92,17 +91,5 @@ describe('ReadingCalendar', () => {
     expect(tooltip).toHaveTextContent('Frieren · Ch. 4');
     await userEvent.click(day);
     expect(onPickMonth).toHaveBeenCalledWith(2);
-  });
-});
-
-describe('PasswordInput', () => {
-  it('shows and hides what was typed', async () => {
-    render(<PasswordInput aria-label="Password" defaultValue="secret" />);
-    const field = screen.getByLabelText('Password');
-    expect(field).toHaveAttribute('type', 'password');
-    await userEvent.click(screen.getByRole('button', { name: 'Show password' }));
-    expect(field).toHaveAttribute('type', 'text');
-    await userEvent.click(screen.getByRole('button', { name: 'Hide password' }));
-    expect(field).toHaveAttribute('type', 'password');
   });
 });

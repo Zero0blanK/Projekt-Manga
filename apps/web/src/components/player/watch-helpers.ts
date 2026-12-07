@@ -1,11 +1,8 @@
 import type { MangaChapterRecord } from '@projekt-manga/api-client';
-import type { EpisodeStream } from '@projekt-manga/types';
+import type { EpisodeStream, EpisodeStreams } from '@projekt-manga/types';
 import { KIND_META } from '@/lib/content-kinds';
 import { watchHref } from '@/lib/watch';
 import { stripNumberPrefix } from '@/components/manga-detail/chapter-row';
-
-/** Settings › Appearance › Watch page layout: `Panels` (the default) or `Classic`. */
-export const WATCH_LAYOUT_SETTING = 'watchPageLayout';
 
 /** Maximum episodes per page in the watch rail before the range selector appears. */
 export const EPISODE_CHUNK_SIZE = 50;
@@ -517,6 +514,64 @@ export function labelStreamEntries(
 
 export function labelStreams(streams: readonly EpisodeStream[]): LabeledStream[] {
   return labelStreamEntries(streams.map((stream, index) => ({ stream, index })));
+}
+
+function decodeProxyTicketUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url, 'http://ticket.invalid');
+    const token = parsed.searchParams.get('t');
+    if (!token) return null;
+    const payload = token.split('.')[0];
+    if (!payload) return null;
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded)) as { url?: unknown };
+    return typeof decoded.url === 'string' && decoded.url ? decoded.url : null;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalStreamKey(stream: EpisodeStream): string {
+  const rawUrl = decodeProxyTicketUrl(stream.url) ?? stream.url;
+  return `${rawUrl}\0${stream.quality ?? ''}`;
+}
+
+/**
+ * Merges a background full-mirror fetch into an already-playing fast-start stream list
+ * without changing existing entries or indices (so `<EpisodePlayer>` keeps playing without
+ * reloading, while new servers and subtitles appear in the server selector).
+ */
+export function mergeEpisodeStreams(
+  current: EpisodeStreams,
+  incoming: EpisodeStreams,
+): EpisodeStreams {
+  const seenStreams = new Set(current.streams.map(canonicalStreamKey));
+  const mergedStreams = [...current.streams];
+  for (const stream of incoming.streams) {
+    const key = canonicalStreamKey(stream);
+    if (seenStreams.has(key)) continue;
+    seenStreams.add(key);
+    mergedStreams.push(stream);
+  }
+
+  const existingSubs = current.subtitles ?? [];
+  const incomingSubs = incoming.subtitles ?? [];
+  const seenSubs = new Set(
+    existingSubs.map((sub) => `${decodeProxyTicketUrl(sub.url) ?? sub.url}\0${sub.lang}`),
+  );
+  const mergedSubs = [...existingSubs];
+  for (const sub of incomingSubs) {
+    const key = `${decodeProxyTicketUrl(sub.url) ?? sub.url}\0${sub.lang}`;
+    if (seenSubs.has(key)) continue;
+    seenSubs.add(key);
+    mergedSubs.push(sub);
+  }
+
+  return {
+    streams: mergedStreams,
+    subtitles: mergedSubs,
+  };
 }
 
 /** True when keyboard shortcuts should be ignored because the user is typing in a field. */

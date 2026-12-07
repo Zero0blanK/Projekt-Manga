@@ -22,11 +22,11 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
+import { SelectMenu, type SelectMenuOption } from '@/components/ui/select-menu';
 
 export type CategoryDeleteTarget =
   { type: 'category'; name: string } | { type: 'shelf'; status: ShelfStatus; label: string };
 
-const NONE_DEST = 'none';
 const SHELF_DEST_PREFIX = 'shelf:';
 const CATEGORY_DEST_PREFIX = 'category:';
 
@@ -41,17 +41,17 @@ function encodeCategoryDest(name: string): string {
 function decodeDestination(
   encoded: string,
   availableShelves: Array<{ value: ShelfStatus; label: string }>,
-): { destination: MigrationDestination; label: string } {
-  if (encoded === NONE_DEST) {
-    return { destination: { type: 'shelf', status: null }, label: 'Library (no shelf)' };
-  }
+): { destination: MigrationDestination; label: string } | null {
   if (encoded.startsWith(SHELF_DEST_PREFIX)) {
     const status = encoded.slice(SHELF_DEST_PREFIX.length) as ShelfStatus;
     const shelfLabel = availableShelves.find((s) => s.value === status)?.label ?? status;
     return { destination: { type: 'shelf', status }, label: shelfLabel };
   }
-  const name = encoded.slice(CATEGORY_DEST_PREFIX.length);
-  return { destination: { type: 'category', name }, label: name };
+  if (encoded.startsWith(CATEGORY_DEST_PREFIX)) {
+    const name = encoded.slice(CATEGORY_DEST_PREFIX.length);
+    return { destination: { type: 'category', name }, label: name };
+  }
+  return null;
 }
 
 export function CategoryDeleteDialog({
@@ -83,8 +83,25 @@ export function CategoryDeleteDialog({
   const defaultDest = useMemo(() => {
     if (availableShelves.length > 0) return encodeShelfDest(availableShelves[0].value);
     if (availableCategories.length > 0) return encodeCategoryDest(availableCategories[0]);
-    return NONE_DEST;
+    return '';
   }, [availableShelves, availableCategories]);
+
+  const destinationOptions = useMemo<SelectMenuOption[]>(
+    () => [
+      ...availableShelves.map((shelf) => ({
+        value: encodeShelfDest(shelf.value),
+        label: shelf.label,
+        group: 'Shelves',
+      })),
+      ...availableCategories.map((category) => ({
+        value: encodeCategoryDest(category),
+        label: category,
+        group: 'Custom categories',
+      })),
+    ],
+    [availableShelves, availableCategories],
+  );
+  const canMigrate = destinationOptions.length > 0;
 
   const [selectedDest, setSelectedDest] = useState(defaultDest);
   const [migrating, setMigrating] = useState(false);
@@ -121,7 +138,9 @@ export function CategoryDeleteDialog({
       return;
     }
 
-    const { destination, label: destLabel } = decodeDestination(selectedDest, availableShelves);
+    const decoded = decodeDestination(selectedDest, availableShelves);
+    if (!decoded) return;
+    const { destination, label: destLabel } = decoded;
     setMigrating(true);
     try {
       await migrateTitlesDestination(affectedIds, destination, resolvedKind, {
@@ -157,45 +176,28 @@ export function CategoryDeleteDialog({
           <AlertDialogTitle>Delete &quot;{label}&quot;?</AlertDialogTitle>
           <AlertDialogDescription>
             {hasTitles
-              ? `${affectedIds.length} ${affectedIds.length === 1 ? 'title is' : 'titles are'} currently in “${label}”. Choose where to move them before deleting:`
+              ? canMigrate
+                ? `${affectedIds.length} ${affectedIds.length === 1 ? 'title is' : 'titles are'} currently in “${label}”. Choose where to move them before deleting:`
+                : `${affectedIds.length} ${affectedIds.length === 1 ? 'title is' : 'titles are'} currently in “${label}”. Create another category or restore a default shelf in Settings › Library before deleting this one.`
               : target?.type === 'shelf'
                 ? 'This hides the default shelf from your library. You can restore default shelves anytime in Settings › Library.'
                 : 'This removes the category and its title assignments. This can’t be undone.'}
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        {hasTitles && (
+        {hasTitles && canMigrate && (
           <div className="space-y-1.5">
             <label htmlFor={selectId} className="block text-xs font-medium text-foreground">
               Move titles to
             </label>
-            <select
+            <SelectMenu
               id={selectId}
               value={selectedDest}
               disabled={migrating}
-              onChange={(event) => setSelectedDest(event.target.value)}
-              className="flex h-9 w-full rounded-lg border border-border bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary/60 disabled:opacity-50"
-            >
-              {availableShelves.length > 0 && (
-                <optgroup label="Shelves">
-                  {availableShelves.map((shelf) => (
-                    <option key={shelf.value} value={encodeShelfDest(shelf.value)}>
-                      {shelf.label}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              {availableCategories.length > 0 && (
-                <optgroup label="Custom categories">
-                  {availableCategories.map((category) => (
-                    <option key={category} value={encodeCategoryDest(category)}>
-                      {category}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <option value={NONE_DEST}>Library (no shelf)</option>
-            </select>
+              onChange={setSelectedDest}
+              options={destinationOptions}
+              className="h-9 w-full text-sm"
+            />
           </div>
         )}
 
@@ -204,7 +206,7 @@ export function CategoryDeleteDialog({
           <Button
             type="button"
             variant="destructive"
-            disabled={migrating}
+            disabled={migrating || (hasTitles && !selectedDest)}
             onClick={() => void handleConfirm()}
           >
             {hasTitles ? (migrating ? 'Migrating…' : 'Migrate & delete') : 'Delete'}

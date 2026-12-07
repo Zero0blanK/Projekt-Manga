@@ -1,7 +1,7 @@
 'use client';
 import { useLatest } from '@/lib/use-latest';
 import { mergeSourceResults } from './source-results';
-import { appendSourcePage } from './source-pagination';
+import { appendSourcePage, StalledSourcePageError } from './source-pagination';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -150,6 +150,12 @@ export function useSources(kind?: ContentKind) {
  * failure and is deliberately silent: navigating away or changing filters aborts the
  * previous request every time.
  */
+function sourceDisplayLabel(sourceId: string): string {
+  const cached = queryClient.getQueryData<SourceSummary[]>(queryKeys.sources);
+  const name = cached?.find((source) => source.id === sourceId)?.name?.trim();
+  return name || sourceId;
+}
+
 export function reportSourceFailure(error: unknown, sourceLabel: string): void {
   // Prefixed with the source so a multi-source browse says *which* one failed; the
   // deduping and the abort check live in reportError, shared with every other screen.
@@ -188,7 +194,7 @@ export function useSourceBrowse(
 
       outcomes.forEach((outcome, index) => {
         if (outcome.status === 'rejected') {
-          reportSourceFailure(outcome.reason, sourceIds[index]);
+          reportSourceFailure(outcome.reason, sourceDisplayLabel(sourceIds[index]));
         }
       });
 
@@ -297,6 +303,7 @@ export function useSourceBrowsePaged(
   const usedCursors = useRef(new Set<string>());
   const currentItems = useRef<Mangas[]>([]);
   const [loadMoreError, setLoadMoreError] = useState(false);
+  const [loadMoreStalled, setLoadMoreStalled] = useState(false);
   /** The failure that emptied this page, if any — so the UI can say "this source is
    * unreachable" instead of "nothing matched". Cleared on every new query. */
   const [error, setError] = useState<unknown>(null);
@@ -351,6 +358,7 @@ export function useSourceBrowsePaged(
         setHasMore(restored.hasMore);
         setNextCursor(restored.nextCursor);
         setLoadMoreError(false);
+        setLoadMoreStalled(false);
         writeSourceBrowseCache(queryIdentity, {
           items: currentItems.current,
           hasMore: restored.hasMore,
@@ -376,6 +384,7 @@ export function useSourceBrowsePaged(
         setLoading(false);
         setLoadingMore(false);
         setLoadMoreError(false);
+        setLoadMoreStalled(false);
         setError(null);
         return;
       }
@@ -391,6 +400,7 @@ export function useSourceBrowsePaged(
     usedCursors.current = new Set();
     currentItems.current = [];
     setLoadMoreError(false);
+    setLoadMoreStalled(false);
     setError(null);
     (query
       ? searchSourceMangaPage(sourceId, { query, filters, limit: pageSize }, controller.signal)
@@ -415,7 +425,9 @@ export function useSourceBrowsePaged(
         setHasMore(false);
         // Surfaced so an empty grid isn't misread as "filters matched nothing".
         setError(err);
-        reportSourceFailure(err, sourceId);
+        if (!(err instanceof StalledSourcePageError)) {
+          reportSourceFailure(err, sourceDisplayLabel(sourceId));
+        }
       })
       .finally(() => {
         if (id === requestId.current) setLoading(false);
@@ -473,6 +485,7 @@ export function useSourceBrowsePaged(
           setHasMore(result.hasMore);
           setNextCursor(result.nextCursor);
           setLoadMoreError(false);
+          setLoadMoreStalled(false);
           writeSourceBrowseCache(queryIdentity, {
             items: merged,
             hasMore: result.hasMore,
@@ -484,8 +497,14 @@ export function useSourceBrowsePaged(
           if (id !== requestId.current || controller.signal.aborted) return;
           // Results already on screen stay; only the attempt to extend them failed, so this
           // reports without clearing anything or flipping the page into an error state.
+          const stalled = err instanceof StalledSourcePageError;
           setLoadMoreError(true);
-          reportSourceFailure(err, sourceId);
+          setLoadMoreStalled(stalled);
+          // A stalled/duplicate page means the source answered 200 OK with no new unique items;
+          // stop automatic paging cleanly without flashing a false "Couldn't reach this source" toast.
+          if (!stalled) {
+            reportSourceFailure(err, sourceDisplayLabel(sourceId));
+          }
         })
         .finally(() => {
           if (loadMoreController.current === controller) loadMoreController.current = null;
@@ -524,6 +543,7 @@ export function useSourceBrowsePaged(
     hasMore,
     nextCursor,
     loadMoreError,
+    loadMoreStalled,
     retryLoadMore: () => loadMore(true),
     loadMore,
     error,
@@ -628,16 +648,27 @@ export function useLibraryState() {
   const loading = !hydrated || query.isPending;
   const error = query.error;
 
-  const bookmarks = data.filter((s) => s.is_bookmarked).map((s) => s.manga_id);
-  const shelf: Record<string, ShelfStatus> = {};
-  // Personal rating, 0-100 — absent entirely for anonymous usage (see LibraryState.score).
-  const score: Record<string, number> = {};
-  const readNotifications: string[] = [];
-  for (const s of data) {
-    if (s.shelf_status) shelf[s.manga_id] = SHELF_FROM_API[s.shelf_status];
-    if (s.score != null) score[s.manga_id] = s.score;
-    if (s.notification_read) readNotifications.push(s.manga_id);
-  }
+  const { bookmarks, shelf, score, readNotifications } = useMemo(() => {
+    const nextBookmarks: string[] = [];
+    const nextShelf: Record<string, ShelfStatus> = {};
+    // Personal rating, 0-100 — absent entirely for anonymous usage (see LibraryState.score).
+    const nextScore: Record<string, number> = {};
+    const nextReadNotifications: string[] = [];
+    for (const s of data) {
+      if (s.is_bookmarked) nextBookmarks.push(s.manga_id);
+      if (s.shelf_status) nextShelf[s.manga_id] = SHELF_FROM_API[s.shelf_status];
+      if (s.score != null) nextScore[s.manga_id] = s.score;
+      if (s.notification_read) nextReadNotifications.push(s.manga_id);
+    }
+    return {
+      bookmarks: nextBookmarks,
+      shelf: nextShelf,
+      score: nextScore,
+      readNotifications: nextReadNotifications,
+    };
+  }, [data]);
+
+  const refresh = useCallback(() => query.refetch(), [query]);
 
   return {
     bookmarks,
@@ -646,7 +677,7 @@ export function useLibraryState() {
     readNotifications,
     loading,
     error,
-    refresh: () => query.refetch(),
+    refresh,
   };
 }
 

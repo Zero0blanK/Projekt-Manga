@@ -194,14 +194,19 @@ class DownloadService {
     }
   }
 
+  private isPathInside(baseDir: string, candidate: string): boolean {
+    const rel = path.relative(baseDir, candidate);
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+  }
+
   /**
    * Resolves a path that must land inside the active download directory. Throws if it
    * doesn't — the last line of defense against a path-traversal write/read.
    */
   private resolveWithinDownloadDir(...segments: string[]): string {
-    const resolved = path.resolve(this.downloadDir, ...segments);
-    const root = path.resolve(this.downloadDir) + path.sep;
-    if (!resolved.startsWith(root)) {
+    const root = path.resolve(this.downloadDir);
+    const resolved = path.resolve(root, ...segments);
+    if (!this.isPathInside(root, resolved)) {
       throw new ValidationError('Resolved path escapes the download directory');
     }
     return resolved;
@@ -773,7 +778,9 @@ class DownloadService {
           : this.resolveWithinDownloadDir(download.file_path);
         const safePath = this.pathPolicy.resolveAllowedExistingPath(recordedPath);
         if (safePath) {
-          await fsp.rm(safePath, { recursive: true, force: true });
+          await this.withStorageWriteLock(async () => {
+            await fsp.rm(safePath, { recursive: true, force: true });
+          });
         }
 
         await downloadRepository.deleteDownload(downloadId);
@@ -978,10 +985,19 @@ class DownloadService {
         throw new NotFoundError('Page not found in downloaded chapter');
       }
 
-      return await fsp.realpath(path.resolve(downloadPath, filename)).catch(() => {
+      const canonicalDir = await fsp.realpath(downloadPath).catch(() => {
         this.pageListCache.delete(chapterId);
         throw new NotFoundError('Page not found in downloaded chapter');
       });
+      const realFile = await fsp.realpath(path.resolve(canonicalDir, filename)).catch(() => {
+        this.pageListCache.delete(chapterId);
+        throw new NotFoundError('Page not found in downloaded chapter');
+      });
+      if (!this.isPathInside(canonicalDir, realFile)) {
+        this.pageListCache.delete(chapterId);
+        throw new ValidationError('Resolved page path escapes chapter directory');
+      }
+      return realFile;
     } catch (error) {
       rethrowKnownOrWrap(error, new PrismaError('Failed to read downloaded page'));
     }
@@ -1000,11 +1016,20 @@ class DownloadService {
       if (files.length === 0) throw new NotFoundError('Downloaded chapter has no pages');
       const download = await downloadRepository.getDownloadByChapterId(chapterId);
       const width = Math.max(3, String(files.length).length);
+      const canonicalDir = await fsp.realpath(downloadPath).catch(() => {
+        throw new NotFoundError('Downloaded chapter path not found');
+      });
       const entries = await Promise.all(
-        files.map(async (filename, index) => ({
-          name: `page_${String(index + 1).padStart(width, '0')}${path.extname(filename)}`,
-          path: await fsp.realpath(path.resolve(downloadPath, filename)),
-        })),
+        files.map(async (filename, index) => {
+          const realFile = await fsp.realpath(path.resolve(canonicalDir, filename));
+          if (!this.isPathInside(canonicalDir, realFile)) {
+            throw new ValidationError('Resolved page path escapes chapter directory');
+          }
+          return {
+            name: `page_${String(index + 1).padStart(width, '0')}${path.extname(filename)}`,
+            path: realFile,
+          };
+        }),
       );
       const title = download?.manga?.title ?? 'Chapter';
       const number = download?.chapter?.chapter_number;

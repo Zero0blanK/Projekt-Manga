@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { Library, Compass, Clock3, Search, UserCog } from 'lucide-react';
 import { installedExtensionsByKey, isContentKind, type ContentKind } from '@projekt-manga/types';
-import { KIND_META, kindOf } from '@/lib/content-kinds';
+import { KIND_META, kindOf, titleHref } from '@/lib/content-kinds';
 import { authorLine } from '@/lib/manga-data';
 import { useMangaLibrary, useSources } from '@/lib/library-store';
 import { useInstalledExtensions } from '@/lib/extensions-store';
@@ -180,7 +180,9 @@ export function FloatingNav() {
   const go = (id: string) => {
     setActivePanel(null);
     setSearch('');
-    router.push(`/manga/${id}`);
+    const target =
+      results.find((item) => item.id === id) ?? mangaLibrary.find((item) => item.id === id);
+    router.push(target ? titleHref(target) : `/manga/${id}`);
   };
 
   return (

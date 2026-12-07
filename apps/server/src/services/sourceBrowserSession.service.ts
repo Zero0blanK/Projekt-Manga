@@ -40,6 +40,13 @@ const persistTimers = new Map<string, NodeJS.Timeout>();
 /** Writes of refreshed cookies still in flight: a load, a save or a clear waits for them,
  * so it never reads the database before them or is overwritten by them. */
 const pendingWrites = new Map<string, Promise<void>>();
+const sessionGenerations = new Map<string, number>();
+
+function bumpSessionGeneration(sourceKey: string): number {
+  const next = (sessionGenerations.get(sourceKey) ?? 0) + 1;
+  sessionGenerations.set(sourceKey, next);
+  return next;
+}
 
 /** Coalesces a burst of Set-Cookie responses (a catalogue page fetches many) into one write. */
 const PERSIST_DELAY_MS = 2000;
@@ -164,22 +171,33 @@ async function writeSession(sourceKey: string, session: LoadedSession): Promise<
 
 function schedulePersist(sourceKey: string, session: LoadedSession): void {
   if (persistTimers.has(sourceKey)) return;
+  const generation = sessionGenerations.get(sourceKey) ?? 0;
   const timer = setTimeout(() => {
     persistTimers.delete(sourceKey);
-    // Only if the session is still the current one: a clear or a fresh capture since
-    // then must not be overwritten by the jar it replaced.
-    void sessions.get(sourceKey)?.then(async (current) => {
-      if (current !== session) return;
-      try {
-        await writeSession(sourceKey, session);
-      } catch (error) {
-        console.warn(
-          `[Source Browser] Could not save refreshed cookies for "${sourceKey}": ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-      }
-    });
+    const prev = pendingWrites.get(sourceKey) ?? Promise.resolve();
+    const write = prev
+      .catch(() => undefined)
+      .then(async () => {
+        // Only if the session is still current and no save/clear superseded this generation.
+        if ((sessionGenerations.get(sourceKey) ?? 0) !== generation) return;
+        const current = await sessions.get(sourceKey);
+        if (current !== session || (sessionGenerations.get(sourceKey) ?? 0) !== generation) return;
+        try {
+          await writeSession(sourceKey, session);
+        } catch (error) {
+          console.warn(
+            `[Source Browser] Could not save refreshed cookies for "${sourceKey}": ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      })
+      .finally(() => {
+        if (pendingWrites.get(sourceKey) === write) {
+          pendingWrites.delete(sourceKey);
+        }
+      });
+    pendingWrites.set(sourceKey, write);
   }, PERSIST_DELAY_MS);
   timer.unref?.();
   persistTimers.set(sourceKey, timer);
@@ -309,6 +327,7 @@ async function saveSession(
   const session: LoadedSession = { jar, userAgent: body.userAgent, allowedHosts };
 
   cancelPendingPersist(sourceKey);
+  bumpSessionGeneration(sourceKey);
   await pendingWrites.get(sourceKey);
   await writeSession(sourceKey, session);
   sessions.set(sourceKey, Promise.resolve(jar.toJSON().length > 0 ? session : null));
@@ -317,6 +336,7 @@ async function saveSession(
 
 async function clearSession(sourceKey: string): Promise<void> {
   cancelPendingPersist(sourceKey);
+  bumpSessionGeneration(sourceKey);
   sessions.set(sourceKey, Promise.resolve(null));
   await pendingWrites.get(sourceKey);
   await sourceBrowserSessionRepository.deleteForSource(sourceKey);

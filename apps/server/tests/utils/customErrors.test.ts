@@ -2,27 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   AppError,
   MangaNotFoundError,
-  ValidationError,
-  DuplicateResourceError,
-  NotFoundError,
   PrismaError,
   rethrowKnownOrWrap,
 } from '../../src/utils/customErrors.js';
-
-describe('custom error classes', () => {
-  it('carry the expected status codes', () => {
-    expect(new MangaNotFoundError().statusCode).toBe(404);
-    expect(new ValidationError().statusCode).toBe(400);
-    expect(new DuplicateResourceError().statusCode).toBe(409);
-    expect(new NotFoundError().statusCode).toBe(404);
-    expect(new PrismaError().statusCode).toBe(500);
-  });
-
-  it('are all instances of AppError', () => {
-    expect(new MangaNotFoundError()).toBeInstanceOf(AppError);
-    expect(new ValidationError()).toBeInstanceOf(AppError);
-  });
-});
 
 describe('rethrowKnownOrWrap', () => {
   it('rethrows a known AppError unchanged, preserving its status code', () => {

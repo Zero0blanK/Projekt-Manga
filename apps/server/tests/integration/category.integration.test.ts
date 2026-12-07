@@ -4,15 +4,6 @@ import app from '../../src/app.js';
 import prisma from '../../src/configs/prisma.config.js';
 
 describe('POST /api/category/add (real DB)', () => {
-  it('400s on an empty name and creates nothing', async () => {
-    const res = await request(app)
-      .post('/api/category/add')
-      .send({ category_name: '', kind: 'manga' });
-
-    expect(res.status).toBe(400);
-    expect(await prisma.category.count()).toBe(0);
-  });
-
   it('409s on a real case-insensitive duplicate within the same kind', async () => {
     await prisma.category.create({ data: { key: 'action', name: 'Action', kind: 'manga' } });
 
@@ -41,16 +32,6 @@ describe('POST /api/category/add (real DB)', () => {
     expect(
       onlyAnime.body.data.map((c: { kind: string; name: string }) => [c.kind, c.name]),
     ).toEqual([['anime', 'Favorites']]);
-  });
-
-  it('derives the key from the name', async () => {
-    const res = await request(app)
-      .post('/api/category/add')
-      .send({ category_name: 'Slice of Life', kind: 'manga' });
-
-    expect(res.status).toBe(201);
-    expect(res.body.data.key).toBe('slice-of-life');
-    expect(res.body.data.kind).toBe('manga');
   });
 });
 

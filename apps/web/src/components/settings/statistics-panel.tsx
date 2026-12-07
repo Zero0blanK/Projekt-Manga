@@ -294,7 +294,9 @@ export function StatisticsPanel() {
               detail={
                 downloads && downloads.totalSize > 0
                   ? `${(downloads.totalSize / 1024 ** 3).toFixed(2)} GB on disk`
-                  : unitsLower
+                  : chaptersDownloaded === 1
+                    ? unitLower
+                    : unitsLower
               }
             />
           )}

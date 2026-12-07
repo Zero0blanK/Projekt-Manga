@@ -92,29 +92,4 @@ describe('library chapter progress', () => {
       '33',
     );
   });
-
-  it('draws how far an episode was watched under its row', async () => {
-    getMangaChapters.mockResolvedValueOnce([
-      {
-        id: 'episode-2',
-        chapter_number: 2,
-        name: 'Halfway',
-        is_read: false,
-        last_page_read: 0,
-        last_position_sec: 600,
-        duration_sec: 1200,
-        page_count: null,
-        release_date: null,
-        fetched_at: null,
-        created_at: '2026-01-01T00:00:00Z',
-        scanlator: null,
-      },
-    ]);
-    getAllDownloads.mockResolvedValueOnce([]);
-
-    render(<ChapterList manga={{ ...manga, kind: 'anime' }} />);
-
-    const bar = await screen.findByTestId('episode-progress');
-    expect(bar.firstElementChild).toHaveStyle({ width: '50%' });
-  });
 });

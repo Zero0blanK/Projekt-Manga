@@ -120,7 +120,7 @@ export const resolveTorrentBodySchema = z
       .refine((value) => value.toLowerCase().startsWith('magnet:?'), 'Must be a magnet URI')
       .optional(),
     torrentUrl: torrentHttpUrlSchema.optional(),
-    title: z.string().trim().max(300).optional(),
+    title: z.string().trim().max(1000).optional(),
   })
   .strict()
   .refine((body) => Boolean(body.magnet || body.torrentUrl), {

@@ -422,10 +422,11 @@ export async function startServers(
         throw error;
       },
     );
-  const apiReady = track('api', waitForPort(apiPort, 'API server'));
-  const ready = Promise.all([apiReady, track('web', waitForPort(webPort, 'Web server'))]).then(
-    () => undefined,
-  );
+  const apiReady = track('api', waitForPort(apiPort, 'API server', apiProcess));
+  const ready = Promise.all([
+    apiReady,
+    track('web', waitForPort(webPort, 'Web server', webProcess)),
+  ]).then(() => undefined);
   // Observed here as well as by `ready`, so a rejection never counts as unhandled when a
   // caller only watches one of them.
   apiReady.catch(() => {});

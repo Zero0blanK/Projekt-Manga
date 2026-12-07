@@ -30,6 +30,18 @@ function originOf(value: string | undefined): string | null {
  *   host. Requests without either header come from non-browser clients (the desktop main
  *   process, scripts) and pass, since no website can make them.
  */
+function isTrustedProxyRequest(req: Request): boolean {
+  const trustProxy = req.app?.get?.('trust proxy');
+  if (!trustProxy) return false;
+  const remoteAddress = req.socket?.remoteAddress;
+  if (!remoteAddress) return Boolean(trustProxy);
+  const trustProxyFn = req.app?.get?.('trust proxy fn');
+  if (typeof trustProxyFn === 'function') {
+    return Boolean(trustProxyFn(remoteAddress, 0));
+  }
+  return Boolean(trustProxy);
+}
+
 export default function rejectCrossSiteWrites(
   req: Request,
   _res: Response,
@@ -50,8 +62,8 @@ export default function rejectCrossSiteWrites(
 
   const origin = req.get('origin');
   if (!origin) return next();
-  const trustProxy = Boolean(req.app?.get?.('trust proxy'));
-  const host = (trustProxy ? req.get('x-forwarded-host') : undefined) ?? req.get('host');
+  const host =
+    (isTrustedProxyRequest(req) ? req.get('x-forwarded-host') : undefined) ?? req.get('host');
   const allowed = new Set(
     [
       originOf(process.env.CLIENT_URL || 'http://localhost:3000'),

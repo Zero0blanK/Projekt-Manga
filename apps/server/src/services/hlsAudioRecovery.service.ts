@@ -20,7 +20,7 @@ import { imageSessionHeaders } from './sourceBrowserSession.service.js';
  * carry them and this helper performs zero extra network requests.
  */
 
-const MASTER_PROBE_TIMEOUT_MS = 4_000;
+const MASTER_PROBE_TIMEOUT_MS = 1_500;
 const MAX_MASTER_PLAYLIST_BYTES = 512 * 1024;
 const MASTER_CACHE_TTL_MS = 5 * 60_000;
 const MAX_MASTER_CACHE_ENTRIES = 64;
@@ -337,8 +337,21 @@ export async function recoverDemuxedHlsAudioTracks(
         return stream;
       }
       const candidates = deriveCandidateMasterUrls(stream.url);
-      for (const candidate of candidates) {
-        const parsed = await probe(candidate, stream.headers);
+      if (candidates.length === 0) return stream;
+      // Probe the same-directory master.m3u8 first (commonest hit, 1 request); only fan out
+      // in parallel across parent directories if it misses.
+      const firstParsed = await probe(candidates[0]!, stream.headers);
+      if (firstParsed) {
+        const matched = matchVariantAudioTracks(stream.url, firstParsed, stream.headers);
+        if (matched && matched.length > 0) {
+          return { ...stream, audioTracks: matched };
+        }
+      }
+      if (candidates.length === 1) return stream;
+      const restProbed = await Promise.all(
+        candidates.slice(1).map((candidate) => probe(candidate, stream.headers)),
+      );
+      for (const parsed of restProbed) {
         if (!parsed) continue;
         const matched = matchVariantAudioTracks(stream.url, parsed, stream.headers);
         if (matched && matched.length > 0) {

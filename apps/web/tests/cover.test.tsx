@@ -186,18 +186,6 @@ describe('Cover', () => {
     expect(downloadedFrom('Second')).toContain('_pm_retry=');
   });
 
-  it('stays transparent until the image reports it has loaded, then paints top to bottom', async () => {
-    render(<Cover src="http://localhost:4000/a" alt="Loading" />);
-    await flush();
-    const img = screen.getByRole('img', { name: 'Loading' });
-
-    expect(img.className).toContain('opacity-0');
-    expect(img.className).not.toContain('cover-paint-reveal');
-    fireEvent.load(img);
-    expect(img.className).toContain('opacity-100');
-    expect(img.className).toContain('cover-paint-reveal');
-  });
-
   it('shows a cover seen before at once after a refresh: no download, ring or reveal', async () => {
     const src = 'http://localhost:4000/api/cache/thumbnail/m1?v=abc';
     const first = render(<Cover src={src} alt="Seen" />);

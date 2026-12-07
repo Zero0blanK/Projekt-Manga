@@ -455,9 +455,13 @@ describe('torrent API routes, TorrServer Range proxy, and sourceResolver wiring'
 
   it('enforces requireAdmin on admin routes when ADMIN_TOKEN is set and client is non-loopback', async () => {
     process.env.ADMIN_TOKEN = 'test-admin-token-12345678';
-    // Verify requireAdmin passes with matching X-Admin-Token and status/settings stay wired
+    await request(app)
+      .get('/api/torrents/settings')
+      .set('X-Forwarded-For', '203.0.113.10')
+      .expect(403);
     const ok = await request(app)
       .get('/api/torrents/settings')
+      .set('X-Forwarded-For', '203.0.113.10')
       .set('X-Admin-Token', 'test-admin-token-12345678')
       .expect(200);
     expect(ok.body.success).toBe(true);

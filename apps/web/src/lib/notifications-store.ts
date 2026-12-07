@@ -2,6 +2,7 @@
 
 import { useEffect, useSyncExternalStore } from 'react';
 import { getChapterFetchDate, type RecentChapter } from '@projekt-manga/api-client';
+import { isContentKind, type ContentKind } from '@projekt-manga/types';
 
 /**
  * Newly fetched chapters, kept current without a page reload.
@@ -120,6 +121,8 @@ export type MangaUpdate = {
   mangaId: string;
   title: string;
   thumbnailUrl: string | null;
+  sourceId?: string;
+  kind: ContentKind;
   /** Newest first. */
   chapters: RecentChapter[];
   /** The most recent `fetched_at` across the group — what the group is sorted and
@@ -147,6 +150,8 @@ export function groupChaptersByManga(items: RecentChapter[]): MangaUpdate[] {
         mangaId: chapter.manga.id,
         title: chapter.manga.title,
         thumbnailUrl: chapter.manga.thumbnail_url || null,
+        sourceId: chapter.manga.source ?? chapter.source,
+        kind: isContentKind(chapter.manga.kind) ? chapter.manga.kind : 'manga',
         chapters: [chapter],
         fetchedAt: chapter.fetched_at ?? '',
       });

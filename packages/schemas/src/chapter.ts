@@ -42,10 +42,7 @@ export const chaptersBulkBodySchema = z.object({
    * straight from a source, which have no `manga` row to join a title/cover from — these
    * populate the existing `history.title` / `history.thumbnail_url` columns. Sent once
    * for the batch rather than repeated on every chapter. */
-  // Capped at the length the column used to enforce itself. MariaDB's VARCHAR(255)
-  // truncated or rejected an over-long title; SQLite's TEXT has no length limit at
-  // all, so this schema is now the only thing keeping it bounded.
-  title: z.string().max(255).optional(),
+  title: z.string().max(1000).optional(),
   thumbnail_url: z.string().optional(),
 });
 export type ChaptersBulkBody = z.infer<typeof chaptersBulkBodySchema>;

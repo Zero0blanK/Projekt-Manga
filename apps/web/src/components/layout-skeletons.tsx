@@ -2,18 +2,11 @@
 
 import type { ReactNode } from 'react';
 import { DETAIL_FRAME } from '@/components/manga-detail/detail-frame';
-import { TITLE_LAYOUT_SETTING } from '@/components/manga-detail/detail-layout';
-import { WATCH_LAYOUT_SETTING } from '@/components/player/watch-helpers';
-import { ChapterListSkeleton, MangaDetailHeaderSkeleton } from '@/components/skeletons';
+import { ChapterListSkeleton } from '@/components/skeletons';
 import { Skeleton } from '@/components/ui/skeleton';
-import { useSetting } from '@/lib/app-store';
 import { cn } from '@/lib/utils';
 
-/*
- * Loading placeholders shaped like the layout the reader chose in Settings, so the page
- * doesn't flash the Classic shape on its way to Panels. Client components, because the
- * layout choice lives in the client's settings.
- */
+/* Loading placeholders matching the Panels title and watch layouts. */
 
 const CARD = 'rounded-2xl border border-border/50 bg-card/60';
 
@@ -87,80 +80,49 @@ export function PanelsTitleSkeleton({
   );
 }
 
-/** Settings › Appearance › Title page layout. */
-export function useTitlePanels(): boolean {
-  return useSetting(TITLE_LAYOUT_SETTING, 'Classic') === 'Panels';
-}
-
-/** A title page placeholder in the layout the reader uses. */
+/** A title page placeholder matching the Panels layout. */
 export function TitlePageSkeleton() {
-  return useTitlePanels() ? <PanelsTitleSkeleton /> : <MangaDetailHeaderSkeleton />;
+  return <PanelsTitleSkeleton />;
 }
 
-/** The watch page while its title loads, in the Panels or Classic layout. */
+/** The watch page placeholder while its title loads, matching the Panels layout. */
 export function WatchPageSkeleton() {
-  const panels = useSetting(WATCH_LAYOUT_SETTING, 'Panels') === 'Panels';
-  const rail = (
-    <div className={cn(CARD, 'space-y-2 p-4')}>
-      <div className="flex items-center justify-between pb-2">
-        <Skeleton className="h-4 w-24" />
-        <Skeleton className="h-7 w-28 rounded-full" />
-      </div>
-      {Array.from({ length: 8 }, (_, i) => (
-        <Skeleton key={i} className="h-12 rounded-xl" />
-      ))}
-    </div>
-  );
   return (
     <main
       aria-busy="true"
       aria-label="Loading"
-      className={cn(
-        'mx-auto grid w-full grid-cols-1 gap-4 px-4 py-5 lg:px-6',
-        panels
-          ? 'max-w-[110rem] lg:grid-cols-[minmax(0,1fr)_24rem]'
-          : 'max-w-[96rem] gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]',
-      )}
+      className="mx-auto grid w-full max-w-[110rem] grid-cols-1 gap-4 px-4 py-5 lg:grid-cols-[minmax(0,1fr)_24rem] lg:px-6"
     >
-      {panels ? (
-        <>
-          <div className="col-span-full flex items-center gap-3">
-            <Skeleton className="h-9 w-9 rounded-full" />
-            <Skeleton className="h-4 w-56" />
+      <div className="col-span-full flex items-center gap-3">
+        <Skeleton className="h-9 w-9 rounded-full" />
+        <Skeleton className="h-4 w-56" />
+      </div>
+      <section className="flex min-w-0 flex-col gap-4">
+        <div className={cn(CARD, 'overflow-hidden')}>
+          <div className="aspect-video bg-black/80" />
+          <div className="flex items-center gap-2 px-3 py-2.5">
+            {Array.from({ length: 4 }, (_, i) => (
+              <Skeleton key={i} className="h-7 w-7 rounded-lg" />
+            ))}
+            <Skeleton className="ml-auto h-7 w-32 rounded-lg" />
           </div>
-          <section className="flex min-w-0 flex-col gap-4">
-            <div className={cn(CARD, 'overflow-hidden')}>
-              <div className="aspect-video bg-black/80" />
-              <div className="flex items-center gap-2 px-3 py-2.5">
-                {Array.from({ length: 4 }, (_, i) => (
-                  <Skeleton key={i} className="h-7 w-7 rounded-lg" />
-                ))}
-                <Skeleton className="ml-auto h-7 w-32 rounded-lg" />
-              </div>
-            </div>
-            <div className={cn(CARD, 'space-y-2 p-5')}>
-              <Skeleton className="h-6 w-1/2" />
-              <Skeleton className="h-3.5 w-1/4" />
-            </div>
-          </section>
-          <div className="space-y-4">{rail}</div>
-        </>
-      ) : (
-        <>
-          <section className="flex min-w-0 flex-col gap-4">
-            <div className="flex items-start gap-3">
-              <Skeleton className="h-9 w-9 rounded-full" />
-              <div className="flex-1 space-y-2">
-                <Skeleton className="h-3.5 w-40" />
-                <Skeleton className="h-6 w-1/2" />
-              </div>
-            </div>
-            <div className="aspect-video rounded-2xl bg-black/80 ring-1 ring-white/10" />
-            <Skeleton className="h-10 w-full rounded-xl" />
-          </section>
-          {rail}
-        </>
-      )}
+        </div>
+        <div className={cn(CARD, 'space-y-2 p-5')}>
+          <Skeleton className="h-6 w-1/2" />
+          <Skeleton className="h-3.5 w-1/4" />
+        </div>
+      </section>
+      <div className="space-y-4">
+        <div className={cn(CARD, 'space-y-2 p-4')}>
+          <div className="flex items-center justify-between pb-2">
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-7 w-28 rounded-full" />
+          </div>
+          {Array.from({ length: 8 }, (_, i) => (
+            <Skeleton key={i} className="h-12 rounded-xl" />
+          ))}
+        </div>
+      </div>
     </main>
   );
 }

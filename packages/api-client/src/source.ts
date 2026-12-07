@@ -34,13 +34,15 @@ export type {
 const encode = (value: string) => encodeURIComponent(value);
 
 /**
- * How long a call to one source waits. The extension engine's sources (ids "suwayomi-…")
- * can sit behind a Cloudflare check that FlareSolverr takes about a minute to pass on the
- * first visit, longer than the default; past the server's own limits for it (150s).
+ * How long a call to one source waits. Extension-engine sources ("suwayomi-…" and
+ * "aniyomi-…") run real scrapers/Cloudflare checks whose server-side deadlines exceed the
+ * default 45s client timeout (up to 120–150s), so give them room to finish.
  */
 const ENGINE_SOURCE_TIMEOUT_MS = 180_000;
 const sourceTimeout = (sourceId: string) =>
-  sourceId.startsWith('suwayomi-') ? ENGINE_SOURCE_TIMEOUT_MS : undefined;
+  sourceId.startsWith('suwayomi-') || sourceId.startsWith('aniyomi-')
+    ? ENGINE_SOURCE_TIMEOUT_MS
+    : undefined;
 
 function filtersQuery(filters?: Record<string, FilterValue>): string | undefined {
   return filters && Object.keys(filters).length > 0 ? JSON.stringify(filters) : undefined;
@@ -148,10 +150,18 @@ export const getEpisodeStreams = async (
   episodeId: string,
   mangaSlug?: string,
   signal?: AbortSignal,
+  options?: { firstOnly?: boolean },
 ): Promise<EpisodeStreams> => {
   const result = await request<EpisodeStreams>(
     `/source/${encode(sourceId)}/episode/${encode(episodeId)}/streams`,
-    { query: { manga_slug: mangaSlug }, signal, timeoutMs: sourceTimeout(sourceId) },
+    {
+      query: {
+        manga_slug: mangaSlug,
+        ...(options?.firstOnly ? { first: '1' } : {}),
+      },
+      signal,
+      timeoutMs: sourceTimeout(sourceId),
+    },
   );
   const absolute = (path: string) => {
     if (path.startsWith('/api/torrents/stream/')) {

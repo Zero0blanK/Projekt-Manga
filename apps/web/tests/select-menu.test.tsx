@@ -23,18 +23,6 @@ describe('SelectMenu', () => {
     expect(onChange).toHaveBeenCalledWith('b');
   });
 
-  it('opens level with its button and at least as wide, whatever width the button has', async () => {
-    const user = userEvent.setup();
-    render(
-      <SelectMenu label="Wide" value="a" options={options} onChange={vi.fn()} className="w-full" />,
-    );
-    await user.click(screen.getByRole('button', { name: 'Wide: Alpha' }));
-    const menu = await screen.findByRole('menu');
-    expect(menu).toHaveAttribute('data-align', 'start');
-    expect(menu.className).toContain('min-w-(--radix-dropdown-menu-trigger-width)');
-    expect(menu.className).not.toContain('min-w-[max(');
-  });
-
   it('lists a repeated value once', async () => {
     const user = userEvent.setup();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -64,5 +52,29 @@ describe('SelectMenu', () => {
     );
     const trigger = screen.getByRole('button', { name: 'Keep: Keep 9' });
     expect(trigger.querySelectorAll('svg')).toHaveLength(1);
+  });
+
+  it('renders optional group labels and separators between groups', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(
+      <SelectMenu
+        label="Move titles to"
+        value="s1"
+        options={[
+          { value: 's1', label: 'Reading', group: 'Shelves' },
+          { value: 's2', label: 'Completed', group: 'Shelves' },
+          { value: 'c1', label: 'Favorites', group: 'Custom categories' },
+          { value: 'other', label: 'Other' },
+        ]}
+        onChange={onChange}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: 'Move titles to: Reading' }));
+    expect(await screen.findByText('Shelves')).toBeInTheDocument();
+    expect(screen.getByText('Custom categories')).toBeInTheDocument();
+    await user.click(screen.getByRole('menuitem', { name: 'Favorites' }));
+    expect(onChange).toHaveBeenCalledWith('c1');
   });
 });

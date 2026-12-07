@@ -172,27 +172,42 @@ const signedTorrentStreamPath = z
     'Invalid torrent stream path',
   );
 
+export const MAX_EPISODE_STREAMS = 100;
+export const MAX_EPISODE_SUBTITLES = 100;
+
 export const sourceEpisodeStreamSchema = z.object({
   url: z.union([httpUrl, signedTorrentStreamPath]),
   type: z.enum(['hls', 'mp4']),
-  quality: z.string().trim().max(40).optional().catch(undefined),
+  quality: z.string().trim().max(120).optional().catch(undefined),
   // Dropped rather than rejected when malformed; the proxy picks the few it forwards.
   headers: z.record(z.string(), z.string().max(2048)).optional().catch(undefined),
+  // Separate audio renditions paired with a video-only playlist; bad entries cost only the track list.
+  audioTracks: z
+    .array(
+      z.object({
+        url: httpUrl,
+        lang: z.string().trim().min(1).max(60),
+        headers: z.record(z.string(), z.string().max(2048)).optional().catch(undefined),
+      }),
+    )
+    .max(20)
+    .optional()
+    .catch(undefined),
 });
 
 export const sourceEpisodeStreamsSchema = z.object({
-  streams: z.array(sourceEpisodeStreamSchema).min(1).max(20),
+  streams: z.array(sourceEpisodeStreamSchema).min(1).max(MAX_EPISODE_STREAMS),
   // A bad subtitle list costs the subtitles, not the episode.
   subtitles: z
     .array(
       z.object({
         url: httpUrl,
-        lang: z.string().trim().min(1).max(40),
+        lang: z.string().trim().min(1).max(60),
         format: z.enum(['vtt', 'srt']),
         headers: z.record(z.string(), z.string().max(2048)).optional().catch(undefined),
       }),
     )
-    .max(40)
+    .max(MAX_EPISODE_SUBTITLES)
     .optional()
     .catch(undefined),
 });

@@ -34,8 +34,14 @@ export function TapZonesHint({
   useEffect(() => {
     if (!show) return;
     const dismiss = (event: Event) => {
-      // The dismissing tap must not also turn the page underneath.
-      if (event.type === 'pointerdown') event.stopPropagation();
+      // The dismissing tap on the reading canvas must not also turn the page underneath,
+      // but clicks on header buttons / retry controls should pass straight through.
+      if (event.type === 'pointerdown') {
+        const target = event.target instanceof Element ? event.target : null;
+        if (!target?.closest('button,a,input,select,[role="button"],[role="dialog"],header')) {
+          event.stopPropagation();
+        }
+      }
       setShow(false);
       try {
         localStorage.setItem(SEEN_KEY, '1');

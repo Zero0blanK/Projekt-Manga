@@ -144,14 +144,31 @@ describe('buildUserAgentMetadata', () => {
 });
 
 describe('stealth injection script hardening', () => {
-  it('covers client hints, Chrome globals, plugins, and deterministic canvas noise', () => {
+  it('runs cleanly in a DOM-less context and spoofs navigator, screen, Chrome globals, and deterministic canvas noise', () => {
     const script = buildFingerprintInjectionScript(baseFingerprint);
+    const fn = new Function(
+      'navigator',
+      'screen',
+      'window',
+      'Intl',
+      `${script}\nreturn {
+        platform: navigator.platform,
+        webdriver: navigator.webdriver,
+        pluginsLength: navigator.plugins?.length ?? 0,
+        hasUserAgentData: Boolean(navigator.userAgentData && typeof navigator.userAgentData.getHighEntropyValues === 'function'),
+        screenWidth: screen.width,
+        hasChrome: Boolean(window.chrome),
+      };`,
+    );
+    const fakeIntl = { DateTimeFormat: Intl.DateTimeFormat };
+    const result = fn({}, {}, { WebGLRenderingContext: undefined }, fakeIntl);
 
-    expect(script).toContain('userAgentData');
-    expect(script).toContain('getHighEntropyValues');
-    expect(script).toContain('win.chrome');
-    expect(script).toContain("Object.defineProperty(nav, 'plugins'");
-    expect(script).toContain("Object.defineProperty(scr, 'width'");
+    expect(result.platform).toBe('Win32');
+    expect(result.webdriver).toBe(false);
+    expect(result.pluginsLength).toBeGreaterThan(0);
+    expect(result.hasUserAgentData).toBe(true);
+    expect(result.screenWidth).toBe(1920);
+    expect(result.hasChrome).toBe(true);
     expect(script).not.toContain('Math.random');
   });
 });

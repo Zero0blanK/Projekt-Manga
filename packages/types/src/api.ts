@@ -102,6 +102,8 @@ export interface RecentChapter extends MangaChapterRecord {
     slug: string;
     title: string;
     thumbnail_url: string;
+    source?: string;
+    kind?: ContentKind;
   };
 }
 

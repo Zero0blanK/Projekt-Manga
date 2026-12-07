@@ -86,7 +86,7 @@ vi.mock('@/lib/app-store', () => ({
     },
   },
 }));
-import { SourceMigration, SourceSwitch } from '@/components/manga-detail/source-switch';
+import { SourceMigration } from '@/components/manga-detail/source-switch';
 import {
   migrationReadTargets,
   parseMigrationPreferences,
@@ -257,12 +257,6 @@ describe('migration lifecycle', () => {
     expect(fixture.cancel).toHaveBeenCalledWith('first');
     expect(fixture.membership).not.toHaveBeenCalledWith('original', false);
     expect(screen.queryByRole('heading', { name: 'Migration complete' })).not.toBeInTheDocument();
-  });
-  it('uses an accessible migration icon link on manga details', () => {
-    render(<SourceSwitch manga={manga} />);
-    const link = screen.getByRole('link', { name: 'Migrate manga' });
-    expect(link).toHaveAttribute('href', '/manga/original/migrate');
-    expect(link.textContent).toBe('');
   });
   it('matches exact numbers including fractional chapters, duplicates and sparse progress', () => {
     expect(

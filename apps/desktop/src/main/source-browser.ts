@@ -463,7 +463,8 @@ async function runWindow(
   ses.setUserAgent(identity.userAgent, identity.acceptLanguage);
   ses.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   ses.setPermissionCheckHandler(() => false);
-  ses.on('will-download', (event) => event.preventDefault());
+  const preventDownload = (event: Electron.Event) => event.preventDefault();
+  ses.on('will-download', preventDownload);
 
   // A check the app runs by itself stays out of sight. A visible window is only for the
   // reader's own "Open in browser", where they can finish a click or CAPTCHA.
@@ -493,6 +494,7 @@ async function runWindow(
   const stopDisguise = await disguiseWindow(win, identity, hidden);
   if (!hidden && !win.isDestroyed()) win.show();
   win.once('closed', () => {
+    ses.off('will-download', preventDownload);
     stopHeaders();
     stopDisguise();
   });

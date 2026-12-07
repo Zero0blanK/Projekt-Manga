@@ -65,7 +65,7 @@ export async function shareReadState(
       if (user_id)
         await userChapterStateRepository.upsert(user_id, chapter.id, {
           is_read,
-          ...(is_read ? {} : { last_page_read: 0 }),
+          ...(is_read ? {} : { last_page_read: 0, last_position_sec: 0 }),
         });
       else if (is_read)
         await chapterRepository.markChapterAsRead(chapter.manga_id ?? '', chapter.id);
@@ -122,6 +122,7 @@ const markChapterAsUnread = async (
       const result = await userChapterStateRepository.upsert(user_id, chapter.id, {
         is_read: false,
         last_page_read: 0,
+        last_position_sec: 0,
       });
       await shareReadState(chapter.manga_id, [chapter.chapter_number], false, user_id);
       return result;

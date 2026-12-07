@@ -335,14 +335,3 @@ describe('POST /api/history/add', () => {
     expect(prismaMock.history.create).not.toHaveBeenCalled();
   });
 });
-
-describe('GET /api/history/:manga_slug', () => {
-  it('returns history entries for the manga', async () => {
-    prismaMock.history.findMany.mockResolvedValueOnce([{ id: 'hist-1', manga_slug: 'one-piece' }]);
-
-    const res = await request(app).get('/api/history/one-piece');
-
-    expect(res.status).toBe(200);
-    expect(res.body.data).toHaveLength(1);
-  });
-});

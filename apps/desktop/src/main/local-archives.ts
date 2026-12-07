@@ -795,6 +795,9 @@ export function registerLocalArchiveHandlers(
   ): Promise<ArchiveSummary> => {
     let temporary: string | undefined;
     try {
+      if (isUncNetworkPath(target)) {
+        throw new Error('Network paths are not supported for local imports.');
+      }
       const status = await fs.stat(target);
       const kind = status.isDirectory() ? 'folder' : archiveKind(target);
       if (!kind || (kind !== 'folder' && (!status.isFile() || status.size > COMPRESSED_LIMIT)))
@@ -941,7 +944,8 @@ export function registerLocalArchiveHandlers(
       target.length === 0 ||
       target.length > 4096 ||
       target.includes('\0') ||
-      !path.isAbsolute(target)
+      !path.isAbsolute(target) ||
+      isUncNetworkPath(target)
     )
       throw new Error('Drop a comic archive or a folder of pages.');
     const verifyProfile = await requireProfile(event);

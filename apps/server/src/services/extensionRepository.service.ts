@@ -384,17 +384,41 @@ async function readStoredIcon(installedExtensionId: string): Promise<StoredIcon 
   }
 }
 
+const inFlightIcons = new Map<string, Promise<StoredIcon>>();
+
 /** Downloads an icon and stores it beside the bundle, replacing any earlier one. */
 async function storeIcon(installedExtensionId: string, url: string): Promise<StoredIcon> {
-  const data = await fetchWithSizeCap(url, MAX_ICON_BYTES);
-  const type = sniffIconType(data);
-  if (!type) throw new ValidationError('The source icon is not an image');
-  const dir = await bundleDirFor(installedExtensionId);
-  const target = path.join(dir, ICON_FILE);
-  // Written whole and renamed into place, so a reader never sees half an icon.
-  await fs.writeFile(`${target}.tmp`, JSON.stringify({ url, type, data: data.toString('base64') }));
-  await fs.rename(`${target}.tmp`, target);
-  return { url, type, data };
+  const key = `${installedExtensionId}:${url}`;
+  const existing = inFlightIcons.get(key);
+  if (existing) return existing;
+
+  const work = (async () => {
+    const data = await fetchWithSizeCap(url, MAX_ICON_BYTES);
+    const type = sniffIconType(data);
+    if (!type) throw new ValidationError('The source icon is not an image');
+    const dir = await bundleDirFor(installedExtensionId);
+    const target = path.join(dir, ICON_FILE);
+    const temp = `${target}.${process.pid}.${crypto.randomUUID()}.tmp`;
+    // Written whole to a unique temp file and renamed into place so concurrent icon
+    // requests never collide on a shared .tmp filename.
+    try {
+      await fs.writeFile(temp, JSON.stringify({ url, type, data: data.toString('base64') }));
+      await fs.rename(temp, target);
+    } catch (error) {
+      await fs.rm(temp, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    return { url, type, data };
+  })();
+
+  inFlightIcons.set(key, work);
+  try {
+    return await work;
+  } finally {
+    if (inFlightIcons.get(key) === work) {
+      inFlightIcons.delete(key);
+    }
+  }
 }
 
 /** Best effort: a source still installs and updates when its icon cannot be fetched. */
@@ -723,28 +747,43 @@ const updateExtension = async (id: string) => {
   }
   const dir = await bundleDirFor(installed.id);
   const livePath = path.join(dir, 'bundle.js');
-  const backupPath = path.join(dir, 'bundle.previous.js');
-  const backup = await fs.readFile(backupPath).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (backup) {
+  const dirEntries = await fs.readdir(dir).catch(() => [] as string[]);
+  const backupNames = dirEntries.filter(
+    (name) => name === 'bundle.previous.js' || /^bundle\.prev\.[^/\\]+\.js$/.test(name),
+  );
+  if (backupNames.length > 0) {
     const live = await fs.readFile(livePath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
       throw error;
     });
-    if (
-      live &&
-      crypto.createHash('sha256').update(live).digest('hex') === installed.source_code_hash
-    ) {
-      await fs.rm(backupPath);
-    } else if (
-      crypto.createHash('sha256').update(backup).digest('hex') === installed.source_code_hash
-    ) {
-      await fs.copyFile(backupPath, livePath);
-      await fs.rm(backupPath);
+    const liveMatches =
+      live !== null &&
+      crypto.createHash('sha256').update(live).digest('hex') === installed.source_code_hash;
+
+    if (liveMatches) {
+      for (const name of backupNames) {
+        await fs.rm(path.join(dir, name), { force: true }).catch(() => undefined);
+      }
     } else {
-      throw new UpstreamError('Installed extension has an unrecoverable bundle/hash mismatch');
+      let restored = false;
+      for (const name of backupNames) {
+        const candidatePath = path.join(dir, name);
+        const backup = await fs.readFile(candidatePath).catch(() => null);
+        if (
+          backup &&
+          crypto.createHash('sha256').update(backup).digest('hex') === installed.source_code_hash
+        ) {
+          await fs.copyFile(candidatePath, livePath);
+          restored = true;
+          break;
+        }
+      }
+      if (!restored) {
+        throw new UpstreamError('Installed extension has an unrecoverable bundle/hash mismatch');
+      }
+      for (const name of backupNames) {
+        await fs.rm(path.join(dir, name), { force: true }).catch(() => undefined);
+      }
     }
   }
   const repository = await extensionRepositoryRepository.getRepositoryById(installed.repository_id);

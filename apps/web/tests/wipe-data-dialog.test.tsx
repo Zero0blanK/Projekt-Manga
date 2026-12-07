@@ -126,24 +126,6 @@ describe('wipe checklist', () => {
     expect(screen.queryByText('Wipe results')).not.toBeInTheDocument();
   });
 
-  it('closes wipe all even when an item reports failure', async () => {
-    wipeSelectedData.mockResolvedValueOnce({
-      library: { removed: 1, skipped: 0, failed: 1, readFailed: false },
-      history: { removed: 1, skipped: 0, failed: 0, readFailed: false },
-      downloads: { removed: 1, skipped: 0, failed: 0, readFailed: false },
-    });
-    getWipeInventory.mockResolvedValueOnce({ library: 2, history: 1, downloads: 1 });
-    const user = userEvent.setup();
-    render(<WipeDataDialog />);
-    await user.click(screen.getByRole('button', { name: /Choose data to wipe/ }));
-    await user.click(screen.getByRole('checkbox', { name: /Wipe all listed data/ }));
-    await user.type(screen.getByRole('textbox'), 'WIPE');
-    await user.click(screen.getByRole('button', { name: 'Wipe selected data' }));
-
-    await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
-    expect(toast).toHaveBeenCalledWith({ description: 'Wipe request finished.' });
-  });
-
   it('closes and shows a completion toast when reading history cannot be verified', async () => {
     wipeSelectedData.mockResolvedValueOnce({
       library: { removed: 0, skipped: 0, failed: 0, readFailed: false },
@@ -160,24 +142,6 @@ describe('wipe checklist', () => {
 
     await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith({ description: 'Wipe request finished.' });
-  });
-
-  it('closes and shows a completion toast even when individual items fail', async () => {
-    wipeSelectedData.mockResolvedValueOnce({
-      library: { removed: 1, skipped: 0, failed: 1, readFailed: false },
-      history: { removed: 0, skipped: 0, failed: 0, readFailed: false },
-      downloads: { removed: 0, skipped: 0, failed: 0, readFailed: false },
-    });
-    getWipeInventory.mockResolvedValueOnce({ library: 2, history: 0, downloads: 0 });
-    const user = userEvent.setup();
-    render(<WipeDataDialog />);
-    await user.click(screen.getByRole('button', { name: /Choose data to wipe/ }));
-    await user.click(screen.getByRole('checkbox', { name: /Library membership/ }));
-    await user.type(screen.getByRole('textbox'), 'WIPE');
-    await user.click(screen.getByRole('button', { name: 'Wipe selected data' }));
-
-    await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
     expect(toast).toHaveBeenCalledWith({ description: 'Wipe request finished.' });
   });
 

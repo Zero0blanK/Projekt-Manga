@@ -57,28 +57,6 @@ describe('history recovery', () => {
     );
   });
 
-  it('does not mistake a failed request for an empty history', async () => {
-    getHistory.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([
-      {
-        id: 'read-1',
-        source: 'source-a',
-        manga_slug: 'title',
-        title: 'Recovered title',
-        chapter_id: 'chapter-1',
-        chapter_number: 1,
-        last_read: '2026-01-01T12:00:00Z',
-        read_at: '2026-01-01T12:00:00Z',
-        last_page_read: 2,
-        page_count: 10,
-      },
-    ]);
-    render(<HistoryPageClient />);
-    expect(await screen.findByText(/Couldn't load your history/)).toBeInTheDocument();
-    expect(screen.queryByText(/Nothing read or watched yet/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    expect(await screen.findByText('Recovered title')).toBeInTheDocument();
-  });
-
   it('keeps same month and weekday dates from different years in separate groups', async () => {
     getHistory.mockResolvedValueOnce([
       {

@@ -328,8 +328,15 @@ export async function replaceBackup(
         await tx.manga.updateMany({ where: { in_library: true }, data: { in_library: false } });
         await tx.manga_library.deleteMany();
         await tx.chapter.updateMany({
-          where: { OR: [{ is_read: true }, { is_bookmark: true }, { last_page_read: { gt: 0 } }] },
-          data: { is_read: false, is_bookmark: false, last_page_read: 0 },
+          where: {
+            OR: [
+              { is_read: true },
+              { is_bookmark: true },
+              { last_page_read: { gt: 0 } },
+              { last_position_sec: { gt: 0 } },
+            ],
+          },
+          data: { is_read: false, is_bookmark: false, last_page_read: 0, last_position_sec: 0 },
         });
         await tx.history.deleteMany({ where: { user_id: null } });
       }
@@ -338,7 +345,7 @@ export async function replaceBackup(
         // every text edit is replaced by the backup's.
         await tx.manga_override.updateMany({
           where: { user_id: userId ?? null },
-          data: { title: null, author: null, description: null, status: null },
+          data: { title: null, author: null, description: null, status: null, anilist_id: null },
         });
         await tx.manga_override.deleteMany({
           where: { user_id: userId ?? null, cover_path: null },
@@ -442,9 +449,13 @@ export async function replaceBackup(
         }
       }
 
-      const mangaCreateRows: Prisma.mangaCreateManyInput[] = entriesToRestore
-        .filter((entry) => newMangaKeys.has(mangaKey(entry.source, entry.slug)))
-        .map((entry) => ({
+      const seenNewMangaKeys = new Set<string>();
+      const mangaCreateRows: Prisma.mangaCreateManyInput[] = [];
+      for (const entry of entriesToRestore) {
+        const key = mangaKey(entry.source, entry.slug);
+        if (!newMangaKeys.has(key) || seenNewMangaKeys.has(key)) continue;
+        seenNewMangaKeys.add(key);
+        mangaCreateRows.push({
           source: entry.source,
           slug: entry.slug,
           title: entry.title,
@@ -452,7 +463,8 @@ export async function replaceBackup(
           thumbnail_url: entry.thumbnail_url,
           in_library: !userId,
           kind: entryKindOf(entry),
-        }));
+        });
+      }
       for (const group of chunks(mangaCreateRows, INSERT_CHUNK_SIZE)) {
         await tx.manga.createMany({ data: group });
       }
@@ -507,7 +519,7 @@ export async function replaceBackup(
       const newDetailIds = new Set<string>();
       for (const entry of entriesToRestore) {
         const mangaId = existingMangaByKey.get(mangaKey(entry.source, entry.slug))!.id;
-        if (detailByMangaId.has(mangaId)) continue;
+        if (detailByMangaId.has(mangaId) || newDetailIds.has(mangaId)) continue;
         const status = entry.status.trim().toUpperCase();
         detailCreateRows.push({
           manga_id: mangaId,
@@ -539,7 +551,11 @@ export async function replaceBackup(
         }),
       ]);
       const chapterCreateRows: RestoredChapterRow[] = [];
-      const userChapterStateRows: Prisma.user_chapter_stateCreateManyInput[] = [];
+      const pendingChapterIndexByKey = new Map<string, number>();
+      const userChapterStateByChapterId = new Map<
+        string,
+        Prisma.user_chapter_stateCreateManyInput
+      >();
       let restoredChapterCount = 0;
 
       for (const entry of backup.manga) {
@@ -628,12 +644,24 @@ export async function replaceBackup(
           // Row ids are this server's own: a backup's ids belong to the server or device
           // that wrote it, so a new row always gets a fresh one.
           const id = existing?.id ?? createId();
-          if (existing) {
+          const pendingInsertIndex = pendingChapterIndexByKey.get(key);
+          if (pendingInsertIndex !== undefined) {
+            chapterCreateRows[pendingInsertIndex] = {
+              id,
+              source: entry.source,
+              manga_slug: entry.slug,
+              source_chapter_key: backupChapterKey(chapter),
+              manga_id: manga.id,
+              ...catalog,
+              ...restoredState,
+            };
+          } else if (existing) {
             await tx.chapter.update({
               where: { id },
               data: { manga_id: manga.id, ...catalog, ...restoredState },
             });
           } else {
+            pendingChapterIndexByKey.set(key, chapterCreateRows.length);
             chapterCreateRows.push({
               id,
               source: entry.source,
@@ -652,19 +680,31 @@ export async function replaceBackup(
             is_bookmark: userId ? (existing?.is_bookmark ?? false) : mergedState.is_bookmark,
           });
           if (userId && (chapter.is_read || chapter.is_bookmark || chapter.last_page_read > 0)) {
-            userChapterStateRows.push({
-              user_id: userId,
-              chapter_id: id,
-              is_read: chapter.is_read,
-              is_bookmark: chapter.is_bookmark,
-              last_page_read: chapter.last_page_read,
-            });
+            const priorQueued = userChapterStateByChapterId.get(id);
+            const nextState = priorQueued
+              ? {
+                  ...priorQueued,
+                  ...foldReadingProgress(priorQueued, {
+                    is_read: chapter.is_read,
+                    is_bookmark: chapter.is_bookmark,
+                    last_page_read: chapter.last_page_read,
+                  }),
+                }
+              : {
+                  user_id: userId,
+                  chapter_id: id,
+                  is_read: chapter.is_read,
+                  is_bookmark: chapter.is_bookmark,
+                  last_page_read: chapter.last_page_read,
+                };
+            userChapterStateByChapterId.set(id, nextState);
           }
           if (chapter.last_page_read > 0) savedPositionIds.add(id);
           restoredChapterCount += 1;
         }
         reportProgress('Restoring titles');
       }
+      const userChapterStateRows = [...userChapterStateByChapterId.values()];
       await insertChapters(tx, chapterCreateRows);
       // A replace cleared this account's chapter state above. A merge may meet rows that
       // are already there: a title read from a source, or removed from the library (which

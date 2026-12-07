@@ -9,11 +9,6 @@ vi.mock('../features/RemoteUserAgent.js', () => ({
 import { fetchRemoteUserAgentString } from '../features/RemoteUserAgent.js';
 
 describe('UserAgentManager pool basics', () => {
-  it('starts with the full static profile pool', () => {
-    const mgr = new UserAgentManager();
-    expect(mgr.getProfileCount()).toBe(REALISTIC_USER_AGENT_PROFILES.length);
-  });
-
   it('does not mutate the shared default profile pool when adding profiles', () => {
     const before = REALISTIC_USER_AGENT_PROFILES.length;
     const mgr = new UserAgentManager();

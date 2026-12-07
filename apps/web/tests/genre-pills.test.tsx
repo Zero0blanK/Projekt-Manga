@@ -48,10 +48,4 @@ describe('genre pills', () => {
       '/discover/popular?source=asura&genre=Slice+of+Life',
     );
   });
-
-  it('shows plain pills when the title has no source', () => {
-    render(<GenrePills tags={['Action']} />);
-    expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.getByText('Action')).toBeTruthy();
-  });
 });

@@ -76,7 +76,7 @@ describe('marking many chapters at once', () => {
 
     expect(prismaMock.user_chapter_state.updateMany).toHaveBeenCalledWith({
       where: { user_id: 'user-1', chapter_id: { in: ['row-c0', 'row-c1'] } },
-      data: { is_read: false, last_page_read: 0 },
+      data: { is_read: false, last_page_read: 0, last_position_sec: 0 },
     });
   });
 

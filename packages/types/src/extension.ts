@@ -197,10 +197,19 @@ export interface MangaSource extends SourceBase {
   ): Promise<ChapterPagesResult<Page>>;
 }
 
+export interface EpisodeStreamFetchOptions {
+  /** Return as soon as the first playable hoster/server responds instead of waiting for all. */
+  firstOnly?: boolean;
+}
+
 /** A source of anime: an episode's content is one or more video streams. */
 export interface AnimeSource extends SourceBase {
   kind: 'anime';
-  fetchEpisodeStreams(episode_id: string, manga_slug?: string): Promise<EpisodeStreams>;
+  fetchEpisodeStreams(
+    episode_id: string,
+    manga_slug?: string,
+    options?: EpisodeStreamFetchOptions,
+  ): Promise<EpisodeStreams>;
 }
 
 /** Any installed source. Narrow on `kind` (`source.kind === 'anime'`) before fetching content. */

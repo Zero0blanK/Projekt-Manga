@@ -399,9 +399,15 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
           />
         </div>
 
-        {featured && showContinueReading && (
-          <ContinueReadingHero manga={featured} recentRead={recentRead ?? undefined} />
-        )}
+        {showContinueReading &&
+          (featured ? (
+            <ContinueReadingHero manga={featured} recentRead={recentRead ?? undefined} />
+          ) : loading || (mangaLibrary.length > 0 && historyRows === undefined) ? (
+            <div
+              aria-hidden
+              className="mt-8 h-48 animate-pulse rounded-2xl border border-border/40 bg-surface/40 sm:h-52"
+            />
+          ) : null)}
 
         <LibrarySelectionBar
           manga={mangaLibrary}
@@ -415,9 +421,9 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
 
         <div className="mt-10">
           <div className="mb-4 flex items-baseline justify-between">
-            <h3 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+            <h2 className="text-sm font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               {kindFilters.find((f) => f.value === filter)?.label ?? filter} Titles
-            </h3>
+            </h2>
             <span className="text-xs text-muted-foreground">
               {loading ? 'Loading…' : `Showing ${visible.length}`}
             </span>

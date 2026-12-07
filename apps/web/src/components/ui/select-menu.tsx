@@ -1,10 +1,13 @@
 'use client';
 
+import { Fragment } from 'react';
 import { ChevronDown } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
@@ -12,6 +15,8 @@ import { cn } from '@/lib/utils';
 export interface SelectMenuOption {
   value: string;
   label: string;
+  /** Optional section heading; consecutive options sharing a group appear under it. */
+  group?: string;
 }
 
 /** The app's one dropdown: the control every single-choice setting and filter uses. */
@@ -62,16 +67,27 @@ export function SelectMenu({
         align="start"
         className="max-h-72 min-w-(--radix-dropdown-menu-trigger-width)"
       >
-        {choices.map((option) => (
-          <DropdownMenuItem
-            key={option.value}
-            aria-current={option.value === value ? 'true' : undefined}
-            onSelect={() => onChange(option.value)}
-            className={`text-xs ${option.value === value ? 'text-primary' : ''}`}
-          >
-            {option.label}
-          </DropdownMenuItem>
-        ))}
+        {choices.map((option, index) => {
+          const prevGroup = index > 0 ? choices[index - 1]?.group : undefined;
+          const groupChanged = option.group !== prevGroup;
+          return (
+            <Fragment key={option.value}>
+              {index > 0 && groupChanged && <DropdownMenuSeparator />}
+              {groupChanged && option.group && (
+                <DropdownMenuLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                  {option.group}
+                </DropdownMenuLabel>
+              )}
+              <DropdownMenuItem
+                aria-current={option.value === value ? 'true' : undefined}
+                onSelect={() => onChange(option.value)}
+                className={`text-xs ${option.value === value ? 'text-primary' : ''}`}
+              >
+                {option.label}
+              </DropdownMenuItem>
+            </Fragment>
+          );
+        })}
       </DropdownMenuContent>
     </DropdownMenu>
   );

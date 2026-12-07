@@ -15,7 +15,8 @@ import type { EpisodeStreams } from '@projekt-manga/types';
 import { FastForward, Loader2, Play, RotateCcw, RotateCw } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
-import { PlayerControls } from './player-controls';
+import { PlayerControls, type BufferedRange } from './player-controls';
+import { useSeekPreview } from './use-seek-preview';
 import {
   DEFAULT_SKIP_INTRO_SEC,
   applySubtitleDelayToCues,
@@ -228,6 +229,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     }, []);
     const video = useRef<HTMLVideoElement>(null);
     const hlsRef = useRef<HlsInstanceLike | null>(null);
+    const initialSeekPendingRef = useRef<() => boolean>(() => false);
 
     const [failed, setFailed] = useState<string | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
@@ -235,6 +237,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [currentTime, setCurrentTime] = useState(startAt > 0 ? startAt : 0);
     const [duration, setDuration] = useState(0);
     const [bufferedEnd, setBufferedEnd] = useState(0);
+    const [bufferedRanges, setBufferedRanges] = useState<BufferedRange[]>([]);
     const [volume, setVolume] = useState(1);
     const [muted, setMuted] = useState(false);
     const [nativeFullscreen, setNativeFullscreen] = useState(false);
@@ -247,6 +250,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [hudVisible, setHudVisible] = useState(true);
     const [menuOpen, setMenuOpen] = useState(false);
     const [holding2x, setHolding2x] = useState(false);
+    const [hoverSeekTime, setHoverSeekTime] = useState<number | null>(null);
     const [subtitleDelay, setSubtitleDelay] = useState(0);
     const [useCompatAudio, setUseCompatAudio] = useState(false);
 
@@ -839,6 +843,12 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
 
     const streamUrl = stream?.url ?? null;
     const streamType = stream?.type ?? null;
+    const seekPreview = useSeekPreview({
+      streamUrl,
+      streamType,
+      duration,
+      hoverTime: hoverSeekTime,
+    });
 
     // Load stream (HLS via hls.js or native MP4/Safari HLS) with fatal recovery & adaptive tracks.
     // Keyed on primitive `streamUrl` / `streamType` so parent re-renders with a fresh stream
@@ -847,6 +857,8 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       const element = video.current;
       if (!element || !streamUrl || !streamType) return;
       setFailed(null);
+      setBufferedEnd(0);
+      setBufferedRanges([]);
       clearBuffering();
       setHlsLevels([]);
       setActiveHlsLevel(-1);
@@ -871,16 +883,26 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         }
       };
 
+      const initialSeekPending = resumeFrom.current > 0;
+      let seekApplied = !initialSeekPending;
+      let playbackStarted = false;
+      const markStarted = () => {
+        playbackStarted = true;
+      };
+      element.addEventListener('play', markStarted);
+
       const onMetadata = () => {
         if (resumeFrom.current > 0) {
           element.currentTime = resumeFrom.current;
         }
+        seekApplied = true;
         if (!hold2xRef.current) {
           element.playbackRate = playbackRateRef.current;
         }
         if (Number.isFinite(element.duration) && element.duration > 0) {
           setDuration(element.duration);
         }
+        updateBufferedRef.current(element);
         syncTextTracksRef.current(element);
         const shouldPlay = switchedRef.current ? wasPlayingRef.current : autoPlayRef.current;
         if (shouldPlay) {
@@ -888,12 +910,26 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         }
       };
       element.addEventListener('loadedmetadata', onMetadata, { once: true });
+      initialSeekPendingRef.current = () => !seekApplied;
 
-      if (streamType === 'hls' && !element.canPlayType('application/vnd.apple.mpegurl')) {
+      // Prefer hls.js (MSE) whenever supported — even on browsers where `canPlayType` returns
+      // `"maybe"` for `application/vnd.apple.mpegurl` (modern Chromium/Electron's built-in HLS
+      // player reports `video.buffered` as `0..duration` immediately and bypasses HLS quality,
+      // audio-track, and compat-audio controls). Fall back to native HLS only when MSE / hls.js
+      // is unavailable (e.g. iOS Safari).
+      if (streamType === 'hls') {
         void import('hls.js')
           .then(({ default: Hls }) => {
             if (destroyed) return;
             if (!Hls.isSupported()) {
+              if (element.canPlayType('application/vnd.apple.mpegurl')) {
+                element.src = effectiveStreamUrl;
+                detach = () => {
+                  element.removeAttribute('src');
+                  element.load();
+                };
+                return;
+              }
               handleFatalStreamFailure("This browser can't play this video.");
               return;
             }
@@ -903,6 +939,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
 
             const hls = new Hls({
               enableWorker: true,
+              startPosition: resumeFrom.current > 0 ? resumeFrom.current : -1,
               maxBufferLength: 60,
               maxMaxBufferLength: 180,
               startFragPrefetch: true,
@@ -968,6 +1005,14 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             hls.on(Hls.Events.FRAG_LOADED, () => {
               networkRetries = 0;
               mediaRetries = 0;
+            });
+
+            hls.on(Hls.Events.FRAG_BUFFERED, () => {
+              if (!destroyed) updateBufferedRef.current(element);
+            });
+
+            hls.on(Hls.Events.BUFFER_APPENDED, () => {
+              if (!destroyed) updateBufferedRef.current(element);
             });
 
             hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -1054,8 +1099,9 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         if (element.currentTime > 0) {
           resumeFrom.current = element.currentTime;
         }
-        wasPlayingRef.current = !element.paused;
+        wasPlayingRef.current = playbackStarted ? !element.paused : autoPlayRef.current;
         switchedRef.current = true;
+        element.removeEventListener('play', markStarted);
         element.removeEventListener('loadedmetadata', onMetadata);
         detach();
       };
@@ -1142,15 +1188,36 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       }, 220);
     };
 
-    const updateBuffered = (element: HTMLVideoElement) => {
+    const updateBuffered = useCallback((element: HTMLVideoElement) => {
       try {
-        if (element.buffered && element.buffered.length > 0) {
-          setBufferedEnd(element.buffered.end(element.buffered.length - 1));
+        if (Number.isFinite(element.duration) && element.duration > 0) {
+          setDuration(element.duration);
         }
+        const ranges: BufferedRange[] = [];
+        const time = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+        let activeEnd = 0;
+        if (element.buffered && element.buffered.length > 0) {
+          for (let i = 0; i < element.buffered.length; i += 1) {
+            const start = element.buffered.start(i);
+            const end = element.buffered.end(i);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+            ranges.push({ start, end });
+            if (time >= start - 0.5 && time <= end + 0.5) {
+              activeEnd = Math.max(activeEnd, end);
+            }
+          }
+          if (activeEnd === 0 && ranges.length > 0) {
+            activeEnd = ranges[ranges.length - 1]!.end;
+          }
+        }
+        setBufferedRanges(ranges);
+        setBufferedEnd(activeEnd);
       } catch {
         // Ignore invalid range reads while reloading.
       }
-    };
+    }, []);
+    const updateBufferedRef = useRef(updateBuffered);
+    updateBufferedRef.current = updateBuffered;
 
     const report = (now = false) => {
       const element = video.current;
@@ -1160,6 +1227,8 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         setDuration(element.duration);
       }
       updateBuffered(element);
+      // Do not overwrite saved resume progress with 0 while waiting for initial seek.
+      if (initialSeekPendingRef.current() && element.currentTime === 0) return;
       onTime(element.currentTime, element.duration || undefined, now);
     };
 
@@ -1196,17 +1265,20 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           onDurationChange={(event) => {
             const d = event.currentTarget.duration;
             if (Number.isFinite(d) && d > 0) setDuration(d);
+            updateBuffered(event.currentTarget);
           }}
-          onPlay={() => {
+          onPlay={(event) => {
             setIsPlaying(true);
             clearBuffering();
+            updateBuffered(event.currentTarget);
             if (video.current && !hold2xRef.current) {
               video.current.playbackRate = playbackRateRef.current;
             }
           }}
-          onPlaying={() => {
+          onPlaying={(event) => {
             setIsPlaying(true);
             clearBuffering();
+            updateBuffered(event.currentTarget);
           }}
           onPause={() => {
             setIsPlaying(false);
@@ -1214,9 +1286,14 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             report(true);
           }}
           onWaiting={scheduleBuffering}
-          onCanPlay={clearBuffering}
-          onSeeked={() => {
+          onLoadedData={(event) => updateBuffered(event.currentTarget)}
+          onCanPlay={(event) => {
             clearBuffering();
+            updateBuffered(event.currentTarget);
+          }}
+          onSeeked={(event) => {
+            clearBuffering();
+            updateBuffered(event.currentTarget);
             report(true);
           }}
           onVolumeChange={(event) => {
@@ -1341,6 +1418,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           currentTime={currentTime}
           duration={duration}
           bufferedEnd={bufferedEnd}
+          bufferedRanges={bufferedRanges}
           volume={volume}
           muted={muted}
           isFullscreen={isFullscreen}
@@ -1373,6 +1451,10 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           onToggleFullscreen={toggleFullscreen}
           theater={theater}
           onToggleTheater={onToggleTheater}
+          previewThumbnail={seekPreview.thumbnailUrl}
+          previewLoading={seekPreview.loading}
+          previewAvailable={seekPreview.available}
+          onHoverTimeChange={setHoverSeekTime}
           onMenuOpenChange={setMenuOpen}
           portalContainer={containerEl}
         />

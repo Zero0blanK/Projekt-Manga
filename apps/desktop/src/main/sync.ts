@@ -311,10 +311,11 @@ async function runSyncOnce(
       // it from every future pull for good. Once the missing catalog entry does get
       // cached (e.g. after a seed/re-seed), the next pull will pick this row up again.
       const serverCursor = pulled.next_since ?? pulled.server_time;
-      const nextCursor =
-        minSkippedUpdatedAt && minSkippedUpdatedAt < serverCursor
-          ? minSkippedUpdatedAt
-          : serverCursor;
+      const { nextCursor, clamped } = clampPullCursor(
+        serverCursor,
+        minSkippedUpdatedAt,
+        pullCursor,
+      );
       localStore.setSyncCursor({ last_pulled_at: nextCursor });
 
       if (!pulled.has_more) {
@@ -324,7 +325,7 @@ async function runSyncOnce(
       // A skipped row pins the cursor behind the page the server just sent, so asking
       // again would return the same page forever. Stop and let the next sync retry, once
       // the missing catalog rows have had a chance to arrive.
-      if (minSkippedUpdatedAt && minSkippedUpdatedAt < serverCursor) {
+      if (clamped) {
         break;
       }
     }
@@ -355,5 +356,76 @@ async function runSyncOnce(
       }
     }
     throw error;
+  }
+}
+
+/**
+ * Clamps a pull cursor so future sync pulls never advance past rows skipped on this pass.
+ * Handles both plain ISO-8601 cursors and composite `v1.<base64url>` per-domain cursors
+ * without lexicographically comparing an ISO timestamp against `'v1....'` (where `'2' < 'v'`
+ * would always be true and overwrite earlier domain high-water marks).
+ */
+export function clampPullCursor(
+  serverCursor: string,
+  minSkippedUpdatedAt: string | null | undefined,
+  previousCursor?: string | null,
+): { nextCursor: string; clamped: boolean } {
+  if (!minSkippedUpdatedAt) {
+    return { nextCursor: serverCursor, clamped: false };
+  }
+  const parsedSkipped = Date.parse(minSkippedUpdatedAt);
+  if (!Number.isFinite(parsedSkipped)) {
+    return { nextCursor: serverCursor, clamped: false };
+  }
+  const skippedIso = new Date(parsedSkipped).toISOString();
+
+  if (!serverCursor.startsWith('v1.')) {
+    const parsedServer = Date.parse(serverCursor);
+    if (Number.isFinite(parsedServer) && parsedSkipped < parsedServer) {
+      return { nextCursor: skippedIso, clamped: true };
+    }
+    return { nextCursor: serverCursor, clamped: false };
+  }
+
+  try {
+    const decoded: unknown = JSON.parse(
+      Buffer.from(serverCursor.slice(3), 'base64url').toString('utf8'),
+    );
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      throw new Error('Invalid composite cursor');
+    }
+    const entries = Object.entries(decoded as Record<string, unknown>);
+    let clamped = false;
+    const nextPositions: Record<string, { at: string; id: string }> = {};
+    for (const [domain, value] of entries) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Invalid cursor domain entry');
+      }
+      const { at, id } = value as Record<string, unknown>;
+      if (typeof at !== 'string' || typeof id !== 'string') {
+        throw new Error('Invalid cursor domain fields');
+      }
+      const parsedAt = Date.parse(at);
+      if (!Number.isFinite(parsedAt)) {
+        throw new Error('Invalid cursor domain timestamp');
+      }
+      if (parsedAt > parsedSkipped || (parsedAt === parsedSkipped && id !== '')) {
+        nextPositions[domain] = { at: skippedIso, id: '' };
+        clamped = true;
+      } else {
+        nextPositions[domain] = { at, id };
+      }
+    }
+    if (!clamped) {
+      return { nextCursor: serverCursor, clamped: false };
+    }
+    return {
+      nextCursor: `v1.${Buffer.from(JSON.stringify(nextPositions)).toString('base64url')}`,
+      clamped: true,
+    };
+  } catch {
+    // Unknown or malformed composite cursor: retain the previous cursor rather than
+    // replacing it with a bare ISO string that could jump earlier domains forward.
+    return { nextCursor: previousCursor || serverCursor, clamped: true };
   }
 }

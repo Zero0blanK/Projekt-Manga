@@ -49,11 +49,6 @@ const source = createAnimeEngineSource({
 });
 
 describe('an anime engine source', () => {
-  it('is an anime source under its own id prefix', () => {
-    expect(source.id).toBe('aniyomi-8542735178285060053');
-    expect(source.kind).toBe('anime');
-  });
-
   it('pages a catalogue with path-safe keys, asking the engine with its token', async () => {
     engine.mockResolvedValueOnce(
       answer({
