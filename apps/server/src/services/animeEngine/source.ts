@@ -15,6 +15,13 @@ import type {
   SourcePageRequest,
 } from '@projekt-manga/types';
 import { recoverDemuxedHlsAudioTracks } from '../hlsAudioRecovery.service.js';
+import { buildMagnetUri, parseMagnetUri } from '../torrent/bencode.js';
+import { readTorrServerConnection } from '../torrent/registry.js';
+import {
+  addTorrentToTorrServer,
+  buildTorrentProxyStreamPath,
+  isVideoFilePath,
+} from '../torrent/torrserver.js';
 import { ANIME_ENGINE_PREFIX, AnimeEngineError, animeEngineRequest } from './client.js';
 import { toAnimeFilterChanges, toAnimeMangaFilters, type AnimeEngineFilterDto } from './filters.js';
 
@@ -89,6 +96,45 @@ const splitList = (value: string | null | undefined) =>
     .split(/\s*,\s*/)
     .map((item) => item.trim())
     .filter(Boolean);
+
+/**
+ * Aniyomi torrent sources (Nyaa) hand out magnets with an `index` file id; the app's TorrServer
+ * turns them into a playable proxied stream, as the built-in torrent sources do.
+ */
+async function torrentStreamPath(magnet: string): Promise<string> {
+  const connection = readTorrServerConnection();
+  if (!connection) {
+    throw new AnimeEngineError(
+      'UPSTREAM_ERROR',
+      'TorrServer is not configured. Add your TorrServer URL in Settings › Extensions › Torrent sources to stream torrent episodes.',
+    );
+  }
+  let parsed: ReturnType<typeof parseMagnetUri>;
+  try {
+    parsed = parseMagnetUri(magnet);
+  } catch (error) {
+    throw new AnimeEngineError('PARSE_ERROR', error instanceof Error ? error.message : 'Invalid magnet');
+  }
+  const index = Number(new URLSearchParams(magnet.slice(magnet.indexOf('?') + 1)).get('index')) || 0;
+  // Rebuilt from the parsed parts so only a well-formed magnet reaches TorrServer.
+  const stat = await addTorrentToTorrServer(
+    connection,
+    buildMagnetUri(parsed.infoHash, parsed.name, parsed.trackers),
+    parsed.name,
+  );
+  // Multi-file ids match TorrServer's (from 1); a single-file torrent is 0, so take its largest video.
+  const file =
+    stat.files.find((entry) => entry.index === index) ??
+    [...stat.files]
+      .filter((entry) => isVideoFilePath(entry.path))
+      .sort((a, b) => b.length - a.length)[0] ??
+    stat.files[0];
+  return buildTorrentProxyStreamPath(
+    stat.hash,
+    file?.index ?? Math.max(index, 1),
+    file?.path ?? 'video.mp4',
+  );
+}
 
 /** The anime engine's source as one of the app's anime sources. */
 export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSource {
@@ -303,6 +349,14 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
             lang: track.lang || 'Audio',
             ...(videoHeaders ? { headers: videoHeaders } : {}),
           }));
+        if (video.url.toLowerCase().startsWith('magnet:')) {
+          rawStreams.push({
+            url: await torrentStreamPath(video.url),
+            type: 'mp4',
+            quality: video.quality || 'Torrent',
+          });
+          continue;
+        }
         rawStreams.push({
           url: video.url,
           type:

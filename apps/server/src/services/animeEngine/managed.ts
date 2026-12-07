@@ -26,7 +26,7 @@ import { announceEngineChange } from '../../utils/libraryChanges.js';
 /** Where the engine's releases are published. */
 export const ANIME_ENGINE_REPOSITORY = 'Zero0blanK/projektmanga-anime-engine';
 /** The release this build of Projekt Manga was tested with. */
-export const PINNED_ANIME_ENGINE = 'v0.3.0';
+export const PINNED_ANIME_ENGINE = 'v0.3.1';
 export const ANIME_ENGINE_LICENSES = [
   {
     name: 'Projekt Manga Anime Engine',

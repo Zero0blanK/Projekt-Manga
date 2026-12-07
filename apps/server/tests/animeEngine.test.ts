@@ -2,6 +2,15 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
+const torr = vi.hoisted(() => ({ connection: vi.fn(), add: vi.fn() }));
+vi.mock('../src/services/torrent/registry.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/torrent/registry.js')>()),
+  readTorrServerConnection: torr.connection,
+}));
+vi.mock('../src/services/torrent/torrserver.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/torrent/torrserver.js')>()),
+  addTorrentToTorrServer: torr.add,
+}));
 vi.mock('../src/utils/ssrfGuard.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/utils/ssrfGuard.js')>()),
   assertPublicHttpUrl: vi.fn(async (rawUrl: string) => new URL(rawUrl)),
@@ -128,6 +137,32 @@ describe('an anime engine source', () => {
         headers: { Referer: 'https://site/' },
       },
     ]);
+  });
+
+  it('streams a torrent source magnet through TorrServer, picking the indexed file', async () => {
+    const hash = 'ab'.repeat(20);
+    const magnet = `magnet:?xt=urn:btih:${hash}&tr=udp%3A%2F%2Ft&index=2`;
+    if (source.kind !== 'anime') throw new Error('not anime');
+
+    torr.connection.mockReturnValueOnce(null);
+    engine.mockResolvedValueOnce(answer([{ url: magnet, quality: 'ep.mkv', headers: {} }]));
+    await expect(source.fetchEpisodeStreams(encodeKey('/view/1'))).rejects.toThrow(/TorrServer/);
+
+    torr.connection.mockReturnValueOnce({ url: 'http://torr' });
+    torr.add.mockResolvedValueOnce({
+      hash,
+      files: [
+        { index: 1, path: 'show/a.mkv', length: 9 },
+        { index: 2, path: 'show/b.mkv', length: 5 },
+      ],
+    });
+    engine.mockResolvedValueOnce(answer([{ url: magnet, quality: 'ep.mkv', headers: {} }]));
+    const result = await source.fetchEpisodeStreams(encodeKey('/view/1'));
+
+    expect(torr.add.mock.calls[0][1]).not.toContain('index=');
+    expect(result.streams).toHaveLength(1);
+    expect(result.streams[0]).toMatchObject({ type: 'mp4', quality: 'ep.mkv' });
+    expect(result.streams[0].url).toMatch(new RegExp(`^/api/torrents/stream/${hash}/2\\?t=`));
   });
 
   it('reports an engine that is down as a network failure', async () => {
