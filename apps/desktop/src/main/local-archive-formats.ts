@@ -1,20 +1,13 @@
-/**
- * Pure helpers for local comics: natural page order, ComicInfo.xml and EPUB reading
- * order. No Electron or file access here, so the parsing of untrusted file contents can
- * be tested on its own.
- */
 import path from 'node:path';
 
 export const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp'] as const;
 export const isImageName = (name: string) =>
   (IMAGE_EXTENSIONS as readonly string[]).includes(path.posix.extname(name).toLowerCase());
 
-/** "2.png" before "10.png", the way a person numbers pages. */
 export function naturalCompare(a: string, b: string): number {
   return a.localeCompare(b, 'en', { numeric: true }) || a.localeCompare(b);
 }
 
-/** What a ComicInfo.xml says about a comic. Every field is optional and length-capped. */
 export interface ComicInfo {
   series?: string;
   number?: string;
@@ -52,12 +45,7 @@ function element(xml: string, tag: string, limit: number): string | undefined {
   return value ? value.slice(0, limit) : undefined;
 }
 
-/**
- * Reads the handful of ComicInfo fields the app shows. A plain scan for simple elements
- * rather than an XML parser: nothing is resolved, so a DOCTYPE or entity declaration can't
- * pull in other files or expand into a "billion laughs", and such a file is refused
- * outright. Returns null when the file is unusable or says nothing.
- */
+/** Parses ComicInfo.xml without an XML parser; rejects DOCTYPE/ENTITY declarations to prevent XXE/expansion. */
 export function parseComicInfo(xml: string): ComicInfo | null {
   if (xml.length > COMIC_INFO_LIMIT || /<!(?:DOCTYPE|ENTITY)/i.test(xml)) return null;
   if (!/<ComicInfo[\s>]/i.test(xml)) return null;
@@ -78,8 +66,6 @@ export function parseComicInfo(xml: string): ComicInfo | null {
   return Object.keys(info).length ? info : null;
 }
 
-/** The name a comic is listed under: "Series #12 · Title" from its ComicInfo, else the
- * file or folder name. */
 export function comicDisplayTitle(info: ComicInfo | null | undefined, fallback: string): string {
   const series = info?.series;
   const parts = [
@@ -89,8 +75,6 @@ export function comicDisplayTitle(info: ComicInfo | null | undefined, fallback: 
   return (parts.length ? parts.join(' · ') : fallback).slice(0, 200);
 }
 
-/** Resolves an href inside an EPUB against the file it appears in, or null when it points
- * outside the archive (an absolute URL, a path climbing above the root). */
 function resolveEpubHref(from: string, href: string): string | null {
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('/')) return null;
   let decoded: string;
@@ -106,19 +90,10 @@ function resolveEpubHref(from: string, href: string): string | null {
 const attribute = (tag: string, name: string) =>
   new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, 'i').exec(tag)?.[1];
 
-/**
- * An EPUB's page images in reading order: the spine's documents in order, and within each
- * the images it shows, each image once at its first appearance. Images the spine never
- * shows (a stray cover copy, say) follow in natural order, so nothing is silently lost.
- *
- * `documents` holds the text of the OPF and of the spine's (X)HTML files, keyed by their
- * path in the archive.
- */
+/** Orders EPUB page images by OPF spine appearance, appending unreferenced images in natural order. */
 export function epubPageOrder(images: readonly string[], documents: ReadonlyMap<string, string>) {
   const available = new Set(images);
   const ordered: string[] = [];
-  // A set beside the list keeps each add constant-time: an archive is untrusted, and one
-  // with thousands of images (or references) mustn't stall the main process.
   const added = new Set<string>();
   const add = (name: string | null) => {
     if (!name || !available.has(name) || added.has(name)) return;

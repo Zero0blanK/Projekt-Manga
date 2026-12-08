@@ -52,12 +52,7 @@ const COMPAT_AUDIO_API_PATHS = [
   '/api/torrents/stream/',
 ] as const;
 
-/**
- * Returns whether the current browser/MSE runtime natively decodes AAC audio (`mp4a.40.2`
- * or HE-AAC `mp4a.40.5`). Stock Electron builds omit proprietary AAC codecs, returning
- * `false` here so the player requests server-transcoded MP3/Opus audio instead.
- * Safe in SSR, jsdom, and non-MSE environments (returns `true`).
- */
+/** Returns whether MSE natively decodes AAC audio (stock Electron omits it and needs server transcoding). */
 export function supportsNativeAacAudio(): boolean {
   if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function') {
     return true;
@@ -68,11 +63,7 @@ export function supportsNativeAacAudio(): boolean {
   );
 }
 
-/**
- * Appends `audio=compat` to API-proxied media URLs (`/api/source/media-proxy`,
- * `/api/downloads/chapter/`, `/api/torrents/stream/`) when not already present.
- * Leaves external/third-party URLs untouched.
- */
+/** Appends `audio=compat` to API-proxied media URLs when not already present; leaves external URLs untouched. */
 export function withCompatAudioUrl(url: string): string {
   let parsed: URL;
   try {
@@ -140,55 +131,38 @@ export interface EpisodePlayerHandle {
 
 export interface EpisodePlayerProps {
   streams: EpisodeStreams;
-  /** Index inside `streams.streams` to play; defaults to `0`. */
   streamIndex?: number;
-  /** Whether a newly loaded episode starts playing automatically. */
   autoPlay?: boolean;
   /** Active subtitle URL, `null` for Off, or `undefined` to default to the first track. */
   selectedSubtitleUrl?: string | null;
   startAt: number;
-  /** Every time update; `now` marks moments that should be saved straight away. */
+  /** Fires on time updates; `now` marks moments that should flush immediately. */
   onTime: (position: number, duration: number | undefined, now?: boolean) => void;
   onEnded: () => void;
-  /** Called whenever a playback error is raised or cleared. */
   onErrorChange?: (error: string | null) => void;
-  /** Playback rate persisted via `watch-playback-rate`. */
   playbackRate?: number;
   onPlaybackRateChange?: (rate: number) => void;
-  /** Aspect fit mode persisted via `watch-aspect-mode`. */
   aspectMode?: AspectMode;
   onAspectModeChange?: (mode: AspectMode) => void;
-  /** Seconds skipped by Skip Intro / OP (`watch-skip-intro-sec`). */
   skipIntroSec?: number;
-  /** Subtitle size persisted via `watch-subtitle-size`. */
   subtitleSize?: SubtitleSize;
   onSubtitleSizeChange?: (size: SubtitleSize) => void;
-  /** Selected HLS adaptive quality level (`-1` = Auto). */
+  /** Selected HLS quality level (`-1` = Auto). */
   selectedHlsLevel?: number;
   onSelectHlsLevel?: (level: number) => void;
   onHlsLevelsChange?: (levels: HlsQualityLevel[], activeLevel: number) => void;
-  /** Selected HLS embedded audio track id. */
   selectedHlsAudioTrack?: number;
   onSelectHlsAudioTrack?: (trackId: number) => void;
   onHlsAudioTracksChange?: (tracks: HlsAudioTrackInfo[], activeTrackId: number) => void;
-  /**
-   * Called after HLS recovery retries are exhausted or a direct stream errors.
-   * Return `true` if the parent handled it (e.g. switched to a fallback mirror).
-   */
+  /** Called after HLS retries exhaust or a direct stream errors; return `true` if handled. */
   onStreamFatalError?: (failedIndex: number, reason: string) => boolean;
-  /** Optional filename prefix for PNG frame captures. */
   screenshotLabel?: string;
-  /** External transient OSD text (e.g. auto-fallback server switch notice). */
   osdNotice?: string | null;
   theater?: boolean;
   onToggleTheater?: () => void;
 }
 
-/**
- * Aniyomi-inspired episode video player with resilient hls.js streaming, adaptive quality
- * and embedded audio selection, custom auto-hiding HUD, double-tap seek, hold-to-2x speed,
- * Skip Intro/OP, aspect fit, subtitle size & sync delay, Picture-in-Picture, and frame capture.
- */
+/** Episode video player with resilient hls.js streaming, adaptive quality/audio, and custom HUD. */
 export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>(
   function EpisodePlayer(
     {
@@ -254,7 +228,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [subtitleDelay, setSubtitleDelay] = useState(0);
     const [useCompatAudio, setUseCompatAudio] = useState(false);
 
-    // Uncontrolled fallbacks when parent does not pass controlled preference props.
     const [internalRate, setInternalRate] = useState(1);
     const [internalAspect, setInternalAspect] = useState<AspectMode>('contain');
     const [internalSubSize, setInternalSubSize] = useState<SubtitleSize>('medium');
@@ -498,14 +471,12 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       applyDelayToShowingTracks(video.current, subtitleDelay);
     }, [subtitleDelay, applyDelayToShowingTracks]);
 
-    // Sync playbackRate to <video> whenever preference changes (unless holding 2x).
     useEffect(() => {
       const element = video.current;
       if (!element || hold2xRef.current) return;
       element.playbackRate = playbackRate;
     }, [playbackRate]);
 
-    // Sync HLS manual/auto quality level & embedded audio track when changed.
     useEffect(() => {
       const hls = hlsRef.current;
       if (!hls) return;
@@ -850,9 +821,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       hoverTime: hoverSeekTime,
     });
 
-    // Load stream (HLS via hls.js or native MP4/Safari HLS) with fatal recovery & adaptive tracks.
-    // Keyed on primitive `streamUrl` / `streamType` so parent re-renders with a fresh stream
-    // object reference never tear down and flicker the active video session.
+    // Keyed on primitive streamUrl/streamType so parent re-renders never tear down the session.
     useEffect(() => {
       const element = video.current;
       if (!element || !streamUrl || !streamType) return;
@@ -1330,7 +1299,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           ))}
         </video>
 
-        {/* Interactive gesture layer (click play/pause, double-tap ±10s, hold 2x) */}
         <div
           data-testid="player-gesture-surface"
           onPointerDown={handleSurfacePointerDown}
@@ -1345,7 +1313,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           )}
         />
 
-        {/* Hold-to-2x speed indicator */}
         {holding2x && (
           <div
             role="status"
@@ -1357,7 +1324,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Transient center-top OSD badge */}
         {osd && !holding2x && (
           <div
             key={osd.key}
@@ -1369,7 +1335,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Double-tap seek ripple badge (left / right third) */}
         {seekRipple && (
           <div
             key={seekRipple.key}
@@ -1390,7 +1355,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Buffering spinner */}
         {isBuffering && !failed && (
           <div
             aria-label="Buffering"
@@ -1402,7 +1366,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Center play icon when paused */}
         {!isPlaying && !isBuffering && !failed && (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
             <span className="grid h-16 w-16 place-items-center rounded-full bg-black/55 text-white shadow-xl ring-1 ring-white/20 backdrop-blur-sm transition">
@@ -1411,7 +1374,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Custom auto-hiding player HUD */}
         <PlayerControls
           visible={hudVisible || !isPlaying || menuOpen}
           isPlaying={isPlaying}

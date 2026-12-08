@@ -1,16 +1,4 @@
-/**
- * Source Circuit Breaker
- *
- * When a source starts hard-blocking (Cloudflare, IP ban, layout change), every call
- * still walks the full axios -> clearance warmup -> Playwright -> Puppeteer fallback
- * chain before failing — each attempt paying full browser-launch cost. ProxyManager's
- * cooldown doesn't help here when there's no proxy pool configured (the common case).
- *
- * This tracks consecutive failures per source and "opens" (short-circuits) after a
- * threshold, so calls fail fast for a cooldown window instead of repeating expensive
- * work that's very likely to fail again. A single success (including the first
- * half-open attempt after cooldown expires) closes the breaker again.
- */
+// Tracks consecutive failures per source and short-circuits during cooldown to skip browser launches.
 
 import { getBreakerFailureThreshold, getBreakerCooldownMs } from '../config/source.config.js';
 
@@ -23,11 +11,11 @@ export interface CircuitBreakerStats {
 
 interface BreakerEntry {
   consecutiveFailures: number;
-  openUntil: number; // 0 = closed
+  openUntil: number;
 }
 
 const DEFAULT_FAILURE_THRESHOLD = 5;
-const DEFAULT_COOLDOWN_MS = 2 * 60 * 1000; // 2 minutes
+const DEFAULT_COOLDOWN_MS = 2 * 60 * 1000;
 
 export class SourceCircuitBreaker {
   private state = new Map<string, BreakerEntry>();
@@ -37,11 +25,7 @@ export class SourceCircuitBreaker {
     private cooldownMs: number = DEFAULT_COOLDOWN_MS,
   ) {}
 
-  /**
-   * Remaining cooldown in ms if the breaker is currently open for this source, 0 if
-   * closed (calls should proceed normally). Cooldown expiry is checked lazily here
-   * (half-open: the next caller gets one attempt through) rather than on a timer.
-   */
+  /** Remaining cooldown in ms when open, or 0 when closed (lazily resets expired entries). */
   getOpenRemainingMs(source: string): number {
     const entry = this.state.get(source);
     if (!entry || entry.openUntil === 0) {

@@ -14,6 +14,7 @@ import type {
   SourceCataloguePage,
   SourcePageRequest,
 } from '@projekt-manga/types';
+import crypto from 'node:crypto';
 import { recoverDemuxedHlsAudioTracks } from '../hlsAudioRecovery.service.js';
 import { buildMagnetUri, parseMagnetUri } from '../torrent/bencode.js';
 import { readTorrServerConnection } from '../torrent/registry.js';
@@ -77,6 +78,22 @@ const FILTERS_TTL_MS = 10 * 60_000;
 export const encodeKey = (url: string) => Buffer.from(url, 'utf8').toString('base64url');
 export const decodeKey = (key: string) => Buffer.from(key, 'base64url').toString('utf8');
 
+// The app caps stored episode keys at 512 chars (history, sync, backups); a Nyaa magnet with its
+// trackers is ~1 KB. Those get a short hashed key ('~' is never base64url) mapped back to the URL.
+const MAX_KEY_LENGTH = 512;
+const longEpisodeUrls = new Map<string, string>();
+const episodeKey = (url: string) => {
+  const key = encodeKey(url);
+  if (key.length <= MAX_KEY_LENGTH) return key;
+  const short = `~${crypto.createHash('sha256').update(url).digest('base64url')}`;
+  if (longEpisodeUrls.size >= 20_000) longEpisodeUrls.clear();
+  longEpisodeUrls.set(short, url);
+  return short;
+};
+
+// Nyaa-style details pages carry no title; the listing that linked to them did.
+const listingTitles = new Map<string, string>();
+
 /** SAnime.status, as Aniyomi numbers it. */
 const STATUS: Record<number, string> = {
   1: 'ONGOING',
@@ -113,9 +130,13 @@ async function torrentStreamPath(magnet: string): Promise<string> {
   try {
     parsed = parseMagnetUri(magnet);
   } catch (error) {
-    throw new AnimeEngineError('PARSE_ERROR', error instanceof Error ? error.message : 'Invalid magnet');
+    throw new AnimeEngineError(
+      'PARSE_ERROR',
+      error instanceof Error ? error.message : 'Invalid magnet',
+    );
   }
-  const index = Number(new URLSearchParams(magnet.slice(magnet.indexOf('?') + 1)).get('index')) || 0;
+  const index =
+    Number(new URLSearchParams(magnet.slice(magnet.indexOf('?') + 1)).get('index')) || 0;
   // Rebuilt from the parsed parts so only a well-formed magnet reaches TorrServer.
   const stat = await addTorrentToTorrServer(
     connection,
@@ -127,8 +148,11 @@ async function torrentStreamPath(magnet: string): Promise<string> {
     stat.files.find((entry) => entry.index === index) ??
     [...stat.files]
       .filter((entry) => isVideoFilePath(entry.path))
-      .sort((a, b) => b.length - a.length)[0] ??
-    stat.files[0];
+      .sort((a, b) => b.length - a.length)[0];
+  // No file list yet (metadata still resolving) streams by index; a list without a video can't play.
+  if (!file && stat.files.length > 0) {
+    throw new AnimeEngineError('NOT_FOUND', 'This torrent has no playable video file.');
+  }
   return buildTorrentProxyStreamPath(
     stat.hash,
     file?.index ?? Math.max(index, 1),
@@ -143,6 +167,10 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
 
   const toMangas = (anime: AnimeDto): Mangas => {
     const key = encodeKey(anime.url);
+    if (anime.title) {
+      if (listingTitles.size >= 5000) listingTitles.clear();
+      listingTitles.set(`${id}:${key}`, anime.title);
+    }
     return {
       id: key,
       slug: key,
@@ -246,7 +274,7 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
     });
     // Sources list newest first and some number every episode -1; the position stands in.
     return list.map((episode, index) => ({
-      id: encodeKey(episode.url),
+      id: episodeKey(episode.url),
       name: episode.name,
       url: episode.url,
       chapter_number: episode.episodeNumber > 0 ? episode.episodeNumber : list.length - index,
@@ -293,7 +321,11 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
       return {
         ...toMangas({ ...anime, url }),
         // A details page often leaves the title to the listing it came from.
-        title: anime.title || url.split('/').filter(Boolean).pop() || url,
+        title:
+          anime.title ||
+          listingTitles.get(`${id}:${slug}`) ||
+          url.split('/').filter(Boolean).pop() ||
+          url,
         url,
         author: splitList(anime.author),
         artist: splitList(anime.artist),
@@ -311,13 +343,25 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
 
     async fetchEpisodeStreams(
       episodeId: string,
-      _mangaSlug?: string,
+      mangaSlug?: string,
       options?: EpisodeStreamFetchOptions,
     ): Promise<EpisodeStreams> {
+      let url = episodeId.startsWith('~') ? longEpisodeUrls.get(episodeId) : decodeKey(episodeId);
+      if (url === undefined && mangaSlug) {
+        // A hashed key outlives the server's memory; listing the episodes maps it again.
+        await episodes(mangaSlug);
+        url = longEpisodeUrls.get(episodeId);
+      }
+      if (url === undefined) {
+        throw new AnimeEngineError(
+          'NOT_FOUND',
+          'This episode link is no longer known. Reopen the title to refresh its episodes.',
+        );
+      }
       const videosPath = options?.firstOnly ? `${base}/videos?first=1` : `${base}/videos`;
       const videos = await animeEngineRequest<VideoDto[]>(videosPath, {
         method: 'POST',
-        body: { url: decodeKey(episodeId) },
+        body: { url },
         // Resolving several servers' videos can take a while.
         timeoutMs: 120_000,
       });

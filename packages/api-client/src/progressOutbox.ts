@@ -1,33 +1,14 @@
 import { ApiError, request } from './client.js';
 import type { MangaChapterRecord } from './manga.js';
 
-/**
- * Reading progress kept on this device while the server can't be reached.
- *
- * The desktop app saves progress to its own database first and syncs it later. A browser
- * used to lose it instead: a page turn with no connection failed, and the place was gone.
- * Now a progress or history write that can't reach the server is kept here and sent once
- * it can, and chapter lists read meanwhile show it, so the reader and the title page agree
- * with what was read offline.
- *
- * Only the newest write of each kind per chapter is kept: its page, and separately whether
- * it is read, since reaching the last page marks it read and the next page save must not
- * replace that. Reading time adds up, since the server adds each write's time to its total.
- *
- * Inert until the app installs a store (apps/web/src/lib/progress-outbox.ts), so a server
- * render or another consumer of this package never queues anything.
- */
-
 export interface PendingWrite {
-  /** One chapter's progress, or one chapter's history entry. */
   key: string;
   path: string;
   body: Record<string, unknown>;
-  /** When it was last written, for sending in order. */
+  /** Monotonic timestamp for ordering queued writes. */
   at: number;
-  /** The account it was written by; it is only ever sent for that account. */
+  /** Account id (`"anonymous"` when signed out); entries are only flushed for the matching owner. */
   owner: string;
-  /** What it says about the chapter, for showing it before the server has it. */
   chapter?: {
     source: string;
     mangaSlug: string;
@@ -40,7 +21,7 @@ export interface PendingWrite {
 export interface ProgressOutboxStore {
   read(): PendingWrite[];
   write(entries: PendingWrite[]): void;
-  /** Who is signed in now ("anonymous" when nobody), or null while that isn't known. */
+  /** Current account id (`"anonymous"` when signed out), or null if unknown. */
   owner(): string | null;
 }
 
@@ -51,7 +32,6 @@ export function setProgressOutboxStore(next: ProgressOutboxStore | null): void {
   store = next;
 }
 
-/** Called after the outbox changes: something queued, or something sent. */
 export function onProgressOutboxChange(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
@@ -67,11 +47,10 @@ function changed() {
   }
 }
 
-/** A failure that means "couldn't reach the server", not "the server said no". */
+/** True for network/timeout errors or 502–504 gateway responses. */
 export function isUnreachable(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false;
   if (error.kind === 'network' || error.kind === 'timeout') return true;
-  // A reverse proxy in front of a stopped server answers 502/503/504.
   return error.kind === 'http' && error.status >= 502 && error.status <= 504;
 }
 
@@ -123,7 +102,6 @@ function save(entry: Omit<PendingWrite, 'owner' | 'at'>): boolean {
   return true;
 }
 
-/** A write for `key` reached the server: remove queued writes at or older than `sentAt`. */
 function superseded(key: string, owner: string | null, sentAt: number) {
   if (!store || owner === null) return;
   const entries = store.read();
@@ -134,10 +112,7 @@ function superseded(key: string, owner: string | null, sentAt: number) {
   }
 }
 
-/**
- * Sends a progress or history write, or keeps it here if the server can't be reached.
- * Resolves with `queued` in place of the server's answer when it was kept.
- */
+/** Sends a write or queues it if the server is unreachable, returning `queued` when deferred. */
 export async function sendOrKeep<T>(
   entry: Omit<PendingWrite, 'owner' | 'at'>,
   queued: T,
@@ -169,11 +144,7 @@ export async function sendOrKeep<T>(
 
 let flushing: Promise<{ sent: number; remaining: number }> | null = null;
 
-/**
- * Sends what was kept, oldest first, for the account signed in now. Stops at the first
- * write the server still can't be reached for or when the session expired (401); drops one
- * the server refuses outright (4xx other than 401), since resending it would never succeed.
- */
+/** Flushes queued writes for the active owner oldest-first; stops on unreachable/401, drops other 4xx. */
 export function flushProgressOutbox(): Promise<{ sent: number; remaining: number }> {
   flushing ??= (async () => {
     let sent = 0;
@@ -219,10 +190,7 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
   return flushing;
 }
 
-/**
- * Chapter records with the progress still waiting here applied, so a chapter list read
- * from the server (or a cached copy of it) shows where the reader really is.
- */
+/** Overlays queued offline progress onto chapter records for display. */
 export function withPendingProgress(
   records: MangaChapterRecord[],
   mangaSlug: string,

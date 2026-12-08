@@ -83,8 +83,8 @@ extraResources:
       - '**/*'
 
 # build/icon.ico (Windows, 16-256px) and build/icon.png (512px, used for macOS and Linux)
-# are generated from the brand mark in apps/web/public/brand/ProjektManga.icon.png, set on a
-# white rounded tile so it stays visible on dark taskbars. electron-builder auto-detects
+# are generated from the logo in apps/web/assets/projektmanga-logo.jpg (same rounded tile as
+# apps/web/public/brand/ProjektManga.icon.png). electron-builder auto-detects
 # build/icon.ico / icon.png without needing an explicit `icon:` key here.
 # "Open with Projekt Manga" for comic archives. Only .cbz: claiming .zip or .epub would
 # take those over from the apps people already use for them.

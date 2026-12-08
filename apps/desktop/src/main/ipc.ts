@@ -1,9 +1,3 @@
-/**
- * Main-process IPC handlers — the privileged operations the preload bridge exposes to
- * the renderer. Every handler here must treat its arguments as untrusted input: they
- * arrive from the renderer's JS context, which per Electron's own security model is
- * assumed compromisable even though in practice it's just our own Next.js app.
- */
 import {
   app,
   BrowserWindow,
@@ -52,19 +46,15 @@ import { parseOpenBrowserArgs } from './source-browser-policy';
 
 function requireMainAppFrame(event: IpcMainInvokeEvent): void {
   if (
-    // A top-level app window only: not a <webview>, DevTools or other hosted contents.
     BrowserWindow.fromWebContents(event.sender)?.webContents !== event.sender ||
     event.senderFrame !== event.sender.mainFrame ||
     new URL(event.sender.getURL()).origin !== new URL(resolveWebUrl()).origin
   ) {
     throw new Error('This setting is available only from the app window');
   }
-  // While the app lock is on, a page left running in a hidden window gets nothing.
   if (isAppLocked()) throw new Error('The app is locked');
 }
 
-/** `ipcMain.handle` that refuses any caller outside the app's own main frame. Every
- * channel goes through this so no handler can forget the check. */
 function handleFromApp(
   channel: string,
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -88,9 +78,6 @@ async function rendererSessionCookie(event: IpcMainInvokeEvent): Promise<string 
   return null;
 }
 
-/** { success, message, data } — the same envelope shape packages/api-client already
- * expects from the HTTP path, so the runtime branch (packages/api-client/src/runtime.ts)
- * doesn't need a second response shape to unwrap. */
 interface InvokeEnvelope<T> {
   success: boolean;
   message: string;
@@ -101,30 +88,23 @@ function ok<T>(data: T, message = 'OK'): InvokeEnvelope<T> {
   return { success: true, message, data };
 }
 
-/** `undefined` when absent, the string when present, an error otherwise. */
 function optionalString(value: unknown, field: string): string | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'string') throw new Error(`${field} must be a string`);
   return value;
 }
 
-/** Same, but the column is nullable, so an explicit null is meaningful and preserved. */
 function nullableString(value: unknown, field: string): string | null {
   if (value === undefined || value === null) return null;
   if (typeof value !== 'string') throw new Error(`${field} must be a string`);
   return value;
 }
 
-/** A non-empty string id. Ids are bound into queries and URLs, so an empty or non-string
- * value is rejected here rather than reaching the store. */
 function requiredId(value: unknown, message: string): string {
   if (typeof value !== 'string' || value.length === 0) throw new Error(message);
   return value;
 }
 
-/** A non-negative, finite count. Rejects NaN/Infinity, which bind as-is and would poison
- * the running `time_read + ?` total. A fraction is dropped rather than refused: the reader
- * can report one, and the server's sync push takes whole numbers only. */
 function optionalCount(value: unknown, field: string): number | undefined {
   if (value === undefined || value === null) return undefined;
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
@@ -133,7 +113,6 @@ function optionalCount(value: unknown, field: string): number | undefined {
   return Math.trunc(value);
 }
 
-/** A bounded, non-empty string naming part of a chapter's key. */
 function keyPart(value: unknown, field: string, max = 512): string {
   if (typeof value !== 'string' || value.length === 0 || value.length > max) {
     throw new Error(`${field} must be a non-empty string of at most ${max} characters`);
@@ -141,7 +120,6 @@ function keyPart(value: unknown, field: string, max = 512): string {
   return value;
 }
 
-/** The server caps a history title here. Cut rather than refused: it only labels the row. */
 const HISTORY_TITLE_LIMIT = 255;
 const SOURCE_LIMIT = 255;
 
@@ -153,9 +131,6 @@ function optionalFinite(value: unknown, field: string): number | undefined {
   return value;
 }
 
-/** The chapter a mark names — the source's key within its title — plus the catalog
- * fields used if this device has to stand a row up for it. Every field is bound into
- * SQL, so each is checked rather than the object being cast across. */
 function chapterStub(value: unknown): LocalChapterStub {
   if (!value || typeof value !== 'object') throw new Error('chapter is required');
   const c = value as Record<string, unknown>;
@@ -171,8 +146,6 @@ function chapterStub(value: unknown): LocalChapterStub {
   };
 }
 
-/** Dispatches one {domain, op, args} local-DB call. Every arm treats `args` as untrusted
- * renderer input — this is the sandboxed IPC boundary, same posture as openPath below. */
 async function dispatchDataInvoke(
   domain: unknown,
   op: unknown,
@@ -183,10 +156,6 @@ async function dispatchDataInvoke(
   }
   const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
 
-  // Whether the renderer keeps library data here or uses the server directly. Signed in or
-  // not, it uses the server, like every browser that opens the same library, so the app
-  // and the browser always show one library and see each other's reading as it happens.
-  // A signed-in account's older local changes still reach the server through sync.
   if (domain === 'meta' && op === 'mode') {
     return ok({ localFirst: false });
   }
@@ -196,11 +165,7 @@ async function dispatchDataInvoke(
   if (domain === 'manga' && op === 'getDetails') {
     return ok(localStore.getMangaDetails(requiredId(a.mangaId, 'mangaId is required')));
   }
-  // Called by packages/api-client right after a manga is added over HTTP. The library list
-  // is served from the local database, so without this write-back the new title stays
-  // invisible until the next startup seed (see syncMangaFromServer).
   if (domain === 'manga' && op === 'syncOne') {
-    // Only the add-to-library mirror calls this, so it is an explicit add.
     return ok(
       await localStore.syncMangaFromServer(
         resolveApiUrl(),
@@ -260,11 +225,6 @@ async function dispatchDataInvoke(
     return ok(null);
   }
   if (domain === 'history' && op === 'add') {
-    // Every remaining field is bound straight into an INSERT. Casting the whole `args`
-    // object across instead would let a wrong-typed field (an object where a number is
-    // expected) reach node:sqlite's binder, which rejects anything outside
-    // null/number/bigint/string/Uint8Array — a thrown binder error rather than the
-    // "invalid input" this boundary is supposed to produce.
     return ok(
       localStore.addHistory({
         source: keyPart(a.source, 'source', SOURCE_LIMIT),
@@ -292,9 +252,6 @@ async function dispatchDataInvoke(
     }
     if (a.mode !== undefined && a.mode !== 'merge' && a.mode !== 'replace')
       throw new Error('Invalid restore mode');
-    // When the restore started, so reading done while it ran is kept. A time in the
-    // future would keep nothing extra, one before 2000 everything unsent: both harmless,
-    // but anything that isn't a plain timestamp is refused.
     if (
       a.startedAt !== undefined &&
       (typeof a.startedAt !== 'number' || !Number.isFinite(a.startedAt) || a.startedAt < 0)
@@ -315,7 +272,6 @@ async function dispatchDataInvoke(
   throw new Error(`Unknown IPC call: ${domain}.${op}`);
 }
 
-/** A 32-pixel badge PNG as a data URL is a few kilobytes; nothing near this is a badge. */
 const BADGE_IMAGE_MAX_LENGTH = 32_768;
 
 export function registerIpcHandlers(
@@ -340,10 +296,6 @@ export function registerIpcHandlers(
     };
   });
   handleFromApp(DESKTOP_CHANNELS.startupBackgroundGet, async () => ok(getStartupBackgroundState()));
-  // `{ sourceId }` only: the site to load and the hosts whose cookies are kept come from
-  // the server's install record, never from the renderer. Malformed input throws before
-  // anything opens; a failure after that (not installed, remote server) is a failed
-  // envelope the page can show.
   handleFromApp(DESKTOP_CHANNELS.sourceOpenBrowser, async (_event, args: unknown) => {
     const { sourceId, closeWhenPassed } = parseOpenBrowserArgs(args);
     try {
@@ -355,7 +307,6 @@ export function registerIpcHandlers(
       };
     }
   });
-  // Acts on the window that asked, never on another: the renderer names no window.
   handleFromApp(DESKTOP_CHANNELS.windowGetAlwaysOnTop, (event) =>
     ok(BrowserWindow.fromWebContents(event.sender)?.isAlwaysOnTop() ?? false),
   );
@@ -384,8 +335,6 @@ export function registerIpcHandlers(
         win?.setOverlayIcon(null, '');
         return ok(null);
       }
-      // Windows has no numeric badge: the page draws one. Only a small PNG is taken, and
-      // only as an image; anything else leaves the button as it is.
       if (
         typeof image !== 'string' ||
         image.length > BADGE_IMAGE_MAX_LENGTH ||
@@ -399,7 +348,6 @@ export function registerIpcHandlers(
       win?.setOverlayIcon(icon, `${count} ${count === 1 ? 'title' : 'titles'} with new chapters`);
       return ok(null);
     }
-    // macOS dock and Linux launchers show the number themselves.
     app.setBadgeCount(count);
     return ok(null);
   });
@@ -436,31 +384,20 @@ export function registerIpcHandlers(
     if (typeof value !== 'boolean') throw new Error('enabled must be a boolean');
     return ok(await setStartupBackground(value));
   });
-  // Returns only what main/diagnostics.ts explicitly allowlists — no paths, no config, no
-  // secrets. Takes no arguments, so there is no renderer input to validate here.
   handleFromApp(DESKTOP_CHANNELS.diagnosticsCollect, async () =>
     collectDiagnostics(options.managedServers),
   );
 
-  // Writes text to the OS clipboard. Unlike navigator.clipboard this does not require the
-  // page to be focused — see the note on DESKTOP_CHANNELS.clipboardWrite.
   handleFromApp(DESKTOP_CHANNELS.clipboardWrite, async (_event, text: unknown) => {
     if (typeof text !== 'string') {
       throw new Error('Clipboard text must be a string');
     }
-    // Asynchronous since Electron 44: answer once the text is on the clipboard, and let a
-    // failed copy reach the caller instead of reporting success.
     await clipboard.writeText(text);
     return ok(null);
   });
 
-  // Read by the boot splash while it is up. Argument-free and read-only, so there is no
-  // renderer input to validate.
   handleFromApp(DESKTOP_CHANNELS.initGetState, async () => ok(getInitState()));
 
-  // Self-update. Every one of these resolves with the current UpdateState rather than throwing,
-  // because the caller is a settings panel that has to render *something* — including when the
-  // check failed, which is exactly when the user is looking at it.
   handleFromApp(DESKTOP_CHANNELS.updateGetState, async () => ok(getUpdateState()));
   handleFromApp(DESKTOP_CHANNELS.updateCheck, async () => ok(await checkForUpdates()));
   handleFromApp(DESKTOP_CHANNELS.updateDownload, async () => ok(await downloadUpdate()));
@@ -476,24 +413,8 @@ export function registerIpcHandlers(
     return ok(dismissUpdatePrompt(choice));
   });
 
-  // Reveals a folder in the OS file manager — the desktop-only half of "open download
-  // folder" (open-folder-button.tsx copies the path to the clipboard instead when this
-  // bridge isn't present, e.g. running in a plain browser).
-  //
-  // `shell.openPath` rather than `shell.showItemInFolder`: every path this is ever called
-  // with is a *directory* (the root download folder, or one chapter's download folder),
-  // and the reader wants to see what's *inside* it. `showItemInFolder` instead opens the
-  // parent directory with the target selected — right for revealing a single file, wrong
-  // for "open this folder".
-  //
-  // `shell.openPath` can *run* executables and remote UNC paths, so only an existing local
-  // directory is accepted (resolveOpenableFolder), and only from the app window. The
-  // download directory can still be anywhere on a local disk, which is why there is no
-  // containment check against one subtree.
   handleFromApp(DESKTOP_CHANNELS.openPath, async (_event, rawPath: unknown) => {
     const target = await resolveOpenableFolder(rawPath);
-    // Resolves to an empty string on success, or a human-readable OS error message
-    // otherwise — shell.openPath never rejects, so this is the only signal available.
     const error = await shell.openPath(target);
     if (error) {
       throw new Error(error);
@@ -501,9 +422,6 @@ export function registerIpcHandlers(
     return { ok: true };
   });
 
-  // Picks a folder for the app to read, such as one holding downloads from an earlier
-  // install. The path comes from the OS dialog, never from the renderer; the title is the
-  // only thing the page chooses, and it is shortened and stripped of control characters.
   handleFromApp(DESKTOP_CHANNELS.pickFolder, async (event, rawTitle: unknown) => {
     const title =
       typeof rawTitle === 'string'
@@ -521,8 +439,6 @@ export function registerIpcHandlers(
     DESKTOP_CHANNELS.dataInvoke,
     async (event, domain: unknown, op: unknown, args: unknown) => {
       try {
-        // Inside the try so a refused caller gets the same failure envelope as any other
-        // rejected call rather than a thrown IPC error.
         requireMainAppFrame(event);
         const browserSession = await rendererSessionCookie(event);
         const cached = getCachedSession();
@@ -545,13 +461,6 @@ export function registerIpcHandlers(
     return ok(null);
   });
 
-  // The renderer calls this right after a successful register/login with the {user_id,
-  // email} the HTTP response already gave it — never the session id itself, since the
-  // cookie is httpOnly and the renderer's own JS can't read it. This handler is what
-  // actually reads it: Electron's cookie-store API isn't subject to the httpOnly-from-
-  // page-JS restriction (that only blocks `document.cookie` inside the page), so the main
-  // process can pull the real value straight out of the session the renderer's own
-  // fetch() calls already populated it into.
   handleFromApp(DESKTOP_CHANNELS.authSyncCachedSession, async (event, args: unknown) => {
     const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
     if (typeof a.user_id !== 'string' || a.user_id === '' || typeof a.email !== 'string') {

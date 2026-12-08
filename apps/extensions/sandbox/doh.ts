@@ -1,15 +1,4 @@
-/**
- * DNS over HTTPS for the sandbox parent's brokered fetch.
- *
- * Only *how* a hostname is resolved changes here. The caller still checks the source's
- * host allowlist on the hostname and runs the public-address validation on every address
- * this returns, then pins the connection to one of them, so a resolver that answers with a
- * private address gets the request refused exactly as system DNS would.
- *
- * Uses the JSON API (`application/dns-json`) that Cloudflare, Google and most public
- * resolvers serve. The resolver URL is never put in an error message: some resolvers carry
- * an account id in the path or query.
- */
+// DoH JSON resolver; never include resolver URLs in errors (they may contain account IDs).
 import net from 'node:net';
 
 export interface ResolvedAddress {
@@ -20,7 +9,6 @@ export interface ResolvedAddress {
 type FetchLike = (url: URL, init: RequestInit) => Promise<Response>;
 
 const DOH_TIMEOUT_MS = 5000;
-/** A DNS JSON answer is a few hundred bytes; anything near this is not one. */
 const MAX_DOH_RESPONSE_BYTES = 64 * 1024;
 const MIN_TTL_MS = 30_000;
 const MAX_TTL_MS = 5 * 60_000;
@@ -33,7 +21,6 @@ const RECORD_TYPES = [
 
 const cache = new Map<string, { addresses: ResolvedAddress[]; expiresAt: number }>();
 
-/** Test seam: cached answers outlive a single test otherwise. */
 export function clearDohCacheForTests(): void {
   cache.clear();
 }
@@ -67,7 +54,7 @@ function isPrivateDohHost(hostname: string): boolean {
   return false;
 }
 
-/** Whether a resolver URL is usable at all: https, no credentials, non-private host. */
+/** Returns true if `raw` is an HTTPS resolver URL without credentials or a private host. */
 export function isUsableDohUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
@@ -93,7 +80,7 @@ async function queryType(
   const response = await fetchImpl(url, {
     method: 'GET',
     headers: { accept: 'application/dns-json' },
-    // A resolver that redirects is not followed: the redirect target was never checked.
+    // Never follow redirects from a DoH resolver; the target was not SSRF-checked.
     redirect: 'manual',
     signal,
   });
@@ -101,7 +88,6 @@ async function queryType(
   const parsed: unknown = JSON.parse((await readBody(response)).toString('utf8'));
   if (!parsed || typeof parsed !== 'object') throw new Error('resolver sent no JSON object');
   const { Status, Answer } = parsed as { Status?: unknown; Answer?: unknown };
-  // 3 is NXDOMAIN; anything non-zero means no usable answer.
   if (Status !== 0) throw new Error(`resolver status ${String(Status)}`);
   const addresses: ResolvedAddress[] = [];
   let ttlMs = MAX_TTL_MS;
@@ -116,10 +102,7 @@ async function queryType(
   return { addresses, ttlMs };
 }
 
-/**
- * Every A and AAAA address the resolver gives for `hostname`, IPv4 first. Throws when it
- * gives none. Answers are cached for their TTL, kept between 30 seconds and 5 minutes.
- */
+/** Resolves `hostname` via DoH (IPv4 first), caching answers for 30s–5m. */
 export async function resolveWithDoh(
   hostname: string,
   dohUrl: string,
@@ -145,8 +128,7 @@ export async function resolveWithDoh(
           (response) => readBody(response, MAX_DOH_RESPONSE_BYTES),
           combined,
         ).catch((error: unknown) => {
-          // One record type failing (a resolver without AAAA support, say) is fine as long
-          // as the other answers; a caller abort is not.
+          // Allow single record-type failure (e.g. no AAAA) unless caller aborted.
           if (signal.aborted) throw error;
           return null;
         }),

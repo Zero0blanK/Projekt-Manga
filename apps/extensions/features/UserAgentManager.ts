@@ -1,5 +1,3 @@
-/** Manages user-agent rotation with matching browser profiles. */
-
 import {
   UserAgentProfile,
   REALISTIC_USER_AGENT_PROFILES,
@@ -8,7 +6,7 @@ import {
 import { fetchRemoteUserAgentString } from './RemoteUserAgent.js';
 import { parseUserAgentString } from '../utils/userAgentParser.js';
 
-const DEFAULT_REMOTE_REFRESH_INTERVAL_MS = 3600000; // 1 hour, matches apps/server's default
+const DEFAULT_REMOTE_REFRESH_INTERVAL_MS = 3600000;
 
 export class UserAgentManager {
   private profiles: UserAgentProfile[];
@@ -22,19 +20,14 @@ export class UserAgentManager {
 
   constructor(
     profiles: UserAgentProfile[] = REALISTIC_USER_AGENT_PROFILES,
-    rotationIntervalMs: number = 3600000, // 1 hour default
+    rotationIntervalMs: number = 3600000,
   ) {
     this.profiles = [...profiles];
     this.rotationInterval = rotationIntervalMs;
     this.currentProfile = this.getRandomProfile();
   }
 
-  /**
-   * Fetch the latest real-world User-Agent from the configured remote source
-   * (USER_AGENT_SOURCE_URL) and merge it into the rotation pool. No-ops when
-   * the source isn't configured or the fetch fails — the static pool remains
-   * as fallback either way.
-   */
+  /** Fetches the latest UA from `USER_AGENT_SOURCE_URL` and merges it into the pool. */
   async refreshFromRemote(): Promise<boolean> {
     try {
       const ua = await fetchRemoteUserAgentString();
@@ -55,10 +48,6 @@ export class UserAgentManager {
     }
   }
 
-  /**
-   * Replace any existing profile for the same platform/browser pairing so the
-   * pool doesn't accumulate stale versions of the same browser over time.
-   */
   private upsertProfile(profile: UserAgentProfile): void {
     this.profiles = this.profiles.filter(
       (p) => !(p.platform === profile.platform && p.browserType === profile.browserType),
@@ -66,10 +55,7 @@ export class UserAgentManager {
     this.profiles.unshift(profile);
   }
 
-  /**
-   * Start periodic background refresh from the remote UA source. Safe to call
-   * unconditionally — it's a no-op when USER_AGENT_SOURCE_URL isn't set.
-   */
+  /** Starts periodic remote UA refresh; no-ops when `USER_AGENT_SOURCE_URL` is unset. */
   startRemoteRefresh(intervalMs?: number): void {
     if (this.remoteRefreshStarted || !process.env.USER_AGENT_SOURCE_URL?.trim()) {
       return;

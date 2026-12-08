@@ -1,10 +1,3 @@
-/**
- * Reader › Translate page: the translations shown over pages, keyed by each page's own
- * image URL. Japanese only for now. The bubbles are found on the device (lib/page-ocr.ts);
- * the server's manga-ocr reads them when its local translation models are in, else
- * Tesseract does here. The text then goes to the server's translation service: the
- * reader's own, the host's, or the server's own model (English).
- */
 import { useSyncExternalStore } from 'react';
 import {
   ApiError,
@@ -25,7 +18,6 @@ import {
 
 export const READER_TRANSLATE_TARGET = 'readerTranslateTarget';
 
-/** The languages offered in Settings, by name (as stored) and the code the server takes. */
 export const TRANSLATE_LANGUAGES: ReadonlyArray<readonly [string, TranslateTarget]> = [
   ['English', 'en'],
   ['Spanish', 'es'],
@@ -63,7 +55,6 @@ function subscribe(listener: () => void) {
   return () => listeners.delete(listener);
 }
 
-/** The translation of the page at `url`, if one was asked for. */
 export function usePageTranslation(url: string | undefined): PageTranslation | null {
   return useSyncExternalStore(
     subscribe,
@@ -78,12 +69,10 @@ export function pageTranslation(url: string): PageTranslation | null {
 
 let status: Promise<boolean> | null = null;
 
-/** Asks again next time, after the reader saves or removes their own service. */
 export function forgetTranslationStatus(): void {
   status = null;
 }
 
-/** Whether a translation service is set up for this reader (asked once). */
 export function translationAvailable(): Promise<boolean> {
   status ??= getTranslateStatus()
     .then((result) => result.enabled)
@@ -94,30 +83,20 @@ export function translationAvailable(): Promise<boolean> {
   return status;
 }
 
-/** Once the server's models are in, they stay in: asked again only until then. */
 let serverReads = false;
-/** Whether the server can also find the text on a page itself (its text detector). */
 let serverFindsText = true;
 
-/** After the models are removed in Settings: read here until they are downloaded again. */
 export function forgetLocalModels(): void {
   serverReads = false;
 }
 
-/**
- * Asking whether to download the translation models, the first time a page is translated
- * without them. One question for every page waiting on it, and "Not now" is remembered
- * until the app is reloaded, so translating a chapter doesn't ask again on every page.
- */
 export interface ModelPrompt {
-  /** The download's size in bytes. */
   size: number;
 }
 let modelPrompt: ModelPrompt | null = null;
 let answerPrompt: ((download: boolean) => void) | null = null;
 let pendingAnswer: Promise<boolean> | null = null;
 let declined = false;
-/** How many prompts are on screen to answer it; with none, nothing asks. */
 let promptHosts = 0;
 const promptListeners = new Set<() => void>();
 const announcePrompt = () => promptListeners.forEach((listener) => listener());
@@ -131,7 +110,7 @@ function subscribePrompt(listener: () => void) {
   };
 }
 
-/** The open question, for the reader's dialog. Mounting it is what lets the question be asked. */
+/** Subscribes the reader's model-download dialog; mounting enables the prompt. */
 export function useModelPrompt(): ModelPrompt | null {
   return useSyncExternalStore(
     subscribePrompt,
@@ -140,7 +119,6 @@ export function useModelPrompt(): ModelPrompt | null {
   );
 }
 
-/** The reader's answer: download the models now, or carry on reading on this device. */
 export function answerModelPrompt(download: boolean): void {
   if (!answerPrompt) return;
   if (download) void downloadLocalTranslation().catch(() => undefined);
@@ -162,17 +140,11 @@ function askToDownloadModels(size: number): Promise<boolean> {
   return pendingAnswer;
 }
 
-/**
- * The page's Japanese text: read by the server's manga-ocr when its models are in, else by
- * Tesseract here. When the models aren't downloaded yet, the reader is asked whether to
- * download them; this page is read here either way, while they download.
- */
 async function readPage(url: string): Promise<TextRegion[]> {
   if (!serverReads) {
     const local = await getLocalTranslationStatus().catch(() => null);
     if (local?.enabled && local.state === 'ready') serverReads = true;
     else if (local?.enabled && (local.state === 'missing' || local.state === 'error')) {
-      // Every page waiting here gets the same answer; answering starts the download once.
       await askToDownloadModels(local.size);
     }
   }
@@ -183,7 +155,7 @@ async function readPage(url: string): Promise<TextRegion[]> {
         async (image) => (await readPageRegions({ image })).regions,
       );
     } catch (error) {
-      // A server from before it could find the text itself: find the bubbles here.
+      // Fallback for older servers without server-side region detection.
       if (!(error instanceof ApiError && error.status === 404)) throw error;
       serverFindsText = false;
     }
@@ -195,7 +167,7 @@ async function readPage(url: string): Promise<TextRegion[]> {
         async (images) => (await readBubbleTexts({ images })).texts,
       );
     } catch (error) {
-      // A server from before local translation: read here, as it used to.
+      // Fallback for older servers without local manga-ocr.
       if (!(error instanceof ApiError && error.status === 404)) throw error;
       serverReads = false;
     }
@@ -206,10 +178,7 @@ async function readPage(url: string): Promise<TextRegion[]> {
 const messageOf = (error: unknown) =>
   error instanceof Error && error.message ? error.message : "The page couldn't be translated";
 
-/**
- * Reads the page's Japanese text and translates it, or shows a translation already made
- * into the same language.
- */
+/** OCRs and translates a page, or re-shows an existing translation for `target`. */
 export async function translatePage(url: string, target: TranslateTarget): Promise<void> {
   const known = pages.get(url);
   if (known?.status === 'working') return;
@@ -242,7 +211,6 @@ export async function translatePage(url: string, target: TranslateTarget): Promi
   }
 }
 
-/** Translate all: the chapter's pages, translated one after another. */
 export type TranslateAllState =
   | { status: 'idle' }
   | { status: 'running'; done: number; total: number }
@@ -268,12 +236,7 @@ export function useTranslateAll(): TranslateAllState {
   );
 }
 
-/**
- * Translates every page in `urls`, in order, one at a time (the server reads and translates
- * one page at a time anyway). Pages already translated into `target` are only shown again.
- * A second call replaces a run still going; {@link stopTranslateAll} ends it after the page
- * in hand.
- */
+/** Translates `urls` sequentially; a new call supersedes any active run. */
 export async function translateAll(urls: readonly string[], target: TranslateTarget) {
   const run = ++allRun;
   const total = urls.length;
@@ -297,26 +260,20 @@ export function stopTranslateAll() {
   setAll({ status: 'idle' });
 }
 
-/** Shows the original page again; the translation is kept to switch back to. */
 export function showOriginal(url: string) {
   const known = pages.get(url);
   if (known?.status === 'done') set(url, { ...known, shown: false });
   else if (known) set(url, null);
 }
 
-/**
- * A font size for `text` filling a `w` × `h` box (fractions of the page), as a fraction
- * of the page's width: as large as fits, roughly, and never larger than half the box.
- */
+/** Computes a font size (as a fraction of page width) to fit `text` in a normalized `w` x `h` box. */
 export function fitFontSize(text: string, w: number, h: number, aspect: number): number {
   const characters = Math.max(1, text.length);
-  // The box's area in page-width units (h is a fraction of the page's height).
   const area = w * h * aspect;
   const size = Math.sqrt(area / (characters * 0.62 * 1.2));
   return Math.max(0.008, Math.min(size, w * 0.5, h * aspect * 0.5));
 }
 
-/** For tests. */
 export function resetPageTranslations() {
   autoQueued.clear();
   pages.clear();
@@ -332,19 +289,12 @@ export function resetPageTranslations() {
   listeners.forEach((listener) => listener());
 }
 
-/** Settings › Reader › Page translation › Translate pages automatically. Off unless turned on. */
 export const READER_AUTO_TRANSLATE = 'readerAutoTranslate';
 
 let autoQueue: Promise<void> = Promise.resolve();
 const autoQueued = new Set<string>();
 
-/**
- * Translates a page that just loaded, when automatic translation is on. One page at a
- * time, however many load at once (a long strip loads several): the server reads one page at
- * a time anyway, and its rate limit would turn the rest away. A page translated before, or
- * one that failed, is left as it is, so "Show original" stays shown and a page with no text
- * isn't tried again and again.
- */
+/** Enqueues automatic page translation one at a time to avoid server rate limits. */
 export function autoTranslatePage(url: string, target: TranslateTarget): void {
   if (pages.has(url) || autoQueued.has(url)) return;
   autoQueued.add(url);

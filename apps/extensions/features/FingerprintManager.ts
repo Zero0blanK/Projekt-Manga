@@ -1,5 +1,3 @@
-/** Generates and manages randomized browser fingerprints. */
-
 import {
   BrowserFingerprint,
   FingerprintConfig,
@@ -10,7 +8,6 @@ import {
 } from '../config/anon.config.js';
 import { getUserAgentManager } from './UserAgentManager.js';
 
-// Common desktop resolutions, for more realistic viewport randomization.
 const COMMON_VIEWPORT_RESOLUTIONS: ReadonlyArray<{ width: number; height: number }> = [
   { width: 1920, height: 1080 },
   { width: 1536, height: 864 },
@@ -98,7 +95,6 @@ export class FingerprintManager {
   private randomizeViewport(): { width: number; height: number } {
     const { minWidth, maxWidth, minHeight, maxHeight } = this.config.viewportRange;
 
-    // 70% of the time pick a common resolution that fits the range.
     if (Math.random() < 0.7) {
       const validResolutions = COMMON_VIEWPORT_RESOLUTIONS.filter(
         (r) =>
@@ -112,7 +108,6 @@ export class FingerprintManager {
       }
     }
 
-    // Otherwise a random size within range, in 10px steps.
     return {
       width: Math.floor((Math.random() * (maxWidth - minWidth + 1)) / 10) * 10 + minWidth,
       height: Math.floor((Math.random() * (maxHeight - minHeight + 1)) / 10) * 10 + minHeight,
@@ -257,13 +252,7 @@ function webglForTarget(target: ChromiumTarget): { vendor: string; renderer: str
   }
 }
 
-/**
- * Rewrites a generated fingerprint so its user agent, platform, touch support, device
- * pixel ratio, and WebGL identity all describe the actual Chromium build. The UA pools
- * include Firefox/Safari/mobile profiles whose client hints CDP cannot fake in a
- * Chromium binary; keeping them produces the exact inconsistencies challenge scripts use
- * to reject a headless session.
- */
+/** Aligns a generated fingerprint with the actual Chromium build so client hints match. */
 export function alignFingerprintWithBrowser(
   fingerprint: BrowserFingerprint,
   browserVersion: string,
@@ -291,7 +280,7 @@ export function alignFingerprintWithBrowser(
   return aligned;
 }
 
-/** Mirrors the q-values Chromium sends so the header and navigator.languages agree. */
+/** Formats `Accept-Language` q-values to match Chromium's header ordering. */
 export function buildAcceptLanguage(languages: string[]): string {
   return languages
     .map((language, index) =>
@@ -300,7 +289,7 @@ export function buildAcceptLanguage(languages: string[]): string {
     .join(',');
 }
 
-/** Client hints must agree with the user agent string and with navigator.userAgentData. */
+/** Builds Chromium `Sec-CH-UA` metadata consistent with `fp`. */
 export function buildUserAgentMetadata(fp: BrowserFingerprint): BrowserUserAgentMetadata {
   const { major, fullVersion } = parseBrowserVersion(fp.browserVersion ?? fp.userAgent);
   const target = resolveChromiumTarget(fp);
@@ -334,7 +323,7 @@ export function buildUserAgentMetadata(fp: BrowserFingerprint): BrowserUserAgent
   };
 }
 
-/** A conservative desktop fingerprint used when anti-detection did not supply one. */
+/** Default desktop fingerprint used when anti-detection did not supply one. */
 export function createFallbackFingerprint(): BrowserFingerprint {
   return {
     userAgent: '',
@@ -353,10 +342,7 @@ export function createFallbackFingerprint(): BrowserFingerprint {
   };
 }
 
-/**
- * Builds the browser-context fingerprint-override script as a plain string so Puppeteer
- * (evaluateOnNewDocument) and Playwright (addInitScript) inject identical patching logic.
- */
+/** Returns an IIFE string that patches browser fingerprint APIs on new documents. */
 export function buildFingerprintInjectionScript(fp: BrowserFingerprint): string {
   const metadata = buildUserAgentMetadata(fp);
 
@@ -572,8 +558,7 @@ export function buildFingerprintInjectionScript(fp: BrowserFingerprint): string 
             seed = Math.imul(seed, 16777619);
           }
           seed = seed >>> 0;
-          // Deterministic per-fingerprint perturbation: hashes stay stable across calls,
-          // while still differing from the stock headless Chromium canvas output.
+          // Deterministic per-fingerprint perturbation so canvas hashes stay stable across calls.
           for (let i = 0; i < data.length; i += 4) {
             let h = (i ^ seed) >>> 0;
             h = Math.imul(h ^ (h >>> 16), 2246822507) >>> 0;

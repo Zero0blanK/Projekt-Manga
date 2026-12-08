@@ -1,12 +1,3 @@
-/**
- * The only writer of the `chapter_state` table, and the home of the rules for how two
- * records of reading progress combine. local-store.ts says which rule a situation calls
- * for; what the rule does to the row is decided here.
- *
- * The server implements the same rules in apps/server/src/utils/readingProgress.ts. Both
- * run the cases in packages/types/fixtures/reading-progress-cases.json
- * (tests/reading-progress.cjs here), so the two cannot drift apart silently.
- */
 import type { DatabaseSync } from 'node:sqlite';
 
 export interface ReadingProgress {
@@ -15,7 +6,6 @@ export interface ReadingProgress {
   last_page_read: number;
 }
 
-/** A state as callers hold it: SQLite's 0/1 or a boolean, and any field may be absent. */
 export interface ChapterStateInput {
   is_read?: boolean | number | null;
   is_bookmark?: boolean | number | null;
@@ -29,12 +19,7 @@ interface StoredState {
   updated_at: string;
 }
 
-// ─── The rules ───────────────────────────────────────────────────────────────────────
-
-/**
- * Two records that are both true of the same reader: neither is "the newer one", so
- * nothing is discarded. Read and bookmarked if either says so, and the furthest page.
- */
+/** Combines two concurrent reading progress records without discarding read/bookmark flags or furthest page. */
 export function foldReadingProgress(
   a: ChapterStateInput | null | undefined,
   b: ChapterStateInput | null | undefined,
@@ -46,17 +31,10 @@ export function foldReadingProgress(
   };
 }
 
-/**
- * Whether a state pulled from the server replaces the local one. The server has already
- * folded every device's pushes together, so its copy is taken whole (which is also how
- * "marked unread" on another device arrives) unless this device has a newer edit of its
- * own that the next push will send.
- */
+/** Returns true if a pulled server state should overwrite the local state. */
 export function pulledStateReplaces(localUpdatedAt: string, pulledUpdatedAt: string): boolean {
   return localUpdatedAt <= pulledUpdatedAt;
 }
-
-// ─── The table ───────────────────────────────────────────────────────────────────────
 
 function stored(db: DatabaseSync, chapterId: string): StoredState | undefined {
   return db
@@ -81,7 +59,7 @@ const same = (row: StoredState, state: ReadingProgress): boolean =>
   Boolean(row.is_bookmark) === state.is_bookmark &&
   row.last_page_read === state.last_page_read;
 
-/** First sight of a chapter: adopt the given state, but never over one already stored. */
+/** Adopts initial state for a newly seen chapter without overwriting existing local state. */
 export function seedChapterState(
   db: DatabaseSync,
   chapterId: string,
@@ -92,11 +70,7 @@ export function seedChapterState(
   write(db, chapterId, foldReadingProgress(state, null), at);
 }
 
-/**
- * Folds `incoming` into the stored state. With `stamp: 'if-changed'` a fold that changes
- * nothing leaves `updated_at` alone, so a state the server already has is not pushed back
- * as a fresh edit; `'always'` stamps regardless, for rows that must be sent.
- */
+/** Folds `incoming` into stored state; `'if-changed'` preserves `updated_at` when unchanged. */
 export function foldChapterState(
   db: DatabaseSync,
   chapterId: string,
@@ -110,10 +84,7 @@ export function foldChapterState(
   write(db, chapterId, merged, at);
 }
 
-/**
- * Folds chapter `fromId`'s state into `intoId`'s. A chapter with no state of its own
- * takes the other's row as it is, `updated_at` included.
- */
+/** Merges chapter `fromId`'s state (including playback position) into `intoId`. */
 export function foldChapterStateInto(
   db: DatabaseSync,
   fromId: string,
@@ -141,7 +112,7 @@ export function foldChapterStateInto(
   }
 }
 
-/** The reader marking a chapter read or unread. Unread also forgets the saved page and playback position. */
+/** Marks a chapter read or unread; marking unread clears saved page and playback position. */
 export function setChapterRead(
   db: DatabaseSync,
   chapterId: string,
@@ -166,7 +137,7 @@ export function setChapterRead(
   }
 }
 
-/** The reader turning to a page. A direct edit: paging back moves the saved page back. */
+/** Sets the saved page directly (allows paging backwards). */
 export function setChapterPage(
   db: DatabaseSync,
   chapterId: string,
@@ -186,14 +157,7 @@ export function setChapterPage(
   );
 }
 
-/**
- * Where an episode was left off. Not part of the reading-progress rules above and not
- * synced, so it leaves `updated_at` alone: a position saved every few seconds must not
- * queue the row for a push. A new row is stamped as already pushed for the same reason.
- *
- * shortcut: positions stay on this device; carry them in sync rows if signing in on a
- * second device should resume episodes too.
- */
+/** Saves local-only playback position without bumping `updated_at` (not synced). */
 export function setChapterPosition(db: DatabaseSync, chapterId: string, positionSec: number): void {
   db.prepare(
     `INSERT INTO chapter_state (chapter_id, last_position_sec, updated_at)
@@ -202,7 +166,7 @@ export function setChapterPosition(db: DatabaseSync, chapterId: string, position
   ).run(chapterId, positionSec);
 }
 
-/** Puts a state on top of whatever is stored: unsent local reading over a restored copy. */
+/** Overwrites stored state unconditionally with `state` stamped at `at`. */
 export function overwriteChapterState(
   db: DatabaseSync,
   chapterId: string,
@@ -212,7 +176,7 @@ export function overwriteChapterState(
   write(db, chapterId, foldReadingProgress(state, null), at);
 }
 
-/** A state pulled from the server, taken whole unless a newer local edit is waiting. */
+/** Adopts pulled server state unless a newer unsent local edit exists. */
 export function adoptPulledChapterState(
   db: DatabaseSync,
   chapterId: string,

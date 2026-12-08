@@ -4,25 +4,10 @@ import { QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@projekt-manga/api-client';
 import { clearAllBrowseSnapshots } from './browse-state';
 
-/**
- * One QueryClient for the whole app, created at module scope.
- *
- * Next.js docs recommend creating the client inside a component when the same process
- * serves multiple users, so one request's cache can't leak into another's. That doesn't
- * apply here: every query runs in the browser (the web app fetches client-side so the
- * desktop app's local data bridge can intercept), so there is exactly one user per client
- * instance.
- *
- * Module scope is what makes `libraryActions` and `sessionActions` work: those are plain
- * functions called from event handlers, not hooks, and they need to read and invalidate
- * the same cache the components render from.
- */
+/** Shared module-scope QueryClient (single-user client-side app; plain actions read/invalidate it). */
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      // Manga catalogs and library state don't change behind the reader's back often
-      // enough to justify refetching on every focus, and a refetch storm on window focus
-      // is exactly the kind of traffic the sources rate-limit.
       staleTime: 60_000,
       gcTime: 15 * 60_000,
       refetchOnWindowFocus: false,
@@ -33,10 +18,7 @@ export const queryClient = new QueryClient({
 
 const clearListeners = new Set<() => void>();
 
-/**
- * Registers a module-level cache reset hook that runs whenever `queryClient.clear()` clears
- * the shared cache (for example on sign-out, account switches, or test isolation).
- */
+/** Registers a listener invoked whenever `queryClient.clear()` runs. */
 export function onQueryClientClear(listener: () => void): () => void {
   clearListeners.add(listener);
   return () => {
@@ -52,12 +34,7 @@ queryClient.clear = () => {
   }
 };
 
-/**
- * One more try for a failure that might not happen twice: the server unreachable or slow,
- * a 5xx, a timeout, being rate-limited. Not for an answer that would be the same again (a
- * 404, a 401, a bad request), where retrying only delays the error the screen needs to show,
- * and never for a request the app cancelled itself.
- */
+/** Retries once for transient/5xx/408/429 failures, never for aborted or 4xx requests. */
 export function shouldRetry(failureCount: number, error: unknown): boolean {
   if (failureCount >= 1) return false;
   if (!(error instanceof ApiError)) return true;
@@ -66,8 +43,6 @@ export function shouldRetry(failureCount: number, error: unknown): boolean {
   return error.status >= 500 || error.status === 408 || error.status === 429;
 }
 
-/** Query keys in one place so an action's invalidation and a hook's subscription can't
- * drift apart — a mismatch there fails silently as a view that just never updates. */
 export const queryKeys = {
   categories: ['categories'] as const,
   history: ['history'] as const,
@@ -83,7 +58,6 @@ export const queryKeys = {
   installedExtensions: ['installed-extensions'] as const,
   animeExtensions: ['extensions', 'anime'] as const,
   animeEngine: ['anime-engine'] as const,
-  /** Every title's AniList data; refetch it all after a reader picks a different entry. */
   titleMetadataAll: ['anime-metadata'] as const,
   titleRelations: (anilistId: number) => ['title-relations', anilistId] as const,
   trackerEntries: (userId: string, mangaId: string) =>
@@ -96,8 +70,7 @@ export const queryKeys = {
   sourceFilters: (sourceId: string | null) => ['source-filters', sourceId] as const,
 };
 
-/** Reader writes are frequent. Avoid refetching the always-mounted app-shell query
- * while reading, but refresh if a late write finishes after returning to the library. */
+/** Invalidates library/history queries without refetching while the reader is active. */
 export function invalidateSavedReadingProgress(): void {
   const libraryVisible =
     typeof window !== 'undefined' &&
@@ -109,20 +82,6 @@ export function invalidateSavedReadingProgress(): void {
   void queryClient.invalidateQueries({ queryKey: queryKeys.history, refetchType: 'none' });
 }
 
-/**
- * Everything whose answer depends on *which sources are installed*.
- *
- * Installing or removing a source has to reach further than the source list itself. The
- * per-source catalog and filter queries are keyed by source id, so a browse attempted
- * before the source existed leaves a cached **failure** under exactly the key the same
- * page will read once it does exist — and with a 60s staleTime that error is served back
- * for a minute after the install succeeded. Invalidating by prefix marks those stale too,
- * which is what makes a freshly installed source browsable immediately rather than
- * eventually.
- *
- * Listed as key prefixes rather than exact keys because the browse/filters keys carry the
- * source id and filter object; `invalidateQueries` matches on prefix.
- */
 const SOURCE_DEPENDENT_KEY_PREFIXES = [
   queryKeys.sources,
   queryKeys.installedExtensions,
@@ -133,13 +92,7 @@ const SOURCE_DEPENDENT_KEY_PREFIXES = [
   ['source-capabilities'],
 ] as const;
 
-/**
- * Marks every source-dependent query stale after the installed set changes.
- *
- * Active queries refetch immediately; inactive ones refetch when their screen next mounts,
- * which is the behaviour that matters here — the reader installs on Discover and the
- * browse page is not mounted yet.
- */
+/** Clears browse snapshots and marks all source-dependent queries stale. */
 export function invalidateSourceDependentQueries(): Promise<void> {
   clearAllBrowseSnapshots();
   return Promise.all(

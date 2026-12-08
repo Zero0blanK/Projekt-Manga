@@ -1,12 +1,3 @@
-/**
- * App lock (Settings › Privacy › App lock): a PIN or password asked for when the app
- * starts and after it has been idle. While locked every app window is hidden, the page
- * is not loaded (at start) and the privileged IPC refuses to run (ipc.ts), and a small
- * separate lock window, with its own preload that can do nothing but try a PIN, is shown.
- *
- * Only a salted scrypt hash is kept, encrypted with the OS keychain (safeStorage) when it
- * is available. Wrong guesses are rate-limited across restarts.
- */
 import {
   app,
   BrowserWindow,
@@ -22,12 +13,11 @@ import path from 'node:path';
 
 const SCRYPT = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const KEY_LENGTH = 64;
-/** For a new PIN. One set before this was raised from 4 keeps working: see validPin. */
 export const PIN_MIN = 6;
+// Preserve backwards compatibility for legacy 4-character PINs.
 const PIN_MIN_EXISTING = 4;
 export const PIN_MAX = 64;
 export const IDLE_CHOICES = [0, 1, 5, 15, 30, 60] as const;
-/** Free attempts before each wait, then the wait doubles up to the cap. */
 const FREE_ATTEMPTS = 5;
 const FIRST_WAIT_MS = 30_000;
 const MAX_WAIT_MS = 15 * 60_000;
@@ -83,9 +73,7 @@ function read(): Stored | null {
       waitUntil: Number.isFinite(value.waitUntil) ? (value.waitUntil as number) : 0,
     };
   } catch {
-    // An unreadable lock file must not quietly unlock the app: a file that exists but
-    // can't be read keeps the app locked behind a PIN nobody can enter, which is the
-    // safe failure. Only a missing file means "no lock".
+    // Fail closed if the lock file exists but cannot be read/decrypted.
     try {
       readFileSync(lockFile());
       return { salt: '', hash: '', idleMinutes: 0, failures: 0, waitUntil: 0 };
@@ -121,7 +109,7 @@ export const getAppLockState = (): AppLockState => ({
 
 export const isAppLocked = () => locked;
 
-/** Runs once the app is next unlocked, or now when it isn't locked. */
+/** Runs `callback` immediately if unlocked, otherwise on the next unlock. */
 export function whenUnlocked(callback: () => void): void {
   if (!locked) callback();
   else unlockListeners.push(callback);
@@ -131,11 +119,9 @@ function validPin(pin: unknown, min = PIN_MIN_EXISTING): pin is string {
   return typeof pin === 'string' && pin.length >= min && pin.length <= PIN_MAX;
 }
 
-// Attempts run one at a time: the wait is checked before the (slow) hash and a failure
-// counted after it, so attempts sent together would otherwise all pass the check first.
+// Serialize PIN checks so concurrent attempts cannot race the rate-limit waitUntil check.
 let pinQueue: Promise<unknown> = Promise.resolve();
 
-/** Checks a PIN, counting a wrong one. Throws while a wait is in force. */
 function checkPin(pin: unknown): Promise<boolean> {
   const attempt = pinQueue.then(() => checkPinNow(pin));
   pinQueue = attempt.catch(() => undefined);
@@ -175,7 +161,6 @@ async function checkPinNow(pin: unknown): Promise<boolean> {
   return match;
 }
 
-/** Sets a new PIN, or changes it (then the current one is required). */
 export async function setAppLock(input: unknown): Promise<AppLockState> {
   const { currentPin, newPin, idleMinutes } = (input ?? {}) as Record<string, unknown>;
   if (!validPin(newPin, PIN_MIN))
@@ -196,7 +181,6 @@ export async function setAppLock(input: unknown): Promise<AppLockState> {
   return getAppLockState();
 }
 
-/** Turns the lock off. Needs the current PIN, so someone at an unlocked app can't. */
 export async function clearAppLock(input: unknown): Promise<AppLockState> {
   const { currentPin } = (input ?? {}) as Record<string, unknown>;
   if (!config) return getAppLockState();
@@ -261,21 +245,18 @@ function showLockWindow(): void {
       sandbox: true,
     },
   });
-  // The lock page is the only thing this window may ever show.
+  // Lock page must never navigate or open popups.
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.once('ready-to-show', () => win.show());
   win.on('closed', () => {
     if (lockWindow === win) lockWindow = null;
-    // Closing the lock window while locked quits, rather than leaving a hidden, locked app
-    // with no way back in but the tray.
     if (locked) app.quit();
   });
   lockWindow = win;
   void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(lockPage())}`);
 }
 
-/** Locks now: hides every app window and shows the lock window. */
 export function lockApp(): void {
   if (!config || locked) return;
   locked = true;
@@ -298,7 +279,6 @@ function unlock(): void {
   win?.close();
 }
 
-/** Brings the lock window forward while locked (the tray's "Open", a second launch). */
 export function revealLockIfLocked(): boolean {
   if (!locked) return false;
   showLockWindow();
@@ -312,14 +292,10 @@ function watchIdle(): void {
   idleTimer = setInterval(() => {
     if (config && !locked && powerMonitor.getSystemIdleTime() >= config.idleMinutes * 60) lockApp();
   }, IDLE_CHECK_MS);
-  // A timer must never be what keeps the process running.
   idleTimer.unref?.();
 }
 
-/**
- * Called once the app is ready, before any window: a configured lock starts locked. The
- * unlock channel answers only the lock window, never an app page.
- */
+/** Initializes app lock state from disk and registers the lock-window-only unlock IPC handler. */
 export function initializeAppLock(): void {
   config = read();
   locked = config !== null;

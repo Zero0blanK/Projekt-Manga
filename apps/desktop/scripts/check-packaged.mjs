@@ -1,25 +1,3 @@
-/**
- * Offline checks and measurements against the packaged app (release/win-unpacked).
- *
- *   node scripts/check-packaged.mjs                 run the checks
- *   node scripts/check-packaged.mjs --measure       also print sizes and API start times
- *   node scripts/check-packaged.mjs --resources <dir>
- *
- * Nothing here touches the network or the user's library. Every database is a new file in
- * a temporary folder, the fake source returns fixed data, the repository it is "installed
- * from" is an address the SSRF guard refuses before any request is made, and the browser
- * used for text recognition refuses every request that is not to the local web server.
- *
- * Checks:
- *   - the packaged API starts on an empty database and applies every migration;
- *   - a source runs in the packaged extension sandbox and answers through the API;
- *   - the packaged web server serves its pages, static chunks and OCR files;
- *   - text recognition runs on one image using only the OCR files the web server serves;
- *   - with --migrations <dir>: each *.db in that folder (old schemas) is copied and the
- *     packaged API migrates the copy.
- *
- * Run from apps/desktop after `npm run package` or `npm run package:fast`.
- */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -60,8 +38,6 @@ for (const required of [RESOURCES, NODE_BINARY]) {
   if (!fs.existsSync(required)) throw new Error(`[check] not found: ${required}`);
 }
 
-// ----------------------------------------------------------------- helpers ---------
-
 function freePort() {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
@@ -98,7 +74,6 @@ function tree(dir) {
 
 const mb = (bytes) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 
-/** The API's entry, wherever this build puts it. */
 function apiEntry(resources) {
   for (const candidate of ['server/dist/server.mjs', 'server/dist/server.js']) {
     const full = path.join(resources, ...candidate.split('/'));
@@ -107,10 +82,6 @@ function apiEntry(resources) {
   throw new Error(`[check] no API entry under ${resources}/server/dist`);
 }
 
-/**
- * Starts the packaged API the way the desktop supervisor does (servers.ts) and resolves
- * once its port accepts connections, with how long that took.
- */
 async function startApi(resources, databaseFile, { bundlesDir, label = 'api' } = {}) {
   const port = await freePort();
   const entry = apiEntry(resources);
@@ -181,7 +152,6 @@ async function getJson(port, pathname) {
   return JSON.parse(text);
 }
 
-/** Copies an existing database with its WAL sidecars, if any. */
 function copyDatabase(from, to) {
   fs.copyFileSync(from, to);
   for (const suffix of ['-wal', '-shm']) {
@@ -215,14 +185,12 @@ const pass = (name, detail = '') => {
   console.log(`[check] PASS ${name}${detail ? ` — ${detail}` : ''}`);
 };
 
-// ------------------------------------------------- 1. API on an empty database ------
 const primedDb = path.join(WORK, 'primed.db');
 {
   const api = await startApi(RESOURCES, primedDb, { label: 'API (empty database)' });
   let health;
   try {
     health = await getJson(api.port, '/api/health');
-    // openapi.yaml is found by path, and swagger-ui's assets are served from its own folder.
     const spec = await getJson(api.port, '/api/docs/openapi.json');
     assert.ok(spec.openapi || spec.swagger, 'the API docs route did not serve the spec');
     for (const asset of ['/api/docs/', '/api/docs/swagger-ui.css']) {
@@ -230,9 +198,6 @@ const primedDb = path.join(WORK, 'primed.db');
       assert.equal(response.status, 200, `${asset} answered ${response.status}`);
       await response.arrayBuffer();
     }
-    // Read-only routes across every area, so each middleware chain and the packages behind
-    // it run once. A 4xx is fine (no account, nothing to find); a 500 means something the
-    // packaged API loads is broken, as a bad bundle once made every request fail.
     for (const route of [
       '/api/auth/me',
       '/api/category',
@@ -277,9 +242,6 @@ const primedDb = path.join(WORK, 'primed.db');
   );
 }
 
-// ------------------------------------------- 1b. stack traces name source files -----
-// A bundled API (scripts/bundle-server.mjs) logs positions in dist/app.mjs unless its source
-// map is shipped and turned on. Resolve a known line of the bundle through the shipped map.
 if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
   const dist = path.join(RESOURCES, 'server', 'dist');
   const loader = fs.readFileSync(path.join(dist, 'server.js'), 'utf-8');
@@ -311,7 +273,6 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
   );
 }
 
-// ------------------------------------------------- 2. a source in the sandbox -------
 {
   const dir = path.join(WORK, 'sandbox');
   fs.mkdirSync(dir);
@@ -338,8 +299,7 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
   fs.mkdirSync(path.join(bundlesDir, extensionId), { recursive: true });
   fs.writeFileSync(path.join(bundlesDir, extensionId, 'bundle.js'), bundle);
   const sqlite = new DatabaseSync(db);
-  // 127.0.0.1:1 is refused by the server's SSRF guard before any request is made, so a
-  // background update check of this repository never reaches the network.
+  // 127.0.0.1:1 is blocked by the SSRF guard so background repo checks never hit the network.
   sqlite
     .prepare('INSERT INTO extension_repositories (id, url, enabled) VALUES (?, ?, 1)')
     .run(repositoryId, 'http://127.0.0.1:1/index.json');
@@ -372,11 +332,8 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
   }
 }
 
-// ------------------------------------------- 3. web server and text recognition -----
 {
   const port = await freePort();
-  // Next's standalone output keeps the monorepo's shape (stage-installer.mjs); builds
-  // before it shipped `.next` with a full node_modules and ran `next start`.
   const standaloneDir = path.join(RESOURCES, 'web', 'apps', 'web');
   const standalone = fs.existsSync(path.join(standaloneDir, 'server.js'));
   const args = standalone
@@ -443,8 +400,7 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
       ),
       'utf-8',
     );
-    // Playwright's own Chromium when it is installed (CI installs it); otherwise the Edge
-    // every Windows machine has, so a local run needs no browser download.
+    // Fall back to system Edge/Chrome when Playwright's bundled browser isn't installed.
     const browser = await chromium
       .launch()
       .catch(() =>
@@ -509,7 +465,6 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
   }
 }
 
-// --------------------------------------------- 4. migrating old databases ------------
 if (values.migrations) {
   const fixtures = fs
     .readdirSync(values.migrations)
@@ -566,14 +521,10 @@ if (values.migrations) {
     );
   }
 
-  // ------------------------------------- 4b. a failed migration leaves the library ------
-  // The oldest fixture with migrations still to apply, broken two ways. Either way the API
-  // must not start, and the library must be exactly as it was before the attempt.
   const oldest = fixtures.find(
     (name) =>
       appliedMigrations(path.join(values.migrations, name)).length < shippedMigrations.length,
   );
-  /** Everything a restore has to bring back: the schema, every table's rows, the ledger. */
   const fingerprint = (file) => {
     const sqlite = new DatabaseSync(file, { readOnly: true });
     try {
@@ -666,7 +617,6 @@ if (values.migrations) {
   }
 }
 
-// ---------------------------------------------------------- measurements ------------
 if (values.measure) {
   const app = tree(APP_DIR);
   const parts = Object.fromEntries(

@@ -1,12 +1,3 @@
-/**
- * Hand-rolled migration runner for the local SQLite DB — no Prisma here. Prisma is
- * reserved for apps/server, and a second generated client bundled into the Electron main
- * process would add complexity for a handful of CREATE TABLE statements.
- *
- * Each migration is a plain SQL string, applied in order inside one transaction, tracked
- * in `schema_migrations`. Never edit an applied migration — append a new one, same
- * convention as apps/server's Prisma migrations.
- */
 import { rmSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 
@@ -14,8 +5,6 @@ interface Migration {
   version: number;
   name: string;
   sql: string;
-  /** Set for a table rebuild. See runMigrations: the pragma cannot be set from inside the
-   * migration's own SQL, because it is a no-op within a transaction. */
   disableForeignKeys?: boolean;
 }
 
@@ -51,10 +40,6 @@ const MIGRATIONS: Migration[] = [
       );
       CREATE INDEX idx_chapter_manga_id ON chapter(manga_id);
 
-      -- Per-chapter read state. A separate table from "chapter" (rather than columns on
-      -- it, like apps/server's shared chapter table does) so a future re-pull of catalog
-      -- data (title/number/etc, which is shared/anonymous-equivalent) never has to worry
-      -- about clobbering this device's own read progress in the same UPDATE.
       CREATE TABLE chapter_state (
         chapter_id TEXT PRIMARY KEY REFERENCES chapter(id) ON DELETE CASCADE,
         is_read INTEGER NOT NULL DEFAULT 0,
@@ -101,8 +86,6 @@ const MIGRATIONS: Migration[] = [
         PRIMARY KEY (manga_id, category_id)
       );
 
-      -- Per-domain sync cursors (Phase C). Present from the start so Phase C doesn't need
-      -- its own migration just to add this bookkeeping table.
       CREATE TABLE sync_meta (
         domain TEXT PRIMARY KEY,
         last_pulled_at TEXT,
@@ -115,17 +98,6 @@ const MIGRATIONS: Migration[] = [
     name: 'chapter_manga_id_nullable',
     disableForeignKeys: true,
     sql: `
-      -- apps/server's chapter.manga_id is nullable on purpose: reading, marking and
-      -- progress all work for a title that was never added to the library, keyed on
-      -- source + slug (see the data-change guidance, "Nullable relations are
-      -- deliberate"). Migration 1 made it NOT NULL, which forbids exactly that case —
-      -- and since PRAGMA foreign_keys is ON, marking any chapter this database had not
-      -- already seeded failed outright with a FOREIGN KEY constraint error instead of
-      -- recording the read.
-      --
-      -- SQLite cannot relax a column constraint in place, so this is the standard
-      -- rebuild: new table, copy, drop, rename. Only catalog data lives on this table —
-      -- read state is in chapter_state, which is untouched.
       CREATE TABLE chapter_new (
         id TEXT PRIMARY KEY,
         manga_id TEXT REFERENCES manga(id) ON DELETE CASCADE,
@@ -177,12 +149,6 @@ const MIGRATIONS: Migration[] = [
     `,
   },
   {
-    // Mirrors the server's chapter_source_key migration. A chapter's row id is now this
-    // database's own; the source's id for it is source_chapter_key, unique within its
-    // title (source + manga_slug, kept on manga-less stubs too). Sync and the renderer
-    // name chapters by that key, so a row id never has to match another device's.
-    // Existing ids were the source's ids, so they become the keys and stay the row ids:
-    // nothing that references a chapter changes.
     version: 5,
     name: 'chapter_source_key',
     disableForeignKeys: true,
@@ -217,8 +183,6 @@ const MIGRATIONS: Migration[] = [
     `,
   },
   {
-    // Mirrors the server's anime_kind migration: what a title is, and where an episode was
-    // left off. Every existing row is manga.
     version: 6,
     name: 'anime_kind',
     sql: `
@@ -228,8 +192,6 @@ const MIGRATIONS: Migration[] = [
     `,
   },
   {
-    // Mirrors the server's category_kind migration: categories are scoped per media kind
-    // (`manga`, `anime`, ...). Existing rows stay as `manga`; two kinds can share a name.
     version: 7,
     name: 'category_kind',
     disableForeignKeys: true,
@@ -259,11 +221,6 @@ function ensureMigrationsTable(db: DatabaseSync): void {
   `);
 }
 
-/**
- * Copies the database aside before its schema changes. Migrations roll back on failure,
- * but not from one that succeeds and turns out to have lost something. Best effort: a full
- * disk shouldn't stop the app opening, and the migration is still transactional.
- */
 function backupBeforeMigrating(db: DatabaseSync, version: number): void {
   const location = db.location();
   if (!location) return;
@@ -286,9 +243,6 @@ export function runMigrations(db: DatabaseSync): void {
       .map((row) => row.version as number),
   );
 
-  // A database written by a newer build has tables this one knows nothing about. Opening
-  // it anyway would read and write them with the wrong assumptions, so refuse before
-  // touching anything.
   const latestKnown = Math.max(...MIGRATIONS.map((m) => m.version));
   const newest = Math.max(0, ...appliedVersions);
   if (newest > latestKnown) {
@@ -304,13 +258,8 @@ export function runMigrations(db: DatabaseSync): void {
   if (pending.length > 0 && appliedVersions.size > 0) backupBeforeMigrating(db, newest);
 
   for (const migration of pending) {
-    // SQLite's documented procedure for rebuilding a table (ALTER TABLE cannot relax a
-    // column constraint) requires foreign keys to be off for the drop-and-rename, and
-    // `PRAGMA foreign_keys` is a **no-op inside a transaction** — so it has to be set
-    // here, outside BEGIN, rather than in the migration's own SQL where it would silently
-    // do nothing. Getting this wrong is not cosmetic: chapter_state references chapter
-    // ON DELETE CASCADE, so dropping the old table with enforcement on would take every
-    // row of this device's read progress with it.
+    // PRAGMA foreign_keys is a no-op inside a transaction; toggle outside BEGIN so table
+    // rebuilds don't trigger ON DELETE CASCADE on chapter_state.
     if (migration.disableForeignKeys) {
       db.exec('PRAGMA foreign_keys = OFF;');
     }
@@ -324,8 +273,6 @@ export function runMigrations(db: DatabaseSync): void {
         new Date().toISOString(),
       );
       if (migration.disableForeignKeys) {
-        // Checked before COMMIT so a rebuild that left a dangling reference rolls back
-        // instead of being committed and only noticed afterwards.
         const violations = db.prepare('PRAGMA foreign_key_check').all();
         if (violations.length > 0) {
           throw new Error(

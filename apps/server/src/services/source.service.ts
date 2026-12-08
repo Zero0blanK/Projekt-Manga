@@ -15,9 +15,6 @@ import libraryService from './library.service.js';
 import updateLogService from './updateLog.service.js';
 import { recordSourceAttempt, recordSourceOperation } from './sourceHealth.service.js';
 
-// Calls into a source live in verifiedSource.service.ts, which checks what comes back and
-// keeps source health. This file is what the app does with the answers: the source list,
-// the update check and the library sweep.
 const { getMangaDetails, getMangaThumbnail } = verifiedSource;
 
 const getSources = async () => {
@@ -42,8 +39,7 @@ const getSources = async () => {
   ];
 };
 
-/** Every listed source's capabilities in one call; a source that fails is left out, and
- * asking for it alone reports why. */
+/** Fetches capabilities for all listed sources, omitting any that fail. */
 const getAllCapabilities = async (): Promise<Record<string, SourceCapabilities>> => {
   const sources = await getSources();
   const results = await Promise.allSettled(
@@ -56,18 +52,10 @@ const getAllCapabilities = async (): Promise<Record<string, SourceCapabilities>>
   );
 };
 
-/** Stored details are re-read from the source at most this often… */
 const DETAILS_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;
-/** …or daily while they are still placeholders ("Unknown" author, no description), which is
- * what a title keeps when the source could not describe it at the time it was added. */
 const INCOMPLETE_DETAILS_REFRESH_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Library titles keep the author, description, genres and status they had when they were
- * added; without this a series that finished stays "Ongoing" forever, and a source fix that
- * starts reading authors never reaches titles already in a library. Returns the fresh
- * cover URL, or '' when nothing was due.
- */
+/** Refreshes stored title metadata if stale (7d normal, 24h if incomplete); returns cover URL or `''`. */
 const refreshStoredDetails = async (
   source_id: string,
   manga_slug: string,
@@ -90,30 +78,20 @@ const refreshStoredDetails = async (
   return details.thumbnail_url || '';
 };
 
-/**
- * Pulls the source's current chapter list, diffs it against what's already stored, and
- * persists anything new. Extensions only report data — persistence lives here so sources
- * stay isolated from the database. This is a background/best-effort check, so unlike the
- * methods above, a source failure here is logged and degrades to "no updates found"
- * rather than failing the request.
- */
+/** Syncs a title's chapters against its source; degrades to `failed: true` on upstream errors. */
 const fetchMangaUpdates = async (
   source_id: string,
   manga_slug: string,
   manga_id?: string,
 ): Promise<{
   newChapters: number;
-  /** The new chapters, so a client can queue them for download. */
   newChapterList: AddedChapter[];
   changedChapters: number;
   thumbnail_url: string;
   failed: boolean;
-  /** Why it failed, when it did: CHALLENGE_REQUIRED sends the app to pass the check. */
   errorCode?: SourceErrorCode | 'UNCLASSIFIED';
 }> => {
   await verifiedSource.requireSource(source_id);
-  // Resolves the library row (if any) so log entries can carry a real manga_id/title
-  // even when the caller only supplied the slug.
   const libraryManga = manga_id
     ? await mangaRepository.getMangaById(manga_id)
     : await mangaRepository.getMangaBySlug(manga_slug, source_id);
@@ -128,15 +106,8 @@ const fetchMangaUpdates = async (
   let updateErrorCode: SourceErrorCode | 'UNCLASSIFIED' = 'UNCLASSIFIED';
   let updateRetryAfterMs: number | undefined;
   try {
-    // Checked harder than a read-only call would need, because this is the one place a
-    // source's output is *written to the database* rather than passed through to a
-    // response. A malformed chapter here becomes a stored row that every later read has to
-    // cope with.
     const latestChapters = await verifiedSource.readChapterList(source_id, manga_slug);
 
-    // Not a plain "insert unseen ids": a chapter whose link changed on the site comes back
-    // under a new id, and is relinked (state carried over) rather than counted as new. The
-    // source is also the authority on its own numbering and metadata for known ids.
     const sync = await chapterService.syncChapters(manga_slug, latestChapters, source_id);
     newChapters = sync.added;
     newChapterList = sync.addedChapters;
@@ -167,7 +138,6 @@ const fetchMangaUpdates = async (
   }
   if (!thumbnail_url && manga_id) {
     try {
-      // The source's own id for the title, not the library row id.
       thumbnail_url = await getMangaThumbnail(source_id, manga_slug);
     } catch (error) {
       console.warn('Failed to fetch thumbnail for %s/%s:', source_id, manga_slug, error);
@@ -196,31 +166,14 @@ export interface LibraryUpdateResult {
   checked: number;
   mangaWithNewChapters: number;
   totalNewChapters: number;
-  /** Titles that couldn't be checked, such as ones whose source was uninstalled. */
   failed: number;
-  /** True when this call joined a sweep that was already running instead of starting
-   * a second one. The counts then describe that shared sweep. */
+  /** True when this call joined an already-running sweep instead of starting a new one. */
   alreadyRunning: boolean;
 }
 
-/**
- * Only one sweep runs at a time, process-wide.
- *
- * The endpoint behind this is reachable without an account (the app works fully
- * anonymously, so it can't be put behind requireAuth), and each sweep scrapes an
- * upstream source per title. Concurrent full-catalog sweeps would get this app's IP
- * blocked by sources. Callers join the running sweep rather than starting another.
- *
- * In-memory and single-process, like the OAuth state map in tracker.service.ts: a
- * restart mid-sweep just means the next call starts a fresh one.
- */
+// Single-flight sweep prevents concurrent unauthenticated requests from hammering sources.
 let inFlightSweep: Promise<LibraryUpdateResult> | null = null;
 
-/**
- * Runs `fetchMangaUpdates` for every manga actually in a library — backs the
- * "Update Library" button. Sequential, not parallel: sources are scraped over the
- * network and shouldn't all be hit at once.
- */
 const runLibraryUpdateSweep = async (): Promise<LibraryUpdateResult> => {
   const mangaList = await mangaRepository.listLibraryBasic();
   let mangaWithNewChapters = 0;
@@ -228,8 +181,7 @@ const runLibraryUpdateSweep = async (): Promise<LibraryUpdateResult> => {
   let failed = 0;
 
   for (const m of mangaList) {
-    // One title can't stop the rest: fetchMangaUpdates throws for a source that's no longer
-    // installed, and nobody is waiting on this request to hear about it.
+    // Isolate per-title failures so one broken/uninstalled source doesn't abort the sweep.
     try {
       const result = await fetchMangaUpdates(m.source, m.slug, m.id);
       if (result.failed) failed += 1;
@@ -251,7 +203,6 @@ const runLibraryUpdateSweep = async (): Promise<LibraryUpdateResult> => {
   };
 };
 
-/** The last sweep that finished, for anyone who started one and came back to look. */
 let lastSweep: (LibraryUpdateResult & { finished_at: string }) | null = null;
 
 const checkAllLibraryUpdates = async (): Promise<LibraryUpdateResult> => {
@@ -270,11 +221,7 @@ const checkAllLibraryUpdates = async (): Promise<LibraryUpdateResult> => {
   }
 };
 
-/**
- * Starts a sweep and returns straight away: it scrapes every title in turn, so it can
- * outlast any request. `getLibrarySweepStatus` reports on it, and open apps hear about it
- * through the library event stream when it finishes.
- */
+/** Starts a background library update sweep if one isn't already running. */
 const startLibrarySweep = (): { started: boolean } => {
   if (inFlightSweep) return { started: false };
   void checkAllLibraryUpdates()

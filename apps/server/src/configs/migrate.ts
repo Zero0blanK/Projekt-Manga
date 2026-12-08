@@ -3,50 +3,20 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { applyMigrations, MigrationFailedError } from './applyMigrations.js';
 
-/**
- * Applies pending schema migrations, with a backup that is restored if they fail.
- *
- * Hosted, a bad migration is one operator's problem on one server, with a backup they
- * control. In the desktop installer it runs on every user's machine at every update,
- * against a database nobody can inspect — so a migration that dies halfway must not leave
- * a stranger's library in a state only a developer could recover.
- *
- * SQLite is what makes this cheap: the whole database is one file, so "back it up" is a
- * file copy rather than a dump.
- *
- * Mirrors the shape of apps/desktop/src/main/db/migrate.ts, which does the same job for
- * the desktop's local cache — deliberately, so there is one recognisable pattern for
- * "migrate safely" in this codebase rather than two.
- */
-
 export interface MigrationOutcome {
-  /** False when the database is unusable and the app must not start against it. */
   ok: boolean;
-  /** True when migrations actually ran (as opposed to there being nothing pending). */
   applied: boolean;
-  /** Where the pre-migration copy was kept, when one was taken. */
   backupPath?: string;
-  /** Why the pre-migration copy could not be made. */
   backupError?: string;
-  /** An incomplete backup artifact that could not be removed after backup creation failed. */
   partialBackupPath?: string;
-  /** Whether recovery restored the database, failed, or was not needed. */
   recovery?: { status: 'restored' | 'failed' | 'not-required'; error?: string };
-  /** Where a failed database was preserved for diagnosis. */
   failedPath?: string;
   error?: string;
 }
 
-/** How many pre-migration backups to keep. Enough to step back through a bad release
- * without letting a library-sized file accumulate once per update forever. */
 const KEEP_BACKUPS = 3;
-
-/** SQLite keeps its journal beside the database in WAL mode; copying the main file alone
- * would produce a backup missing the most recent committed transactions. */
 const SIDECARS = ['-wal', '-shm'];
 
-/** Avoid a backup and migration run on every hot-reload. Besides startup cost, copying WAL
- * sidecars while another server still has the same current database open is unsafe. */
 function hasPendingMigrations(dbFile: string, cwd: string): boolean {
   const directory = path.join(cwd, 'prisma', 'migrations');
   if (!fs.existsSync(dbFile) || !fs.existsSync(directory)) return true;
@@ -72,47 +42,23 @@ function hasPendingMigrations(dbFile: string, cwd: string): boolean {
     );
     return available.some((name) => !applied.has(name));
   } catch {
-    // An absent ledger is a first-run database; a malformed one must go through the
-    // migration's own error path rather than being mistaken for an up-to-date schema.
     return true;
   } finally {
     db?.close();
   }
 }
 
-/** How long to keep retrying a migration that can't get the write lock. */
 const LOCK_RETRY_ATTEMPTS = 6;
 const LOCK_RETRY_DELAY_MS = 750;
 
-/**
- * Whether the migration failed only because another connection held the write lock before
- * any migration started, so nothing was changed and waiting is the fix.
- *
- * A lock hit partway through a migration script is not that: some of its statements have
- * already run. applyMigrations.ts reports those as MigrationFailedError, which must take the
- * restore path like any other failed migration.
- */
+// Mid-migration locks throw MigrationFailedError and must trigger restore; only pre-start
+// locks are safe to retry.
 function isLockedBeforeStarting(error: unknown): boolean {
   if (error instanceof MigrationFailedError) return false;
   const text = error instanceof Error ? error.message : String(error);
   return /database is locked|SQLITE_BUSY/i.test(text);
 }
 
-/**
- * Applies pending migrations in this process (applyMigrations.ts), retrying while the
- * database is merely locked.
- *
- * This used to run `prisma migrate deploy` as a child process, which meant shipping the
- * Prisma CLI and its tooling in the installer. applyMigrations.ts does the same work and
- * writes the same `_prisma_migrations` records, so either can pick up after the other.
- *
- * "database is locked" is not a broken migration — it means something else currently holds
- * the write lock, and the migration never started. Treating it as a failure would restore
- * the backup and refuse to start over a condition that clears on its own in a moment. This
- * is reachable in practice: a still-running previous instance, or a developer's
- * `npm run dev:server` open on the same file. The connection's own busy timeout covers a
- * short wait; this covers a longer one.
- */
 async function runMigrations(dbFile: string, cwd: string): Promise<void> {
   let lastError: unknown;
 
@@ -149,8 +95,6 @@ function restoreDatabase(backup: string, dbFile: string): void {
   }
 }
 
-/** Removes all but the newest `KEEP_BACKUPS`. Sorted by name, which sorts by time because
- * the timestamp is the prefix. */
 function pruneBackups(dir: string, base: string): void {
   const backups = fs
     .readdirSync(dir)
@@ -164,12 +108,7 @@ function pruneBackups(dir: string, base: string): void {
   }
 }
 
-/**
- * Applies pending migrations behind a backup.
- *
- * Only ever forward, as `prisma migrate deploy` does: nothing here compares the schema with
- * the database or resets it, which on a user's machine would mean destroying their library.
- */
+/** Applies pending SQLite migrations forward-only, backing up and restoring on failure. */
 export async function migrateWithBackup(
   dbFile: string,
   cwd: string,
@@ -180,8 +119,6 @@ export async function migrateWithBackup(
   const resolved = path.resolve(cwd, dbFile);
   if (!hasPendingMigrations(resolved, cwd)) return { ok: true, applied: false };
 
-  // A database that doesn't exist yet has nothing to lose and nothing to restore — this
-  // is first run, where the migration creates it.
   const isFirstRun = !fs.existsSync(resolved);
   let backupPath: string | undefined;
 
@@ -220,9 +157,7 @@ export async function migrateWithBackup(
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
 
-    // A lock before any migration started means nothing was written. Replacing a live
-    // database's WAL files here is more dangerous than leaving the original untouched and
-    // asking the operator to stop the other API.
+    // No writes occurred on a pre-start lock; avoid overwriting live WAL files.
     if (isLockedBeforeStarting(error)) {
       return {
         ok: false,
@@ -234,13 +169,10 @@ export async function migrateWithBackup(
     }
 
     if (!backupPath) {
-      // First run: there is no previous state to go back to, so the honest outcome is
-      // "this install is not usable" rather than a restore that would restore nothing.
       return { ok: false, applied: false, error: message };
     }
 
-    // Keep the broken database for diagnosis before overwriting it with the backup —
-    // without this the evidence is destroyed by the recovery.
+    // Preserve the broken database for diagnosis before overwriting it with the backup.
     let failedPath: string | undefined;
     try {
       const candidate = `${resolved}.failed-${Date.now()}`;
@@ -273,14 +205,8 @@ export async function migrateWithBackup(
     }
   }
 
-  // `integrity_check` is deliberately after the migration rather than before: a migration
-  // that corrupts the file is exactly what this is looking for, and checking a database
-  // that was already fine tells you nothing.
   const integrity = await checkIntegrity(resolved);
   if (!integrity.ok) {
-    // Wrapped because the copy can still fail (permissions, a full disk, another process
-    // holding the file). Letting that throw would replace a precise "integrity check
-    // failed, here is your backup" with an opaque filesystem error.
     try {
       if (backupPath) restoreDatabase(backupPath, resolved);
     } catch (error) {
@@ -306,12 +232,9 @@ export async function migrateWithBackup(
   return { ok: true, applied: true, backupPath };
 }
 
-/** Runs `PRAGMA integrity_check`, which returns the single row "ok" on a healthy file. */
 async function checkIntegrity(dbFile: string): Promise<{ ok: boolean; detail: string }> {
-  // node:sqlite rather than a PrismaClient on the libSQL adapter: that adapter keeps the
-  // OS file handle open after $disconnect(), which on Windows makes the restore below fail
-  // with EPERM and keeps the database locked for the life of the process.
-  // DatabaseSync releases the file as soon as close() returns.
+  // Use node:sqlite rather than Prisma/libSQL, which holds the OS file handle open after
+  // $disconnect() on Windows and causes EPERM on restore.
   let db: DatabaseSync | undefined;
   try {
     db = new DatabaseSync(dbFile, { readOnly: true });

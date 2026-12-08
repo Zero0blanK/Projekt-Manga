@@ -1,8 +1,3 @@
-/**
- * What the API answers with: the shapes `packages/api-client` returns and the renderer and
- * desktop app read. Here rather than in the client so anything on either side of the API can
- * name them without depending on how a request is made.
- */
 import type {
   ContentKind,
   DevicePlatform,
@@ -14,8 +9,6 @@ import type {
 } from './enums.js';
 import type { Chapters } from './extension.js';
 import type { RestoreState } from './restore.js';
-
-// ── auth ─────────────────────────────────────────────────────────────────────
 
 export interface PublicUser {
   id: string;
@@ -35,8 +28,6 @@ export interface LoginPayload {
   password: string;
 }
 
-// ── cache ────────────────────────────────────────────────────────────────────
-
 export interface CacheSyncResult {
   updated: boolean;
   hostedUrl?: string;
@@ -49,8 +40,6 @@ export interface CacheStatus {
   sha256_url: string;
 }
 
-// ── category ─────────────────────────────────────────────────────────────────
-
 export interface Category {
   id: string;
   name: string;
@@ -59,7 +48,6 @@ export interface Category {
   updated_at: string;
 }
 
-/** One of the caller's categories with the titles in it. */
 export interface CategoryWithMembers {
   id: string;
   name: string;
@@ -67,10 +55,7 @@ export interface CategoryWithMembers {
   manga_ids: string[];
 }
 
-// ── chapter ──────────────────────────────────────────────────────────────────
-
-/** Chapter payloads name a chapter the way its source does: `id` is the source's key (a
- * stored record's `source_chapter_key`), never a stored row id. */
+/** Chapter payloads use the source's key (`source_chapter_key`) as `id`, never a stored row id. */
 export type ChapterBulkPayload = Partial<Chapters> & { source?: string };
 
 export type ChapterProgressMeta = Partial<Chapters> & { source: string };
@@ -107,8 +92,7 @@ export interface RecentChapter extends MangaChapterRecord {
   };
 }
 
-/** Manga-level fields recorded on the history rows a bulk mark writes. Only needed for
- * titles that have no library row to join a title/cover from. */
+/** Fallback manga metadata for history rows when no library row exists. */
 export interface BulkMarkMangaMeta {
   /** Used by desktop's local chapter/history rows; ignored by the server schema. */
   manga_id?: string;
@@ -117,10 +101,8 @@ export interface BulkMarkMangaMeta {
   thumbnail_url?: string;
 }
 
-// ── download ─────────────────────────────────────────────────────────────────
-
 export interface InitiateDownloadChapter {
-  /** The source's own id for the chapter (a stored record's `source_chapter_key`). */
+  /** Source's own id for the chapter (`source_chapter_key`). */
   id: string;
   name?: string;
   chapter_number: number;
@@ -154,7 +136,7 @@ export interface DownloadSummary {
   id: string;
   manga_id: string;
   chapter_id: string;
-  /** The source's own id for the chapter, for matching against a source listing. */
+  /** Source's own id for the chapter. */
   source_chapter_key: string;
   source_id: string;
   mangaSlug: string;
@@ -191,58 +173,39 @@ export interface OrphanedDownloadFolder {
   modifiedAt: string;
 }
 
-/**
- * A title folder of downloads the app has no record of — left by an earlier install whose
- * app data is gone, or kept in a folder this install never used.
- *
- * - `ready`: its chapters can be restored now.
- * - `needs-source`: made before downloads recorded their identity, and its source isn't
- *   installed, so its chapters can't be matched yet. Installing the source fixes it.
- * - `not-found`: the source is installed but no title on it matches the folder.
- * - `lookup-failed`: the source didn't answer; trying again later may work.
- * - `nothing-to-restore`: every chapter is already in the app or incomplete.
- */
+/** Restore status for an untracked download folder; `needs-source` means an unkeyed folder needs its source installed first. */
 export type RestorableTitleStatus =
   'ready' | 'needs-source' | 'not-found' | 'lookup-failed' | 'nothing-to-restore';
 
 export interface RestorableTitle {
-  /** Stable across scans of the same folder; what a restore request names. */
+  /** Stable across scans of the same folder. */
   id: string;
   source: string;
-  /** The source's display name, when it is installed. */
   sourceName: string | null;
   title: string;
   thumbnailUrl: string | null;
-  /** The title's folder on disk. */
   folder: string;
   status: RestorableTitleStatus;
   chapters: {
-    /** Complete and identified: these come back. */
     ready: number;
-    /** Missing pages; left alone. */
     incomplete: number;
-    /** That chapter is already downloaded elsewhere in the app. */
     alreadyInApp: number;
-    /** Made before downloads recorded their identity and not found on the source. */
+    /** Lacks recorded identity and was not found on the source. */
     unmatched: number;
   };
   sizeBytes: number;
 }
 
 export interface DownloadRestoreScan {
-  /** The folders that were looked through. */
   roots: string[];
   titles: RestorableTitle[];
-  /** Chapters across all titles that a restore would bring back. */
   restorableChapters: number;
 }
 
 export interface DownloadRestoreResult {
-  /** Chapters added back. */
   restored: number;
-  /** Chapters the app knew about but had lost track of, now pointed at the files found. */
+  /** Chapters relinked to existing records. */
   relinked: number;
-  /** The titles restored, with the app's id for each, so they can be added to the library. */
   titles: { id: string; mangaId: string; title: string }[];
 }
 
@@ -266,13 +229,9 @@ export interface DownloadProgressEvent {
   pagesDownloaded: number;
 }
 
-// ── extensionRepository ──────────────────────────────────────────────────────
-
 export interface ExtensionRepository {
   id: string;
   url: string;
-  /** From the repository's own `repository` block; null when it publishes none, in which
-   * case the UI shows the URL instead. */
   name: string | null;
   badge_label: string | null;
   description: string | null;
@@ -280,8 +239,7 @@ export interface ExtensionRepository {
   added_at: string;
   last_fetched_at: string | null;
   enabled: boolean;
-  /** `projekt` (this app's sources), `mihon` (run by the extension engine) or `aniyomi`
-   * (anime APKs, which need an anime engine). Absent from servers that predate it. */
+  /** Defaults to `projekt` on older servers. */
   format?: 'projekt' | 'mihon' | 'aniyomi';
 }
 
@@ -293,8 +251,7 @@ export interface InstalledExtension {
   lang: string;
   base_url: string;
   is_nsfw: boolean;
-  /** `safe` | `mixed` | `nsfw`, captured at install time. Null for a row installed before
-   * it was recorded — `is_nsfw` is the fallback, and cannot distinguish mixed from safe. */
+  /** `safe` | `mixed` | `nsfw`; null on older installs (falls back to `is_nsfw`). */
   content_rating: string | null;
   allowed_hosts: string[];
   version: string;
@@ -310,21 +267,13 @@ export interface InstalledExtension {
   enabled: boolean;
 }
 
-// ── health ───────────────────────────────────────────────────────────────────
-
 export interface HealthStatus {
   status: string;
   timestamp: string;
   endpoints: string[];
 }
 
-/**
- * Shape of GET /api/health/scraper. Only the fields a caller actually reads are declared —
- * the endpoint returns more (per-proxy detail, circuit-breaker internals, the full recent
- * ban list), and pulling all of it into a shared type would invite it into places that
- * shouldn't show it. `recentBans` entries are intentionally left opaque: the diagnostic
- * report counts them rather than printing per-title URLs.
- */
+/** Subset of GET /api/health/scraper; `recentBans` entries are intentionally opaque. */
 export interface ScraperHealth {
   available?: boolean;
   reason?: string;
@@ -362,8 +311,7 @@ export interface ServerDiagnosticEvent {
   counts: Record<string, number>;
 }
 
-/** Shape of GET /api/health/runtime (admin only). Counts are null when a table could not
- * be read. */
+/** Admin-only GET /api/health/runtime payload; counts are null if a table was unreadable. */
 export interface ServerRuntimeDiagnostics {
   node: string;
   platform: string;
@@ -382,22 +330,18 @@ export interface ServerRuntimeDiagnostics {
   downloads: Record<string, number> | null;
 }
 
-// ── history ──────────────────────────────────────────────────────────────────
-
-/** Row shape returned by GET /history (flattened, with manga title/thumbnail resolved). */
 export interface HistoryEntry {
   id: string;
   source: string;
   manga_id?: string;
-  /** Whether this title is in the current account's library (or the anonymous library). */
   in_library?: boolean;
   manga_slug: string;
   source_manga_id?: string;
-  /** What the title is; absent from responses that predate anime, which means manga. */
+  /** Absent on pre-anime responses (defaults to `manga`). */
   kind?: ContentKind;
-  /** The stored chapter's own id, for library reader links. */
+  /** Stored chapter row id. */
   chapter_id?: string;
-  /** The source's id for the chapter, for source (preview) reader links. */
+  /** Source-scoped chapter key. */
   source_chapter_key?: string;
   pages_read: number;
   time_read: number;
@@ -409,7 +353,7 @@ export interface HistoryEntry {
   name?: string;
   is_read?: boolean;
   last_page_read: number;
-  /** Episodes only: where playback was left off, and the episode's length when known. */
+  /** Episodes only. */
   last_position_sec?: number;
   duration_sec?: number | null;
   page_count: number;
@@ -441,15 +385,11 @@ export interface HistoryByMangaSlugEntry extends HistoryRecord {
   } | null;
 }
 
-// ── library ──────────────────────────────────────────────────────────────────
-
 export interface LibraryState {
   manga_id: string;
   is_bookmarked: boolean;
   shelf_status: ShelfStatus | null;
-  /** Personal rating, 0-100. Absent entirely on the anonymous (no-account) path — the
-   * shared manga_library table has no such column, since a rating only makes sense
-   * per-account. */
+  /** Personal rating, 0–100 (omitted on anonymous/no-account paths). */
   score?: number | null;
   notification_read: boolean;
   created_at: string;
@@ -463,7 +403,6 @@ export interface UpdateLibraryStatePayload {
   notification_read?: boolean;
 }
 
-/** When a library title's next chapter is expected, from its recent release cadence. */
 export interface ReleaseEstimate {
   manga_id: string;
   interval_days: number;
@@ -471,41 +410,35 @@ export interface ReleaseEstimate {
   last_chapter_at: string;
 }
 
-// ── manga ────────────────────────────────────────────────────────────────────
-
 export interface Manga {
   id: string;
-  /** False for rows that exist only to back a source preview/download. */
+  /** False for shadow rows backing source previews or downloads. */
   in_library: boolean;
   slug: string;
   title: string;
   author: string;
   source: string;
   thumbnail_url: string;
-  /** What the title is; absent from responses that predate anime, which means manga. */
+  /** Absent on pre-anime responses (defaults to `manga`). */
   kind?: ContentKind;
-  /** Present on server responses when a private cover has been cached. */
   cache?: { sha256_url: string } | null;
-  /** This reader's own edits, already applied to the fields above; null when there are
-   * none. Absent on responses that do not merge edits (desktop's local database). */
+  /** Reader's local edits merged into the fields above; null if none, absent on unmerged desktop DB reads. */
   override?: MangaOverride | null;
   created_at: string;
   updated_at: string;
 }
 
-/** A reader's local edit to a title. A null field shows the source's value. */
+/** Reader's local edits; null fields fall back to source values. */
 export interface MangaOverride {
   title: string | null;
   author: string | null;
   description: string | null;
   status: string | null;
-  /** A custom cover replaces the source's at /cache/thumbnail/:id. */
+  /** True when a custom cover exists at /cache/thumbnail/:id. */
   has_cover: boolean;
-  /** The AniList entry this reader picked for the title; 0 means "don't use AniList", null
-   * or absent means find it automatically. */
+  /** Picked AniList id; 0 disables AniList, null/absent uses automatic matching. */
   anilist_id?: number | null;
   updated_at: string;
-  /** The catalog values underneath the edits. */
   original: {
     title: string;
     author: string;
@@ -514,10 +447,9 @@ export interface MangaOverride {
   };
 }
 
-/** What the edit endpoints return: the stored edit, or null once nothing is left of it. */
 export type MangaOverrideRecord = Omit<MangaOverride, 'original'> & { manga_id: string };
 
-/** Omit a field to leave it; null clears it back to the source's value. */
+/** Omit a field to keep it; pass null to clear back to the source value. */
 export interface UpdateMangaOverridePayload {
   title?: string | null;
   author?: string | null;
@@ -530,24 +462,20 @@ export interface MangaDetailSummary {
   status: string;
   genres: string;
   description: string;
-  /** Null when the source never supplied one; the column itself is non-null and defaults
-   * to "Unknown", so treat that string as "no artist" rather than a real credit. */
+  /** Null when omitted by source; treat legacy "Unknown" DB defaults as unset. */
   artist: string | null;
   rating: number | null;
 }
 
-/** Shape returned by the library listing endpoints (GET /manga, GET /manga/category/:id). */
 export interface MangaListItem extends Manga {
   chapter_count: number;
   latest_chapter_date: string | null;
   unread_count: number;
-  /** Only populated by GET /manga; GET /manga/category/:id omits it. */
+  /** Populated by GET /manga; omitted by GET /manga/category/:id. */
   manga_detail?: MangaDetailSummary | null;
 }
 
-/** A stored chapter. `id` is the app's own id for it: reads (progress, downloaded pages,
- * reader links) use it. Writes and anything sent to a source use `source_chapter_key`, the
- * source's own id for the chapter, which only names it within `source` + `manga_slug`. */
+/** Stored chapter: `id` is the app row id for reads, while `source_chapter_key` is the source-scoped id for writes. */
 export interface MangaChapterRecord {
   id: string;
   source: string;
@@ -561,7 +489,7 @@ export interface MangaChapterRecord {
   is_bookmark: boolean;
   chapter_number: number;
   last_page_read: number;
-  /** Episodes only: where playback was left off, and the episode's length when known. */
+  /** Episodes only. */
   last_position_sec?: number;
   duration_sec?: number | null;
   page_count: number | null;
@@ -586,7 +514,7 @@ export interface MangaCategoryLink {
 }
 
 export interface MigrationSummary {
-  /** Furthest chapter number read on the old entry; 0 if nothing was read. */
+  /** Furthest chapter number read on the old entry, or 0. */
   progress: number;
   chapters_marked: number;
   categories_moved: number;
@@ -596,15 +524,12 @@ export interface MigrationSummary {
 }
 
 export interface MigrateMangaOptions {
-  /** Take the old entry out of the library once everything has moved. Defaults to true
-   * server-side. */
+  /** Remove the old entry from the library after migration (defaults to true server-side). */
   remove_old?: boolean;
-  /** Re-point the title's history rows at the new entry. Defaults to true server-side —
-   * history keeps its own source/slug, so this preserves where each chapter was read. */
+  /** Re-point history rows to the new entry (defaults to true server-side). */
   move_history?: boolean;
 }
 
-/** Another source's copy of a title, as linked sources list it. */
 export interface LinkedTitle {
   id: string;
   title: string;
@@ -614,16 +539,13 @@ export interface LinkedTitle {
   thumbnail_url: string;
 }
 
-/** A title's group of sources: the library entry (`primary_id`) and the linked titles, in
- * the order they are tried. Asking with a linked title gives the same group. */
+/** Primary library entry (`primary_id`) and linked source entries in fallback order. */
 export interface MangaLinkGroup {
   primary_id: string;
   links: Array<{ id: string; priority: number; linked: LinkedTitle }>;
 }
 
-// ── notificationChannels ─────────────────────────────────────────────────────
-
-/** An alert destination as the API shows it: never its URL or token, only the host. */
+/** Alert destination without secrets (only the host/destination is exposed). */
 export interface NotificationChannel {
   id: string;
   kind: NotificationChannelKind;
@@ -633,8 +555,6 @@ export interface NotificationChannel {
   last_sent_at: string | null;
   last_error: string | null;
 }
-
-// ── restore ──────────────────────────────────────────────────────────────────
 
 export type RestoreJob = {
   id: string;
@@ -653,23 +573,18 @@ export type RestorePreview = {
   addedHistory: number;
 };
 
-// ── source ───────────────────────────────────────────────────────────────────
-
 export interface SourceSummary {
   id: string;
   name: string;
   lang: string;
   base_url: string;
   isNSFW: boolean;
-  /** Where the source runs: an installed extension, a connected Suwayomi server, the anime
-   * engine, or a configured torrent indexer. Older servers omit it, which means an extension. */
+  /** Defaults to `extension` when omitted by older servers. */
   provider?: 'extension' | 'suwayomi' | 'anime-engine' | 'torrent';
-  /** What the source serves; absent means manga. */
+  /** Absent means `manga`. */
   kind?: ContentKind;
-  /** The source's own icon, for sources without an installed extension record. */
   icon_url?: string | null;
-  /** A Suwayomi source: the repository its extension came from (its index address), when
-   * the server says. */
+  /** Repository index URL for Suwayomi sources, when reported. */
   repo?: string | null;
 }
 
@@ -688,24 +603,22 @@ export interface SourceHealth {
 
 export interface FetchMangaUpdatesResult {
   newChapters: number;
-  /** The new chapters, for auto-download. Absent from older servers. */
+  /** Absent on older servers. */
   newChapterList?: Array<{
     source_chapter_key: string;
     chapter_number: number;
     name: string | null;
   }>;
-  /** Stored chapters relinked to a new source id, updated or removed — changes to the
-   * list that are not new chapters. Older servers omit it. */
+  /** Non-new chapter changes (relinked, updated, or removed); absent on older servers. */
   changedChapters?: number;
   thumbnail_url: string;
-  /** Older servers omit this field; only true identifies a failed source check. */
+  /** Only `true` indicates a failed check; omitted on older servers. */
   failed?: boolean;
-  /** Why the check failed, e.g. CHALLENGE_REQUIRED. Older servers omit it. */
+  /** Failure reason (e.g. CHALLENGE_REQUIRED); omitted on older servers. */
   errorCode?: string;
 }
 
 export interface CheckLibraryUpdatesResult {
-  /** Titles that couldn't be checked. */
   failed: number;
   checked: number;
   mangaWithNewChapters: number;
@@ -713,65 +626,54 @@ export interface CheckLibraryUpdatesResult {
 }
 
 export interface SourceUrlKeys {
-  /** False when the source cannot convert an external backup's URLs at all. */
+  /** False if the source cannot map external backup URLs. */
   supported: boolean;
-  /** One title slug per requested manga URL, in order; null where unrecognised. */
+  /** Title slugs parallel to requested manga URLs (null if unrecognised). */
   manga: Array<string | null>;
-  /** One chapter key per requested chapter URL, in order; null where unrecognised. */
+  /** Chapter keys parallel to requested chapter URLs (null if unrecognised). */
   chapters: Array<string | null>;
 }
 
-// ── suwayomi ─────────────────────────────────────────────────────────────────
-
-/** The host's Suwayomi server connection. The password is never sent back: only
- * `has_password`. */
+/** Host Suwayomi settings; password is redacted to `has_password`. */
 export interface SuwayomiSettings {
-  /** Where Suwayomi sources come from: the built-in engine, the user's own server, or off. */
   mode: SuwayomiMode;
   enabled: boolean;
   url: string;
   username: string | null;
   has_password: boolean;
-  /** False when the saved password can no longer be decrypted and has to be entered again. */
+  /** False if the saved password can no longer be decrypted. */
   password_readable: boolean;
 }
 
 export type SuwayomiMode = 'built-in' | 'external' | 'off';
 
-/** Where an engine download has got to. */
 export interface EngineDownloadProgress {
   step: 'runtime' | 'server' | 'flaresolverr' | 'verifying' | 'unpacking' | 'finishing';
   received: number;
   total: number | null;
 }
 
-/** The built-in extension engine (Settings › Extensions › Extension engine). */
 export interface ExtensionEngineStatus {
   state: 'not-installed' | 'downloading' | 'stopped' | 'starting' | 'running' | 'error';
-  /** Whether a Java runtime is published for this computer at all. */
+  /** Whether a Java runtime is published for this platform. */
   supported: boolean;
   installed: { server: string; runtime: string } | null;
   download: EngineDownloadProgress | null;
-  /** Newer versions found by "Check for updates"; `flareSolverr` when a newer FlareSolverr is out (older servers leave it out). */
+  /** Available updates; `flareSolverr` is omitted on older servers. */
   update: { server: string; runtime: string; flareSolverr?: string | null } | null;
   error: string | null;
-  /** The engine's last lines of output, when it failed. */
+  /** Tail of engine output on failure. */
   lastLines: string[];
   diskBytes: number;
   memoryMb: number | null;
   startWithServer: boolean | null;
-  /** Installs newer versions as soon as a check finds them (on unless turned off). */
   autoUpdate?: boolean | null;
   licenses: ReadonlyArray<{ name: string; license: string; url: string }>;
-  /** FlareSolverr beside the engine, which passes Cloudflare checks for its sources. */
+  /** FlareSolverr sidecar status. */
   cloudflareBypass: {
-    /** Whether FlareSolverr publishes a build for this computer. */
     supported: boolean;
-    /** Its installed version, or null when it isn't installed. */
     installed: string | null;
-    /** Installed and turned on, so it runs with the engine. Missing from older servers. */
     enabled?: boolean;
-    /** Whether a newer FlareSolverr installs by itself. Missing from older servers. */
     autoUpdate?: boolean | null;
     running: boolean;
     error: string | null;
@@ -780,14 +682,12 @@ export interface ExtensionEngineStatus {
   };
 }
 
-/** What a connection test found on the server. */
 export interface SuwayomiConnectionTest {
   name: string;
   version: string;
   sources: number;
 }
 
-/** An extension the Suwayomi server can install, installed or not. */
 export interface SuwayomiExtension {
   pkg_name: string;
   name: string;
@@ -798,11 +698,8 @@ export interface SuwayomiExtension {
   installed: boolean;
   has_update: boolean;
   obsolete: boolean;
-  /** The repository it came from (its index address), when the server says. */
   repo: string | null;
 }
-
-// ── sync ─────────────────────────────────────────────────────────────────────
 
 export interface SyncPullResult {
   generation: number;
@@ -861,9 +758,7 @@ export interface SyncPullResult {
   categories: { id: string; name: string; kind: ContentKind }[];
 }
 
-/** `failed` holds the ids of rows that couldn't be applied (e.g. referencing a manga/
- * chapter/category that no longer exists) — one bad row no longer aborts the rest of the
- * batch, so this is how a caller learns something didn't fully land. */
+/** `failed` lists row ids that could not be applied without aborting the rest of the batch. */
 export interface DomainPushResult {
   applied: number;
   failed: string[];
@@ -877,21 +772,17 @@ export interface SyncPushResult {
   history: DomainPushResult;
 }
 
-// ── tracker ──────────────────────────────────────────────────────────────────
-
 export type TrackerName = TrackerService;
 
-/** How a tracker is connected: an OAuth redirect, a username/password, or a self-hosted
- * server URL plus API key. */
 export type TrackerAuthKind = 'oauth' | 'password' | 'api_key';
 
 export interface TrackerAvailability {
   tracker: TrackerName;
   label: string;
   auth_kind: TrackerAuthKind;
-  /** False when the server is missing configuration this tracker needs. */
+  /** False when required server configuration is missing. */
   available: boolean;
-  /** Media kinds this tracker can search and sync. Older servers omit it (manga only). */
+  /** Omitted on older servers (manga only). */
   supported_kinds?: ContentKind[];
 }
 
@@ -917,22 +808,15 @@ export interface TrackerLink {
   last_synced_at: string | null;
 }
 
-/**
- * One connected tracker as it stands for one title: whether the title is linked there and,
- * when it is, that tracker's own list entry.
- */
 export interface TrackerEntry {
   tracker: TrackerName;
   label: string;
   linked: boolean;
   tracker_media_id: string | null;
-  /** The entry's list status in this app's terms; null when unlinked or not on the list. */
   shelf_status: ShelfStatus | null;
-  /** Chapters or episodes done, by the tracker's count. */
   progress: number | null;
   /** 0–100. */
   score: number | null;
-  /** The tracker couldn't be reached (or needs reconnecting) just now. */
   error: string | null;
 }
 
@@ -941,22 +825,17 @@ export interface TrackerSyncResult {
   updated: number;
 }
 
-// ── translate ────────────────────────────────────────────────────────────────
-
-/** Whether pages can be translated for this reader, and with which service. */
 export interface TranslateStatus {
   enabled: boolean;
-  /** 'local': this server's own models (English only). */
+  /** `local` uses the server's built-in models (English only). */
   provider: TranslateProvider | 'local' | null;
-  /** Whose service answers: the reader's own saved one, the host's, or this server's own
-   * models. Older servers omit it. */
+  /** Omitted on older servers. */
   origin?: 'account' | 'server' | 'local' | null;
-  /** Whether the host set a service of its own. Older servers omit it. */
+  /** Omitted on older servers. */
   server_configured?: boolean;
   source: 'ja';
 }
 
-/** Local translation's models on the server (manga-ocr and FuguMT). */
 export type LocalTranslationStatus =
   | { enabled: false }
   | ({ enabled: true; size: number; targets: readonly string[] } & (
@@ -966,17 +845,15 @@ export type LocalTranslationStatus =
       | { state: 'error'; message: string }
     ));
 
-/** The reader's own translation service. The API key is never sent back: only `has_key`. */
+/** Reader's translation settings; API key is redacted to `has_key`. */
 export interface TranslateSettings {
   provider: TranslateProvider;
   url: string | null;
   has_key: boolean;
-  /** False when the saved key can no longer be decrypted and has to be entered again. */
+  /** False if the saved key can no longer be decrypted. */
   key_readable: boolean;
   updated_at: string;
 }
-
-// ── updateLog ────────────────────────────────────────────────────────────────
 
 export interface UpdateLogEntry {
   id: string;
@@ -988,8 +865,6 @@ export interface UpdateLogEntry {
   created_at: string;
   manga: { id: string; slug: string; title: string; thumbnail_url: string } | null;
 }
-
-// ── downloaded episode media ─────────────────────────────────────────────────
 
 export interface DownloadedEpisodeMedia {
   chapterId: string;
@@ -1007,8 +882,6 @@ export interface DownloadedEpisodeMedia {
   }>;
 }
 
-// ── torrent sources ──────────────────────────────────────────────────────────
-
 export type TorrentIndexerFormat = 'torznab' | 'rss';
 
 export interface TorrentIndexer {
@@ -1025,12 +898,10 @@ export interface TorrentIndexer {
 }
 
 export interface TorrentSettings {
-  /** Base URL of an optional TorrServer instance for sequential HTTP streaming (e.g. http://127.0.0.1:8090). */
+  /** Base URL of an optional TorrServer instance for sequential HTTP streaming. */
   torrserver_url: string;
-  /** Optional credentials flag if TorrServer uses HTTP Basic Auth. */
   has_auth: boolean;
   username: string | null;
-  /** Allow loopback Torznab/RSS indexers (e.g. local Prowlarr / Jackett). */
   allow_local_indexers: boolean;
 }
 
@@ -1057,8 +928,6 @@ export interface ResolvedTorrent {
   files: ResolvedTorrentFile[];
 }
 
-// ── anime metadata ───────────────────────────────────────────────────────────
-
 export interface AnimeMetadata {
   anilistId: number;
   malId?: number | null;
@@ -1079,25 +948,22 @@ export interface AnimeMetadata {
   genres: string[];
   nextAiringEpisode?: { episode: number; airingAt: number } | null;
   trailer?: { id: string; site: string } | null;
-  /** Manga entries: chapter and volume counts AniList knows of. */
+  /** Manga entries only. */
   chapters?: number | null;
   volumes?: number | null;
-  /** JP, KR, CN or TW: tells a manga from a manhwa or manhua. */
+  /** ISO country code (JP, KR, CN, TW) distinguishing manga/manhwa/manhua. */
   countryOfOrigin?: string | null;
-  /** The year it started; for anime `seasonYear` says the same. */
   startYear?: number | null;
-  /** Main staff with their role ("Story", "Art", "Story & Art"). Manga only. */
+  /** Manga only. */
   staff?: Array<{ name: string; role: string }>;
   synonyms?: string[];
   isAdult?: boolean | null;
-  /** Set when AniList had no match and the details came from elsewhere; `anilistId` is 0 then. */
+  /** Populated for non-AniList fallbacks (`anilistId` is 0). */
   source?: { tracker: 'MANGAUPDATES' | 'KITSU'; name: string; url: string } | null;
 }
 
-/** AniList data for a manga or anime title. The anime-only fields stay empty for manga. */
 export type TitleMetadata = AnimeMetadata;
 
-/** One AniList entry linked to a title: a season, an adaptation or a recommendation. */
 export interface TitleRelation {
   anilistId: number;
   title: string;
@@ -1107,19 +973,17 @@ export interface TitleRelation {
   startYear: number | null;
   episodes: number | null;
   averageScore: number | null;
-  /** AniList relation type (SEQUEL, ADAPTATION, ...); null for recommendations. */
+  /** AniList relation type (e.g. SEQUEL, ADAPTATION); null for recommendations. */
   relation: string | null;
-  /** Marks the title itself inside `seasons`. */
+  /** Marks the current title inside `seasons`. */
   current?: boolean;
 }
 
-/** Linked AniList entries for a title, for the watch page's side panels. */
 export interface TitleRelations {
-  /** Prequels and sequels of the same type, the title included, oldest first. */
+  /** Prequels and sequels of the same type, oldest first (includes current title). */
   seasons: TitleRelation[];
   related: TitleRelation[];
   recommendations: TitleRelation[];
-  /** Main characters first, then supporting ones. */
   characters: TitleCharacter[];
 }
 

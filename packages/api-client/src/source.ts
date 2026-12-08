@@ -33,11 +33,7 @@ export type {
 
 const encode = (value: string) => encodeURIComponent(value);
 
-/**
- * How long a call to one source waits. Extension-engine sources ("suwayomi-…" and
- * "aniyomi-…") run real scrapers/Cloudflare checks whose server-side deadlines exceed the
- * default 45s client timeout (up to 120–150s), so give them room to finish.
- */
+// Extension-engine sources (suwayomi-/aniyomi-) can take 120–150s server-side.
 const ENGINE_SOURCE_TIMEOUT_MS = 180_000;
 const sourceTimeout = (sourceId: string) =>
   sourceId.startsWith('suwayomi-') || sourceId.startsWith('aniyomi-')
@@ -54,7 +50,7 @@ export const getSources = (signal?: AbortSignal) =>
 export const getSourceHealth = (signal?: AbortSignal) =>
   request<SourceHealth[]>('/source/health', { signal });
 
-/** Every source's capabilities at once; a source that failed is missing from the result. */
+/** Returns capabilities for all sources; sources that failed to respond are omitted. */
 export const getAllSourceCapabilities = (signal?: AbortSignal) =>
   request<Record<string, SourceCapabilities>>('/source/capabilities', { signal });
 
@@ -141,10 +137,7 @@ export const getSourceMangaThumbnail = (sourceId: string, mangaId: string, signa
     { signal, timeoutMs: sourceTimeout(sourceId) },
   );
 
-/**
- * An anime episode's streams and subtitles. The server hands back signed media-proxy paths;
- * they are turned into absolute URLs here so <video> and hls.js can load them directly.
- */
+/** Fetches anime episode streams and subtitles, resolving signed proxy paths to API URLs. */
 export const getEpisodeStreams = async (
   sourceId: string,
   episodeId: string,
@@ -223,41 +216,35 @@ export const fetchSourceMangaUpdates = (
     },
   );
 
-/** Checks every manga currently in the library against its source for new chapters. */
 export const checkLibraryUpdates = () =>
   request<{ started: boolean }>('/source/library/check-updates', { method: 'POST' });
 
-/** Whether a check is running, and how the last one went. */
 export const getLibraryUpdateStatus = (signal?: AbortSignal) =>
   request<{ running: boolean; last: (CheckLibraryUpdatesResult & { finished_at: string }) | null }>(
     '/source/library/check-updates',
     { signal },
   );
 
-/** URL for an <img src> — not fetched through request(), the response body is the image
- * itself, not a JSON envelope. */
+/** Builds a direct image-proxy URL for `<img src>`. */
 export const buildImageProxyUrl = (targetUrl: string, sourceId?: string) =>
   buildApiUrl('/source/image-proxy', { url: targetUrl, source_id: sourceId });
 
-/** What the server holds for a source's browser session (never the cookies). Admin-only. */
+/** Returns stored browser session metadata (redacts cookie values). Admin-only. */
 export const getSourceBrowserSession = (sourceId: string, signal?: AbortSignal) =>
   request<SourceBrowserSessionStatus>(`/source/${encode(sourceId)}/browser-session`, { signal });
 
-/** Replaces the source's browser session with cookies the reader copied from their own
- * browser. Admin-only. The desktop window saves from its main process instead, so its
- * cookies never pass through a page. */
+/** Replaces the source's stored browser session cookies. Admin-only. */
 export const saveSourceBrowserSession = (sourceId: string, body: SourceBrowserSessionBody) =>
   request<SourceBrowserSessionStatus>(`/source/${encode(sourceId)}/browser-session`, {
     method: 'PUT',
     body,
   });
 
-/** Forgets the cookies saved for this source. Admin-only. */
+/** Clears stored browser session cookies for this source. Admin-only. */
 export const clearSourceBrowserSession = (sourceId: string) =>
   request<null>(`/source/${encode(sourceId)}/browser-session`, { method: 'DELETE' });
 
-/** Converts an external backup's URLs into this source's slugs and chapter keys. At most
- * `SOURCE_URL_KEYS_LIMIT` URLs per call. */
+/** Maps external backup URLs to this source's slugs and chapter keys (capped at `SOURCE_URL_KEYS_LIMIT`). */
 export const getSourceKeysFromUrls = (
   sourceId: string,
   urls: { manga: string[]; chapters: string[] },

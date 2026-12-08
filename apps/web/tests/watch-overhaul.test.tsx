@@ -981,6 +981,20 @@ describe('WatchPageClient navigation & Aniyomi player overhaul', () => {
     expect(merged.subtitles).toHaveLength(1);
   });
 
+  it('treats a re-signed torrent stream of the same file as one server', () => {
+    const torrent = (t: string): EpisodeStreams => ({
+      streams: [
+        {
+          url: `http://h/api/torrents/stream/${'a'.repeat(40)}/2?t=${t}`,
+          type: 'mp4',
+          quality: 'Torrent',
+        },
+      ],
+      subtitles: [],
+    });
+    expect(mergeEpisodeStreams(torrent('one'), torrent('two')).streams).toHaveLength(1);
+  });
+
   it('surfaces HLS adaptive quality levels and embedded audio tracks in WatchServerRow', () => {
     const onSelectHlsLevel = vi.fn();
     const onSelectHlsAudioTrack = vi.fn();

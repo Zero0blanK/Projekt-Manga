@@ -1,26 +1,15 @@
-/**
- * Reader image tools (Settings › Reader › Image): colour filters, border cropping and
- * splitting wide double pages. The maths lives here, apart from the components, so it can
- * be tested without a browser's canvas.
- */
-
 export const COLOR_FILTERS = ['None', 'Grayscale', 'Sepia', 'Invert'] as const;
 export type ColorFilter = (typeof COLOR_FILTERS)[number];
 
 export const READER_COLOR_FILTER = 'readerColorFilter';
 export const READER_CROP_BORDERS = 'readerCropBorders';
 export const READER_SPLIT_WIDE = 'readerSplitWidePages';
-/** Single-page mode: a double page turned on its side to use the screen's height. */
 export const READER_ROTATE_WIDE = 'readerRotateWidePages';
-/** Two-page mode: swap which page of a spread is on which side. */
 export const READER_SWAP_SPREAD = 'readerSwapSpreadOrder';
-/** Pages this much taller than wide make a chapter look like a webtoon. */
 export const TALL_RATIO = 2.5;
 export const isTallPage = (width: number, height: number) =>
   width > 0 && height > 0 && height >= width * TALL_RATIO;
 
-/** The CSS `filter` for a colour filter setting, or undefined for none (or an unknown
- * stored value, so a bad setting shows the page as it is). */
 export function colorFilterStyle(filter: string): string | undefined {
   switch (filter) {
     case 'Grayscale':
@@ -28,15 +17,13 @@ export function colorFilterStyle(filter: string): string | undefined {
     case 'Sepia':
       return 'sepia(0.6)';
     case 'Invert':
-      // hue-rotate keeps colour pages' hues roughly right after the inversion.
+      // Preserve approximate hues on color pages after inversion.
       return 'invert(1) hue-rotate(180deg)';
     default:
       return undefined;
   }
 }
 
-/** Tints laid over the reader, from Settings › Reader › Tint. Multiplied into the page, so
- * white paper takes the colour and black ink stays black. */
 export const READER_TINTS = [
   { label: 'None', value: '' },
   { label: 'Warm', value: '#ffb36b' },
@@ -44,7 +31,6 @@ export const READER_TINTS = [
   { label: 'Red', value: '#ff4a3d' },
   { label: 'Green', value: '#7fd18b' },
   { label: 'Blue', value: '#6fa8ff' },
-  /** Any colour, from Settings › Reader › Custom tint colour. */
   { label: 'Custom', value: '' },
 ] as const;
 export const READER_TINT_CUSTOM = 'readerTintCustomColor';
@@ -58,49 +44,32 @@ export const TINT_STRENGTH_MIN = 10;
 export const TINT_STRENGTH_MAX = 60;
 export const DEFAULT_TINT_STRENGTH = 25;
 
-/** The overlay colour for a tint setting, or undefined for none or an unknown value.
- * "Custom" uses `custom` when it is a plain #rrggbb colour. */
 export function readerTintColor(label: string, custom?: string): string | undefined {
   if (label === 'Custom') return custom && HEX_COLOR.test(custom) ? custom : undefined;
   return READER_TINTS.find((tint) => tint.label === label)?.value || undefined;
 }
 
-/** The CSS blend mode for a tint blend setting; multiply for anything unknown. */
 export function tintBlendMode(blend: string): 'multiply' | 'screen' | 'overlay' {
   return blend === 'Screen' ? 'screen' : blend === 'Overlay' ? 'overlay' : 'multiply';
 }
 
-/** A stored strength as an opacity, clamped so a bad value can't hide the page. */
 export function tintOpacity(strength: number): number {
   const value = Number.isFinite(strength) ? strength : DEFAULT_TINT_STRENGTH;
   return Math.min(TINT_STRENGTH_MAX, Math.max(TINT_STRENGTH_MIN, value)) / 100;
 }
 
-/** The part of an image to show, as fractions of its natural size. */
 export type ViewRect = { x: number; y: number; w: number; h: number };
 export const FULL_VIEW: ViewRect = { x: 0, y: 0, w: 1, h: 1 };
 
-/** A page this much wider than tall is a double-page spread. */
 export const WIDE_RATIO = 1.2;
 export const isWidePage = (width: number, height: number) =>
   width > 0 && height > 0 && width > height * WIDE_RATIO;
 
-/** How far a pixel's channels may stray from the border colour and still count as border:
- * scans are rarely pure white, and JPEG noise sits around the edges. */
 const BORDER_TOLERANCE = 28;
-/** Margins thinner than this (as a fraction) aren't worth cropping, and a "content" box
- * smaller than this is a page that is mostly blank, where cropping would zoom into noise. */
 const MIN_MARGIN = 0.01;
 const MIN_CONTENT = 0.25;
 
-/**
- * Finds the content inside a uniform border, white or black, in RGBA pixel data.
- *
- * The border colour is taken from the four corners; when they disagree the page has no
- * border (art bleeds to the edge) and the whole image is returned. `horizontalOnly` keeps
- * the full height, for the long strip, where top and bottom margins are the gaps between
- * panels that the artist drew on purpose.
- */
+/** Detects uniform white/black margins in RGBA pixel data and returns the normalized content box. */
 export function findContentBounds(
   data: Uint8ClampedArray,
   width: number,
@@ -169,7 +138,6 @@ export function findContentBounds(
   return { x, y, w, h };
 }
 
-/** The left or right half of `view` (a split double page). */
 export function halfOf(view: ViewRect, half: 'left' | 'right'): ViewRect {
   return { ...view, x: half === 'left' ? view.x : view.x + view.w / 2, w: view.w / 2 };
 }
@@ -177,18 +145,9 @@ export function halfOf(view: ViewRect, half: 'left' | 'right'): ViewRect {
 export const isFullView = (view: ViewRect) =>
   view.x === 0 && view.y === 0 && view.w === 1 && view.h === 1;
 
-/** One snap position in the paged reader: the pages shown together, and for a split
- * double page which half of it. Page numbers are always the source's, so progress and
- * history never see the split. */
 export type ReaderUnit = { pages: number[]; half?: 'left' | 'right'; rotate?: boolean };
 
-/**
- * Groups pages into what the paged reader shows at once. In two-page mode "offset first
- * page" puts page 1 on its own so every later spread pairs the way the artist drew it, and
- * a page known to be a double spread already is never paired with another. In single-page
- * mode a double page can be split (`splitWide`, its halves in reading order: right half
- * first when reading right to left) or turned on its side (`rotateWide`); split wins.
- */
+/** Groups pages into paged-reader snap positions, handling spreads, splits, and rotation. */
 export function buildReaderUnits({
   totalPages,
   pagesPerView,
@@ -238,15 +197,10 @@ export function buildReaderUnits({
   return units;
 }
 
-/** The longest side the border scan samples at: plenty to find a margin, and cheap. */
 const SCAN_SIZE = 240;
 const boundsCache = new Map<string, ViewRect>();
 
-/**
- * The content box of a loaded `<img>`, scanned on a small offscreen canvas and cached by
- * URL. Returns the full image when the pixels can't be read (a cross-origin image the
- * server didn't allow), so cropping only ever falls back to showing the whole page.
- */
+/** Samples `img` on a small offscreen canvas to find content bounds; falls back to FULL_VIEW if tainted. */
 export function measureContentBounds(img: HTMLImageElement, horizontalOnly: boolean): ViewRect {
   const key = `${horizontalOnly ? 'h' : 'a'}:${img.currentSrc || img.src}`;
   const cached = boundsCache.get(key);
@@ -274,8 +228,7 @@ export function measureContentBounds(img: HTMLImageElement, horizontalOnly: bool
   return result;
 }
 
-/** "Title - ch12 - p004" (no chapter part for a local comic), safe as a file name on every
- * desktop OS. */
+/** Returns a filesystem-safe download filename for a reader page image. */
 export function pageImageFileName(
   title: string,
   chapter: number | undefined,
@@ -284,7 +237,6 @@ export function pageImageFileName(
   const safe =
     title
       .split('')
-      // Control characters and the ones Windows forbids in file names.
       .map((char) => (char.charCodeAt(0) < 32 || '\\/:*?"<>|'.includes(char) ? ' ' : char))
       .join('')
       .replace(/\s+/g, ' ')

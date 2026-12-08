@@ -13,7 +13,6 @@ const ANILIST_TIMEOUT_MS = 4_500;
 const CACHE_MAX_ENTRIES = 500;
 const HIT_TTL_MS = 24 * 60 * 60 * 1000;
 const MISS_TTL_MS = 10 * 60 * 1000;
-/** Search results looked at for a confident match, and offered when picking one by hand. */
 const SEARCH_CANDIDATES = 8;
 
 type MediaType = 'ANIME' | 'MANGA';
@@ -84,7 +83,6 @@ query ($search: String!, $type: MediaType, $perPage: Int) {
 }
 `;
 
-/** One entry by its AniList id or its MyAnimeList id; send only the one being looked up. */
 const BY_ID_QUERY = `
 query ($id: Int, $idMal: Int, $type: MediaType) {
   Media(id: $id, idMal: $idMal, type: $type) {${MEDIA_FIELDS}}
@@ -157,16 +155,11 @@ const TRAILING_RELEASE_NOISE =
 const TRAILING_SEASON_FALLBACK =
   /(?:\s*[-–—|:]\s*|\s+)(?:(?:final|the\s+final|\d+(?:st|nd|rd|th))\s+season|season\s+\d+|part\s+\d+|cour\s+\d+|s\d{1,2})\s*$/i;
 
-/**
- * Normalizes a source's anime title for AniList lookup by removing release tags
- * like `(TV)`, `(Dub)`, `(Sub)`, `(Uncensored)`, and `[1080p]`, as well as URL-slug
- * fallbacks like `mashle-magic-and-muscles-2a0c` when an extension omits the title.
- */
+/** Normalizes an anime title for AniList lookup by stripping release tags and URL-slug hashes. */
 export function cleanAnimeSearchTitle(raw: string): string {
   let cleaned = raw.trim();
   if (!cleaned) return '';
-  // Some Aniyomi extensions leave title empty on details pages so we fall back to the URL slug
-  // (e.g. "mashle-magic-and-muscles-2a0c" or "oshi-no-ko-38b7"). De-slugify for AniList lookup.
+  // Aniyomi extensions sometimes fall back to URL slugs (e.g. "oshi-no-ko-38b7"); de-slugify for lookup.
   if (!/\s/.test(cleaned) && cleaned.includes('-')) {
     cleaned = cleaned
       .replace(/-(?=[a-z0-9]*\d)[a-f0-9]{4,8}$/i, '')
@@ -177,7 +170,6 @@ export function cleanAnimeSearchTitle(raw: string): string {
   cleaned = cleaned.replace(PAREN_NOISE, ' ');
   cleaned = cleaned.replace(TRAILING_RELEASE_NOISE, ' ');
   cleaned = cleaned.replace(/\s+/g, ' ').trim();
-  // If stripping tags removed everything, fall back to the raw trimmed title.
   return cleaned || raw.trim();
 }
 
@@ -234,7 +226,6 @@ const cleanStrings = (values: Array<string | null | undefined> | null | undefine
   ),
 ];
 
-/** Story and art credits, the ones a manga page shows. "Story (Ch. 1-3)" reads as "Story". */
 function mangaStaff(media: AniListMedia): Array<{ name: string; role: string }> {
   const seen = new Set<string>();
   const staff: Array<{ name: string; role: string }> = [];
@@ -356,13 +347,12 @@ async function fetchAniListEntry(
   by: { id: number } | { idMal: number },
   type: MediaType,
 ): Promise<AniListMedia | null> {
-  // Only the id being looked up: AniList reads `idMal: null` as a filter and finds nothing.
+  // Send only the requested ID; AniList treats `idMal: null` as a filter and returns nothing.
   const data = await postAniList<{ Media?: AniListMedia | null }>(BY_ID_QUERY, { ...by, type });
   const media = data?.Media;
   return media && typeof media.id === 'number' ? media : null;
 }
 
-/** Lowercase letters and digits only, any script, single-spaced. */
 const normalizeName = (value: string) =>
   value
     .normalize('NFKC')
@@ -380,7 +370,6 @@ function bigrams(value: string): Map<string, number> {
   return grams;
 }
 
-/** Sørensen–Dice similarity of two normalized names, 0 to 1. */
 function similarity(a: string, b: string): number {
   if (a === b) return 1;
   const left = bigrams(a);
@@ -403,7 +392,6 @@ const namesOf = (media: AniListMedia) =>
     ...(media.synonyms ?? []),
   ]).map(normalizeName);
 
-/** Kinds a search for this media type should never settle on. */
 const unwantedFormat = (media: AniListMedia, type: MediaType) => {
   const format = media.format?.toUpperCase();
   return type === 'ANIME' ? format === 'MUSIC' : format === 'NOVEL';
@@ -413,13 +401,11 @@ const SIMILAR_ENOUGH = 0.82;
 
 const ROMAN_SEASONS: Record<string, number> = { ii: 2, iii: 3, iv: 4, vi: 6, vii: 7, viii: 8 };
 
-/** The season a normalized name points at ("2nd season", "season 2", "s2", "… 2", "… ii"),
- * or null when it names none. */
+/** Extracts the season number from a normalized title, or null if none. */
 export function seasonNumberOf(name: string): number | null {
   return splitSeason(name).season;
 }
 
-/** A normalized name without its season marker, and the season that marker named. */
 function splitSeason(name: string): { base: string; season: number | null } {
   const patterns = [
     /\s(\d{1,2})(?:st|nd|rd|th) season\b/,
@@ -438,13 +424,7 @@ function splitSeason(name: string): { base: string; season: number | null } {
   return { base: name, season: null };
 }
 
-/**
- * The search result that is plainly the title asked for, or null. AniList's search always
- * returns something, and showing another show's score and synopsis is worse than showing
- * none, so a result has to earn it: an exact name (any result), a near-identical name (any
- * result), or AniList's own first result when every word asked for is in one of its names
- * ("Frieren" for "Frieren: Beyond Journey's End").
- */
+/** Selects the highest-confidence AniList match for `search`, or null if ambiguous. */
 export function pickConfidentMatch(
   search: string,
   results: AniListMedia[],
@@ -455,10 +435,7 @@ export function pickConfidentMatch(
   const candidates = results.filter((media) => !unwantedFormat(media, type));
   const exact = candidates.find((media) => namesOf(media).includes(wanted));
   if (exact) return exact;
-  // Every season of a show is "close" to its name, so take the best one, and one from the
-  // season asked for when there is one ("… 3" is "… III", not the first season).
-  // Names are compared without their season markers, which differ in spelling ("season 2",
-  // "ii", "2nd season") far more than the shows they name do.
+  // Compare base names without season markers, preferring matching season numbers.
   const want = splitSeason(wanted);
   const wantedSeason = want.season ?? 1;
   const close = candidates
@@ -509,7 +486,6 @@ function writeCache(key: string, value: unknown): void {
   }
 }
 
-/** Runs one lookup at most once at a time and caches what it found (misses for less long). */
 function cached<T>(key: string, load: () => Promise<T | null>): Promise<T | null> {
   const hit = readCache(key);
   if (hit.hit) return Promise.resolve(hit.value as T | null);
@@ -530,17 +506,12 @@ function cached<T>(key: string, load: () => Promise<T | null>): Promise<T | null
 export type TitleMetadataLookup = {
   title: string;
   kind: ContentKind;
-  /** An entry chosen by hand. 0 means the reader turned AniList off for this title. */
+  /** Manual override ID; `0` disables AniList lookup for this title. */
   anilistId?: number | null;
-  /** From a MyAnimeList tracker link. */
   malId?: number | null;
 };
 
-/**
- * AniList data for a manga or anime title, with bounded LRU caching and in-flight
- * deduplication. An AniList id wins, then a MAL id, then a title search that only accepts
- * a confident match. Always resolves, to `null` on a miss, an off switch or a failure.
- */
+/** Fetches AniList metadata by ID, MAL ID, or confident title match (with LRU cache). */
 export async function getTitleMetadata(lookup: TitleMetadataLookup): Promise<AnimeMetadata | null> {
   const type = mediaTypeOf(lookup.kind);
   if (lookup.anilistId === 0) return null;
@@ -580,12 +551,12 @@ export async function getTitleMetadata(lookup: TitleMetadataLookup): Promise<Ani
   });
 }
 
-/** Anime data by title search; kept for callers from before manga had metadata. */
+/** Fetches AniList metadata for an anime title by search. */
 export function getAnimeMetadata(rawTitle: string): Promise<AnimeMetadata | null> {
   return getTitleMetadata({ title: rawTitle, kind: 'anime' });
 }
 
-/** Every entry a title search finds, unfiltered, for picking the right one by hand. */
+/** Returns unfiltered AniList search candidates for manual title matching. */
 export async function searchTitleMetadata(
   rawTitle: string,
   kind: ContentKind,
@@ -653,7 +624,6 @@ interface AniListRelationsMedia extends AniListRelationNode {
 
 const CHARACTER_ROLES = new Set(['MAIN', 'SUPPORTING', 'BACKGROUND']);
 
-/** Entries that only share a character; AniList lists many and they are rarely wanted. */
 const SKIPPED_RELATIONS = new Set(['CHARACTER']);
 const SEASON_RELATIONS = new Set(['PREQUEL', 'SEQUEL']);
 
@@ -716,7 +686,6 @@ export function mapRelations(media: AniListRelationsMedia): TitleRelations {
   return { seasons: seasons.length > 1 ? seasons : [], related, recommendations, characters };
 }
 
-/** The next ring of a season chain: every entry's own prequels and sequels, in one call. */
 const SEASON_CHAIN_QUERY = `
 query ($ids: [Int]) {
   Page(perPage: 50) {
@@ -727,15 +696,10 @@ query ($ids: [Int]) {
   }
 }
 `;
-/** Calls spent following a chain past the direct prequel and sequel. */
 const SEASON_CHAIN_HOPS = 6;
 const SEASON_CHAIN_MAX = 24;
 
-/**
- * Follows prequels and sequels past the first ones, so season 3 still lists season 1:
- * AniList only links each entry to its neighbours. Kept to a few calls, and what was found
- * so far stands if one of them fails.
- */
+// Walk prequel/sequel graph up to SEASON_CHAIN_HOPS since AniList only returns direct neighbors.
 async function extendSeasonChain(relations: TitleRelations, type: string): Promise<void> {
   const seasons = relations.seasons;
   if (seasons.length === 0) return;
@@ -768,7 +732,7 @@ async function extendSeasonChain(relations: TitleRelations, type: string): Promi
   );
 }
 
-/** Seasons, related entries and recommendations for one AniList entry; null on a miss. */
+/** Fetches seasons, related entries, recommendations, and characters for an AniList ID. */
 export function getTitleRelations(anilistId: number): Promise<TitleRelations | null> {
   return cached(`relations:${anilistId}`, async () => {
     const data = await postAniList<{ Media?: AniListRelationsMedia | null }>(RELATIONS_QUERY, {
@@ -782,7 +746,7 @@ export function getTitleRelations(anilistId: number): Promise<TitleRelations | n
   });
 }
 
-/** For unit tests. */
+/** Clears the in-memory metadata cache (intended for tests). */
 export function clearAnimeMetadataCacheForTests(): void {
   cache.clear();
   inFlight.clear();

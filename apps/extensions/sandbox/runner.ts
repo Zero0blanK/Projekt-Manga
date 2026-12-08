@@ -1,16 +1,4 @@
-/**
- * The sandboxed child process entry point. Spawned by spawnSandboxedSource.ts with
- * `--permission` and a filesystem allowlist scoped to exactly this one installed
- * extension's own bundle directory, and deliberately **no** `--allow-net` grant — this
- * process has zero real network access of its own. Before the bundle is ever loaded,
- * this file replaces the global `fetch` with a shim that proxies every call back to the
- * parent over IPC, so the parent (which enforces this source's host allowlist and the
- * existing SSRF guard) decides what actually goes out, not this process.
- *
- * This is the only code that runs inside the restricted process. Any exception the
- * bundle throws — or a bug in this file itself throws — becomes a plain error message
- * back to the parent rather than crashing the *parent* process.
- */
+// Sandboxed child process entry point (no --allow-net; global fetch is shimmed over IPC).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { pathToFileURL } from 'node:url';
 import type {
@@ -55,7 +43,6 @@ export async function sourceCapabilities(source: Source): Promise<SourceCapabili
   };
 }
 
-/** Old bundles keep their offset API; the extra row is retained by the next request. */
 export async function sourceCataloguePage(
   source: Source,
   search: boolean,
@@ -97,15 +84,7 @@ export async function sourceCataloguePage(
 
 const bundlePath = process.argv[2];
 
-/**
- * Takes away `process.kill`, before the bundle loads.
- *
- * Node's permission model doesn't cover signals: run on Node 25 under this sandbox's own
- * flags, `process.kill(process.ppid)` ends the parent, which is the whole API server.
- * Replaced in place and locked, since the bundle shares this realm and `node:process`
- * hands back this same object. `process.binding` is already denied by `--permission`,
- * so nothing else reaches the underlying call.
- */
+// Node's --permission model doesn't gate signals; lock process.kill before loading bundle.
 function sealProcess(): void {
   const denied = () => {
     throw new Error('Sandboxed sources cannot signal processes');
@@ -116,7 +95,6 @@ function sealProcess(): void {
 }
 
 function send(message: ChildMessage): void {
-  // Undefined only without an IPC channel, which the parent always requests.
   process.send?.(message);
 }
 
@@ -126,11 +104,7 @@ const pendingFetches = new Map<
   { resolve: (r: FetchProxyResponse) => void; reject: (error: Error) => void }
 >();
 
-/** Replaces the global `fetch` with a proxy to the parent, before anything the bundle
- * does gets a chance to run. The bundle sees an ordinary-looking `fetch()` — it has no
- * way to tell its requests aren't going out directly. */
-/** Set while a source's `keyFromUrl` runs: it is a pure string transform, so any fetch it
- * starts is refused before a request ever reaches the parent. */
+// Set during keyFromUrl so pure URL transforms cannot initiate outbound fetches.
 let fetchBlocked = false;
 
 function installFetchShim(): void {
@@ -197,8 +171,6 @@ function pathToFileUrl(filePath: string): string {
 
 let sourcePromise: Promise<Source> | null = null;
 
-/** Loaded once, lazily, on the first real request — a bundle that only ever gets asked
- * for metadata would otherwise pay an unnecessary import cost. */
 function getSource(): Promise<Source> {
   if (!sourcePromise) {
     sourcePromise = (async () => {
@@ -227,9 +199,7 @@ const SOURCE_ERROR_CODES: ReadonlySet<string> = new Set<SourceErrorCode>([
   'UPSTREAM_ERROR',
 ]);
 
-/** Every string crossing this boundary comes from extension code, and the parent puts
- * some of it in log lines and API responses. A bundle throwing a megabyte-long `detail`
- * shouldn't get to fill the server's logs with it. */
+// Clamp untrusted error strings from extension code before sending over IPC.
 const MAX_FIELD_LENGTH = 4000;
 
 function clamp(value: unknown): string | undefined {
@@ -238,16 +208,7 @@ function clamp(value: unknown): string | undefined {
     : undefined;
 }
 
-/**
- * Flattens whatever the source threw into plain JSON, preserving a `SourceError`'s
- * classification so the parent can rebuild it.
- *
- * Matched structurally rather than with `instanceof`: the bundle carries its own copy of
- * whatever error class it uses (it is a self-contained bundle — a third-party source may
- * not use this package's `SourceError` at all), so class identity never lines up across
- * the boundary. `code` is only accepted when it is one of the known `SourceErrorCode`
- * values, because the parent maps it straight onto an HTTP status.
- */
+// Match SourceError structurally because bundles carry their own error class copies.
 function serializeError(error: unknown): SerializedSourceError {
   const message = error instanceof Error ? error.message : String(error);
   const payload: SerializedSourceError = { message: message.slice(0, MAX_FIELD_LENGTH) };
@@ -281,11 +242,10 @@ function serializeError(error: unknown): SerializedSourceError {
   return payload;
 }
 
-/** Most URLs one batched `keysFromUrls` call may carry. */
+/** Maximum number of URLs accepted in a single `keysFromUrls` batch. */
 export const URL_KEYS_LIMIT = 5_000;
 
-/** Runs the source's own `keyFromUrl` over a batch of URLs. A throw, or anything other
- * than a short non-empty string, counts as "not recognised" for that URL alone. */
+/** Runs `source.keyFromUrl` over a batch of URLs, returning null for unrecognized entries. */
 export function sourceUrlKeys(source: Source, request: unknown): UrlKeysResult {
   const value = request as Partial<UrlKeysRequest> | null;
   const manga: unknown[] = Array.isArray(value?.manga) ? value.manga : [];
@@ -335,7 +295,6 @@ const ALLOWED_METHODS: ReadonlySet<SourceCallRequest['method']> = new Set([
   'keysFromUrls',
 ]);
 
-/** The source call the running code belongs to, so each proxied fetch names its call. */
 const currentCall = new AsyncLocalStorage<number>();
 
 async function handleSourceCall(request: SourceCallRequest): Promise<void> {
@@ -376,8 +335,6 @@ async function handleSourceCall(request: SourceCallRequest): Promise<void> {
       });
       return;
     }
-    // Each kind fetches content its own way; a manga bundle is never asked for streams, nor
-    // an anime bundle for pages, whatever the parent sends.
     const contentMethod = { fetchChapterPages: 'manga', fetchEpisodeStreams: 'anime' } as const;
     const wanted = contentMethod[request.method as keyof typeof contentMethod];
     const kind = source.kind === 'anime' ? 'anime' : 'manga';
@@ -413,7 +370,6 @@ if (process.argv[1] && pathToFileUrl(process.argv[1]) === import.meta.url) {
       void currentCall.run(message.id, () => handleSourceCall(message));
       return;
     }
-    // Otherwise a fetch response: settle the shim call awaiting it.
     const pending = pendingFetches.get(message.id);
     if (pending) {
       pendingFetches.delete(message.id);
@@ -421,14 +377,11 @@ if (process.argv[1] && pathToFileUrl(process.argv[1]) === import.meta.url) {
     }
   });
 
-  // The parent disconnecting (it crashed, or deliberately tore this source down) means
-  // there's no one left to answer — exit rather than becoming an orphaned process.
+  // Exit when parent disconnects so the child doesn't become an orphan.
   process.on('disconnect', () => {
     process.exit(0);
   });
 
-  // Stray bundle errors must not kill the process silently. No request id is available
-  // here, so this can only log; per-request errors are caught in handleSourceCall.
   process.on('uncaughtException', (error) => {
     console.error('[sandbox runner] Uncaught exception:', error);
   });

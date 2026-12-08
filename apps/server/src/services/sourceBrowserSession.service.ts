@@ -18,27 +18,15 @@ import {
   ValidationError,
 } from '../utils/customErrors.js';
 
-/**
- * Browser sessions for sources: the cookies the desktop app's source window earned
- * (a passed Cloudflare challenge, a login) and the User-Agent that earned them.
- *
- * Held per source as a `CookieJar` in this process and handed to the sandbox as a
- * `SandboxBrowserSession`, which adds them to that source's requests in the parent so the
- * sandboxed child never sees them. Stored encrypted with TOKEN_ENCRYPTION_KEY, one row per
- * cookie domain. Cookie values never appear in a log line or a response.
- */
-
 interface LoadedSession {
   jar: CookieJar;
   userAgent: string;
   allowedHosts: string[];
 }
 
-/** One entry per source that has been asked about; `null` means "no stored session". */
 const sessions = new Map<string, Promise<LoadedSession | null>>();
 const persistTimers = new Map<string, NodeJS.Timeout>();
-/** Writes of refreshed cookies still in flight: a load, a save or a clear waits for them,
- * so it never reads the database before them or is overwritten by them. */
+// Serialize cookie writes so load/save/clear never race or clobber each other.
 const pendingWrites = new Map<string, Promise<void>>();
 const sessionGenerations = new Map<string, number>();
 
@@ -48,13 +36,9 @@ function bumpSessionGeneration(sourceKey: string): number {
   return next;
 }
 
-/** Coalesces a burst of Set-Cookie responses (a catalogue page fetches many) into one write. */
 const PERSIST_DELAY_MS = 2000;
 
-/** Whether a cookie would be sent to one of the source's allowed hosts, or a subdomain of
- * one — the only requests the sandbox ever makes. A domain cookie scoped to a public
- * suffix ("com", "co.uk") is never kept: no browser stores one, and it would reach every
- * allowlisted site under that suffix. */
+// Reject public-suffix domain cookies so they cannot leak across allowlisted sites.
 function cookieServesAllowedHost(cookie: StoredCookie, allowedHosts: readonly string[]): boolean {
   if (!cookie.hostOnly && isPublicSuffix(cookie.domain)) return false;
   if (!cookie.domain.includes('.')) return false;
@@ -76,8 +60,6 @@ function groupByDomain(cookies: StoredCookie[]): Map<string, StoredCookie[]> {
   return groups;
 }
 
-/** Encrypts, mapping the key's absence onto a message about this feature rather than
- * tokenCrypto's tracker-specific one. */
 function encryptCookies(cookies: StoredCookie[]): string {
   try {
     return encryptToken(JSON.stringify(cookies));
@@ -92,9 +74,7 @@ function encryptCookies(cookies: StoredCookie[]): string {
 }
 
 async function getAllowedHosts(sourceKey: string): Promise<string[] | null> {
-  // An extension engine source has no extension record here: its site is its base URL.
   if (isSuwayomiSourceId(sourceKey)) {
-    // Read off the engine's source list: only its site is needed here, not the source.
     const source = (await getSuwayomiSources().catch(() => [])).find(
       (item) => item.id === sourceKey,
     );
@@ -121,8 +101,7 @@ async function loadSession(sourceKey: string): Promise<LoadedSession | null> {
     try {
       cookies.push(...(JSON.parse(decryptToken(row.cookies_encrypted)) as StoredCookie[]));
     } catch {
-      // A changed or missing key makes the row unreadable. Skipped, not thrown: the source
-      // still works without it, just as if no browser session had been saved.
+      // Ignore rows unreadable due to a changed or missing encryption key.
       console.warn(
         `[Source Browser] Could not decrypt the stored browser session for "${sourceKey}" (${row.host}); ignoring it`,
       );
@@ -203,9 +182,7 @@ function schedulePersist(sourceKey: string, session: LoadedSession): void {
   persistTimers.set(sourceKey, timer);
 }
 
-/** The sandbox's view of a source's browser session. Requests get nothing until the
- * desktop app has saved one; after that, refreshed cookies (Cloudflare reissues its
- * clearance) are kept and written back. */
+/** Returns the sandbox's `SandboxBrowserSession` adapter for `sourceKey`. */
 export function browserSessionFor(sourceKey: string): SandboxBrowserSession {
   return {
     async headersFor(url) {
@@ -221,9 +198,7 @@ export function browserSessionFor(sourceKey: string): SandboxBrowserSession {
   };
 }
 
-/** The saved session's cookie and User-Agent for an image on the source's own site (a
- * cover, a page), which sits behind the same Cloudflare check as its pages. Nothing for
- * any other host, or when no session is saved. */
+/** Returns saved session Cookie and User-Agent headers for an image on an allowed host. */
 export async function imageSessionHeaders(
   sourceKey: string,
   url: URL,
@@ -248,7 +223,6 @@ function cancelPendingPersist(sourceKey: string): void {
   persistTimers.delete(sourceKey);
 }
 
-/** Writes refreshed cookies waiting on the persist timer now, instead of dropping them. */
 function flushPendingPersist(sourceKey: string): void {
   if (!persistTimers.has(sourceKey)) return;
   cancelPendingPersist(sourceKey);
@@ -289,12 +263,7 @@ async function getStatus(sourceKey: string): Promise<SourceBrowserSessionStatus>
   };
 }
 
-/**
- * Replaces the source's session with what the desktop app captured or the reader pasted.
- * Cookies for hosts outside the source's allowlist are dropped here — the partition also
- * holds whatever third-party sites the page loaded, and those have no business being
- * stored. A body without cookies changes only the User-Agent.
- */
+/** Replaces a source's browser session, filtering cookies to the source's allowed hosts. */
 async function saveSession(
   sourceKey: string,
   body: SourceBrowserSessionBody,
@@ -304,7 +273,6 @@ async function saveSession(
     throw new NotFoundError(`Source not found: ${sourceKey}`);
   }
 
-  // Without cookies only the User-Agent changes: the stored cookies are kept.
   const kept = body.cookies ? null : await getSession(sourceKey);
   if (!body.cookies && !kept) {
     throw new ValidationError('There is no saved session to change; paste the cookie too');
@@ -342,10 +310,7 @@ async function clearSession(sourceKey: string): Promise<void> {
   await sourceBrowserSessionRepository.deleteForSource(sourceKey);
 }
 
-/** Forgets cached sessions (one source's, or all), so the next request reloads from the
- * database. Called when a source is respawned, since an update can change its allowlist.
- * Refreshed cookies not yet saved are written first (the reload waits for them); the
- * reload filters them by the new allowlist. */
+/** Flushes pending cookie writes and clears cached sessions so they reload from DB. */
 export function forgetBrowserSessions(sourceKey?: string): void {
   for (const key of sourceKey === undefined ? [...persistTimers.keys()] : [sourceKey])
     flushPendingPersist(key);
@@ -353,12 +318,7 @@ export function forgetBrowserSessions(sourceKey?: string): void {
   else sessions.clear();
 }
 
-/**
- * The clearance a browser check saved for the site at `url`, for the extension engine
- * (suwayomi/engine/cloudflare-bypass.ts): the cookies sent to that site, from an engine
- * source on the same site, when they include Cloudflare's `cf_clearance` and it hasn't
- * expired. Null when no such check has been passed.
- */
+/** Returns unexpired `cf_clearance` session cookies and User-Agent for an engine site URL, or null. */
 export async function clearanceForSite(
   url: string,
 ): Promise<{ cookies: StoredCookie[]; userAgent: string } | null> {

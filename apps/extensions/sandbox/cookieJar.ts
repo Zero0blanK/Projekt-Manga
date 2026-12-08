@@ -1,17 +1,4 @@
-/**
- * The cookies a sandboxed source's requests carry, held by the trusted parent.
- *
- * A source behind Cloudflare (or a login) needs the cookies a real browser earned, but the
- * sandboxed child must never see them: a hostile bundle could read and exfiltrate a session
- * through any allowlisted host. So the jar lives here, beside the fetch proxy. The proxy
- * adds the matching `Cookie` header to each outbound request and feeds `Set-Cookie` back
- * into the jar, and the child only ever sees responses with `Set-Cookie` removed.
- *
- * Matching follows RFC 6265 closely enough for scraping: host-only vs domain cookies,
- * path prefixes, `Secure`, and expiry. Like a browser, it refuses a cookie scoped to a
- * public suffix (`com`, `co.uk`, `github.io`): one source's allowlist can hold two
- * unrelated sites under the same suffix, and such a cookie would be sent to both.
- */
+// Parent-held cookie jar so sandboxed sources never see or exfiltrate session cookies.
 import { getPublicSuffix } from 'tldts';
 
 export interface StoredCookie {
@@ -19,8 +6,7 @@ export interface StoredCookie {
   value: string;
   /** Lower-case, without a leading dot. */
   domain: string;
-  /** True when the cookie had no Domain attribute: it matches `domain` exactly and no
-   * subdomain. */
+  /** True when the cookie had no Domain attribute (exact host match only). */
   hostOnly: boolean;
   path: string;
   secure: boolean;
@@ -29,14 +15,10 @@ export interface StoredCookie {
   expires?: number;
 }
 
-/** What the jar needs from its owner: the cookies to start with, and somewhere to report
- * changes so they can be persisted. Supplied by the caller because this package cannot
- * import server code. */
+/** Host-supplied cookie/UA store for sandboxed fetches. */
 export interface SandboxBrowserSession {
-  /** Cookie and User-Agent headers for a request to `url`, or null for none. Only called
-   * for URLs that already passed the source's host allowlist. */
+  /** Cookie and User-Agent headers for an allowlisted `url`, or null. */
   headersFor(url: URL): Promise<SandboxSessionHeaders | null> | SandboxSessionHeaders | null;
-  /** `Set-Cookie` values a response from `url` carried. */
   receiveSetCookies(url: URL, setCookies: string[]): Promise<void> | void;
 }
 
@@ -53,17 +35,13 @@ function normalizeDomain(domain: string): string {
   return domain.trim().replace(/^\.+/, '').toLowerCase();
 }
 
-/**
- * Whether `domain` is a public suffix: a name under which unrelated sites register, so no
- * cookie may be scoped to it. Includes private suffixes (`github.io`), as browsers do.
- */
+/** Returns true if `domain` is a public or private suffix (e.g. `com`, `github.io`). */
 export function isPublicSuffix(domain: string): boolean {
   const normalized = normalizeDomain(domain);
   if (!normalized.includes('.')) return true;
   return getPublicSuffix(normalized, { allowPrivateDomains: true }) === normalized;
 }
 
-/** RFC 6265 §5.1.3. */
 export function domainMatches(
   hostname: string,
   cookie: Pick<StoredCookie, 'domain' | 'hostOnly'>,
@@ -73,14 +51,12 @@ export function domainMatches(
   return !cookie.hostOnly && host.endsWith(`.${cookie.domain}`);
 }
 
-/** RFC 6265 §5.1.4. */
 function pathMatches(requestPath: string, cookiePath: string): boolean {
   if (requestPath === cookiePath) return true;
   if (!requestPath.startsWith(cookiePath)) return false;
   return cookiePath.endsWith('/') || requestPath.charAt(cookiePath.length) === '/';
 }
 
-/** RFC 6265 §5.1.4's default-path. */
 function defaultPath(url: URL): string {
   const pathname = url.pathname;
   if (!pathname.startsWith('/')) return '/';
@@ -92,10 +68,7 @@ function isExpired(cookie: StoredCookie, at = nowSeconds()): boolean {
   return cookie.expires !== undefined && cookie.expires <= at;
 }
 
-/**
- * Parses one `Set-Cookie` value received from `url`, or returns null when the cookie must
- * be ignored (malformed, or a Domain attribute the responding host may not set).
- */
+/** Parses a `Set-Cookie` header for `url`, returning null if invalid or disallowed. */
 export function parseSetCookie(header: string, url: URL): StoredCookie | null {
   const [pair, ...attributes] = header.split(';');
   const eq = pair.indexOf('=');
@@ -125,9 +98,7 @@ export function parseSetCookie(header: string, url: URL): StoredCookie | null {
       case 'domain': {
         const domain = normalizeDomain(attrValue);
         if (!domain) break;
-        // A host may only set cookies for itself or a parent domain of itself, and never
-        // for a public suffix (RFC 6265 §5.3 step 5). A host that is itself a suffix
-        // (a site at the root of a private suffix) keeps the cookie to itself.
+        // Refuse cookies scoped to parent public suffixes (RFC 6265 §5.3 step 5).
         if (host !== domain && !host.endsWith(`.${domain}`)) return null;
         if (isPublicSuffix(domain)) {
           if (domain !== host) return null;
@@ -159,14 +130,11 @@ export function parseSetCookie(header: string, url: URL): StoredCookie | null {
     }
   }
 
-  // Max-Age wins over Expires (RFC 6265 §5.3 step 3).
   if (maxAge !== undefined) cookie.expires = nowSeconds() + maxAge;
   else if (expires !== undefined) cookie.expires = expires;
   return cookie;
 }
 
-/** Bounds on what one source's jar may hold, so a host spraying `Set-Cookie` cannot grow
- * the parent's memory (or the stored session) without limit. */
 const MAX_COOKIES = 300;
 const MAX_COOKIE_BYTES = 8192;
 
@@ -178,8 +146,7 @@ export class CookieJar {
     for (const cookie of cookies) this.put(cookie);
   }
 
-  /** Stores (or, when already expired, deletes) a cookie, replacing any with the same
-   * name, domain and path. Returns true when the jar changed. */
+  /** Stores or expires a cookie by (name, domain, path). Returns true if the jar changed. */
   put(cookie: StoredCookie): boolean {
     if (cookie.name.length + cookie.value.length > MAX_COOKIE_BYTES) return false;
     const normalized = { ...cookie, domain: normalizeDomain(cookie.domain) };
@@ -203,7 +170,7 @@ export class CookieJar {
     return true;
   }
 
-  /** Applies `Set-Cookie` values received from `url`. Returns true when the jar changed. */
+  /** Applies `Set-Cookie` headers from `url`. Returns true if the jar changed. */
   setCookies(url: URL, headers: string[]): boolean {
     let changed = false;
     for (const header of headers) {
@@ -213,8 +180,7 @@ export class CookieJar {
     return changed;
   }
 
-  /** The `Cookie` header value for a request to `url`, or undefined when nothing
-   * matches. Longer paths first, as browsers send them. */
+  /** Returns the `Cookie` header value for `url`, ordered longest-path first. */
   cookieHeader(url: URL): string | undefined {
     const at = nowSeconds();
     const matching = this.cookies
@@ -230,20 +196,14 @@ export class CookieJar {
     return matching.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ');
   }
 
-  /** Unexpired cookies, for persisting. */
+  /** Returns a copy of all unexpired cookies for persistence. */
   toJSON(): StoredCookie[] {
     const at = nowSeconds();
     return this.cookies.filter((cookie) => !isExpired(cookie, at)).map((cookie) => ({ ...cookie }));
   }
 }
 
-/**
- * Cloudflare's interstitial ("Just a moment…", a managed challenge or Turnstile) as seen
- * by a non-browser client. Header first: `cf-mitigated: challenge` is what Cloudflare sets
- * on exactly these responses. The body markers are a fallback for older challenge pages,
- * and only count on a 403/503 served by Cloudflare, so an ordinary page that happens to
- * mention "just a moment" is never mistaken for one.
- */
+/** Returns true if the response is a Cloudflare interstitial or Turnstile challenge. */
 export function isCloudflareChallenge(
   status: number,
   headers: Headers,

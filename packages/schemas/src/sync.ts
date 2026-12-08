@@ -2,11 +2,6 @@ import { z } from 'zod';
 import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import { SHELF_STATUSES } from './library.js';
 
-/** A device pushes only the rows it changed since its last successful push, one array
- * per domain, all optional (a device with nothing new for a domain just omits it). Every
- * row carries its own `updated_at` — the server never trusts wall-clock arrival order,
- * only this client-reported timestamp, to decide the merge outcome. */
-
 const libraryRowSchema = z.object({
   manga_id: z.string().min(1),
   deleted_at: z.string().datetime().nullable(),
@@ -22,8 +17,6 @@ const mangaStateRowSchema = z.object({
   updated_at: z.string().datetime(),
 });
 
-/** Chapters are named by the source's key within their title, not by row id: a device can
- * read a chapter before it has ever pulled that title, and each side keeps its own rows. */
 const chapterRef = {
   source: z.string().min(1).max(255),
   manga_slug: z.string().min(1).max(512),
@@ -38,21 +31,16 @@ const chapterStateFields = {
   updated_at: z.string().datetime(),
 };
 
-/** A chapter's state, named by key. Clients from before keys name the chapter by the
- * server's row id instead (`chapter_id`); the server looks that row up, so an older
- * desktop's push still applies until it updates. */
+// Accept legacy `chapter_id` rows alongside `chapterRef` for older desktop clients.
 const chapterStateRowSchema = z.union([
   z.object({ ...chapterRef, ...chapterStateFields }),
   z.object({ chapter_id: z.string().min(1).max(512), ...chapterStateFields }),
 ]);
 
-/** Categories are referenced by name, not id — the pushing device may have created one
- * locally that the server has never seen, so the sync service resolves it via
- * find-or-create in the account's own list before recording the assignment. */
+// Categories are matched by name+kind because devices may create them locally before syncing.
 const mangaCategoryRowSchema = z.object({
   manga_id: z.string().min(1),
   category_name: z.string().trim().min(1).max(255),
-  /** What kind of category this assignment targets; older desktop builds omit it (manga). */
   category_kind: z.enum(CONTENT_KIND_VALUES).default('manga'),
   deleted_at: z.string().datetime().nullable(),
   updated_at: z.string().datetime(),
@@ -66,8 +54,7 @@ const historyRowSchema = z.object({
   source_manga_id: z.string().min(1).nullable().optional(),
   title: z.string().max(1000).nullable(),
   thumbnail_url: z.string().nullable(),
-  // Null for a title-level entry. Older clients send the chapter's row id as
-  // `chapter_id` instead; the server translates it.
+  // Null for title-level entries; legacy clients send `chapter_id` instead.
   source_chapter_key: chapterRef.source_chapter_key.nullable().default(null),
   chapter_id: z.string().min(1).max(512).nullable().optional(),
   read_at: z.string().datetime(),

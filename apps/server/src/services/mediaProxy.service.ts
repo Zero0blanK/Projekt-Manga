@@ -2,23 +2,9 @@ import crypto from 'node:crypto';
 import type { EpisodeStreams } from '@projekt-manga/types';
 import { rewritePlaylistCodecsForCompat } from './audioTranscode.service.js';
 
-/**
- * Signed tickets for the media proxy (`GET /api/source/media-proxy?t=`).
- *
- * The image proxy fetches any public URL because covers come from everywhere. Video can't
- * work that way: a stream is gigabytes, so an open relay would be a free bandwidth
- * service. Instead the proxy fetches only URLs this server signed, which are the stream and
- * subtitle URLs a source returned and the URIs inside playlists the proxy itself served.
- * The headers the source asked for (Referer, Origin) ride inside the ticket, so a browser
- * can neither see nor change them.
- *
- * shortcut: the key is per process, so tickets die with a restart and the player has to
- * re-request the episode's streams. Persist the key if that turns out to annoy anyone.
- */
+// Per-process HMAC key; tickets expire on server restart.
 const KEY = crypto.randomBytes(32);
-/** Long enough to watch a long film with pauses; the player re-requests streams after. */
 export const MEDIA_TICKET_TTL_MS = 8 * 60 * 60 * 1000;
-/** The only source-provided headers forwarded upstream. Everything else is the server's own. */
 const FORWARDED_HEADERS: Record<string, string> = {
   referer: 'Referer',
   origin: 'Origin',
@@ -39,9 +25,7 @@ export interface MediaTicket {
   kind: MediaTicketKind;
   headers: Record<string, string>;
   audio?: 'compat';
-  /** Separate audio renditions paired with a video-only HLS playlist. */
   audioTracks?: MediaTicketAudioTrack[];
-  /** Present on segment tickets when server-side AES-128 decryption is needed for compat audio. */
   aesKeyUrl?: string;
   aesIvHex?: string;
   expiresAt: number;
@@ -56,7 +40,7 @@ export function forwardedHeaders(
   const out: Record<string, string> = {};
   for (const [name, value] of Object.entries(headers ?? {})) {
     const canonical = FORWARDED_HEADERS[name.toLowerCase()];
-    // Header values with line breaks or NUL bytes would split the upstream request.
+    // Reject CR/LF/NUL to prevent HTTP header injection.
     if (canonical && typeof value === 'string' && !/[\r\n\0]/.test(value)) {
       const trimmed = value.trim();
       if (trimmed) out[canonical] = trimmed;
@@ -75,7 +59,7 @@ export function createMediaTicket(
   return `${payload}.${sign(payload)}`;
 }
 
-/** The ticket, or null when it was not signed here, was altered or has expired. */
+/** Verifies and decodes a signed media ticket, returning null if invalid or expired. */
 export function readMediaTicket(token: string, now = Date.now()): MediaTicket | null {
   const [payload, signature, extra] = token.split('.');
   if (!payload || !signature || extra !== undefined) return null;
@@ -90,10 +74,9 @@ export function readMediaTicket(token: string, now = Date.now()): MediaTicket | 
   }
 }
 
-/** The proxy's own path for a ticket, relative to the API root. */
 export const mediaProxyPath = (token: string) => `/api/source/media-proxy?t=${token}`;
 
-/** A source's streams with every URL replaced by a signed proxy path. */
+/** Rewrites all stream and subtitle URLs in `result` to signed media-proxy paths. */
 export function proxiedEpisodeStreams(sourceId: string, result: EpisodeStreams): EpisodeStreams {
   let defaultSubtitleHeaders: Record<string, string> = {};
   for (const stream of result.streams) {
@@ -105,8 +88,7 @@ export function proxiedEpisodeStreams(sourceId: string, result: EpisodeStreams):
   }
   return {
     streams: result.streams.map(({ url, type, quality, headers, audioTracks }) => {
-      // Signed local torrent proxy paths already enforce HMAC verification, TorrServer auth,
-      // and Range streaming without exposing private URLs through the public-only media proxy.
+      // Signed local torrent proxy paths already enforce HMAC auth and TorrServer access.
       if (url.startsWith('/api/torrents/stream/')) {
         return {
           url,
@@ -157,14 +139,12 @@ export function proxiedEpisodeStreams(sourceId: string, result: EpisodeStreams):
           }),
         ),
         lang,
-        // The proxy serves every subtitle as WebVTT, the only format <track> plays.
         format: 'vtt' as const,
       };
     }),
   };
 }
 
-// A byte-order mark some hosts put before the first line.
 const LEADING_BOM = new RegExp('^' + String.fromCharCode(0xfeff));
 
 export const isPlaylist = (prefix: Buffer) =>
@@ -174,11 +154,7 @@ function escapeHlsQuotedValue(value: string): string {
   return value.replace(/[\r\n"]/g, ' ').trim() || 'Audio';
 }
 
-/**
- * Builds an HLS master playlist that pairs a video-only variant playlist (`parent.url`)
- * with one or more external audio rendition playlists (`parent.audioTracks`). Each child
- * URI is a signed proxy ticket inheriting headers and `audio=compat` without `audioTracks`.
- */
+/** Synthesizes an HLS master playlist pairing a video playlist with external audio renditions. */
 export function synthesizeDemuxedMasterPlaylist(parent: MediaTicket, audioCompat = false): string {
   const compat = audioCompat || parent.audio === 'compat';
   const tracks = parent.audioTracks ?? [];
@@ -258,16 +234,7 @@ function formatHlsIvHex(explicitIv: string | undefined, sequence: number): strin
   return BigInt(Math.max(0, sequence)).toString(16).padStart(32, '0');
 }
 
-/**
- * Points every URI in an HLS playlist back at the proxy: plain URI lines (variants,
- * segments) and `URI="..."` attributes (keys, init maps, alternate renditions). Each gets
- * its own ticket carrying the parent's source and headers. The paths are relative to the
- * playlist's own proxy URL, so they resolve whatever origin the API is served from.
- *
- * When `audioCompat` is enabled on an AES-128 media playlist, the server decrypts each
- * segment before transcoding its audio to MP3, embedding `aesKeyUrl`/`aesIvHex` inside
- * each segment's signed ticket and stripping `#EXT-X-KEY:METHOD=AES-128`.
- */
+/** Rewrites all URIs in an HLS playlist to signed proxy tickets (and handles AES-128 for `audioCompat`). */
 export function rewritePlaylist(
   text: string,
   baseUrl: string,
@@ -450,7 +417,7 @@ function assToWebVtt(body: string): string {
   return `WEBVTT\n\n${cues.map((cue) => `${cue.start} --> ${cue.end}\n${cue.text}`).join('\n\n')}`;
 }
 
-/** WebVTT from WebVTT, SRT, or ASS/SSA subtitles. */
+/** Converts WebVTT, SRT, or ASS/SSA subtitle text to WebVTT. */
 export function toWebVtt(text: string): string {
   const body = text.replace(LEADING_BOM, '').replace(/\r\n?/g, '\n');
   if (body.startsWith('WEBVTT')) return body;
@@ -467,8 +434,7 @@ const SAFE_MEDIA_TYPES = new Set([
   'text/vtt',
 ]);
 
-/** Upstream content types the proxy repeats; anything else is served as opaque bytes so a
- * hostile host can't get HTML or script rendered on the API's origin. */
+/** Allowlists safe media MIME types; falls back to `application/octet-stream` to prevent XSS. */
 export function safeMediaContentType(value: unknown): string {
   const type = typeof value === 'string' ? value.split(';')[0].trim().toLowerCase() : '';
   if (/^(video|audio)\/[a-z0-9.+-]+$/.test(type)) return type;

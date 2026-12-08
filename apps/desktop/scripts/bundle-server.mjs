@@ -1,39 +1,9 @@
-/**
- * Bundles the API into a few files for the desktop installer.
- *
- * The staged server used to be tsc's output (hundreds of files) beside a full production
- * `npm install` (thousands more). Every one of them is read on start, and on the first start
- * after an update antivirus scans each freshly written file as it is first opened, which
- * made that start take over ten seconds. One bundle is one file to scan.
- *
- *   dist/server.js     a few lines: turns on source maps, then imports app.mjs
- *   dist/app.mjs       the API and every pure-JavaScript package it uses
- *   dist/app.mjs.map   so stack traces in logs and diagnostic reports name src/ files
- *
- * Some packages stay in node_modules, loaded at run time (EXTERNAL below):
- *   - the extension sandbox, which forks its runner from its own folder;
- *   - Prisma's client, which loads the client generated into node_modules/.prisma and its
- *     query engine files by path;
- *   - packages with native binaries (libsql, sharp, bcrypt);
- *   - packages that read their own files by path (swagger-ui-dist's assets).
- *
- * The staged package.json is rewritten to depend on just those, so `npm install` in the
- * staging folder installs nothing the bundle already contains.
- *
- * Adding a package to the server later: if the build fails here, the message says which
- * list to add it to.
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { builtinModules } from 'node:module';
 import * as esbuild from 'esbuild';
 
-/**
- * Loaded from node_modules at run time instead of bundled, with why.
- *
- * Matched against the package name of every import, so subpaths (`@prisma/client/runtime`)
- * follow their package.
- */
+/** Packages left external in node_modules at runtime (native binaries, path-based loaders, sandbox). */
 export const EXTERNAL = {
   '@projekt-manga/extensions':
     'The sandbox forks dist/sandbox/runner.js from beside its own module; the root entry is optional and loaded lazily by the health route.',
@@ -53,14 +23,7 @@ export const EXTERNAL = {
   'swagger-ui-dist': 'Serves its assets from its own folder (absolute-path.js uses __dirname).',
 };
 
-/**
- * Bundled packages that mention their own location (`__dirname`, `__filename` or
- * `import.meta.url`), each checked to work from inside the bundle, with why.
- *
- * A package that reads its own files by path breaks when bundled, and nothing fails until
- * that code runs on a user's machine. So any bundled package mentioning its location must
- * be reviewed and listed here, or listed in EXTERNAL instead.
- */
+/** Bundled packages audited to ensure `__dirname`/`__filename`/`import.meta.url` usage is safe. */
 export const BUNDLED_LOCATION_USERS = {
   '@projekt-manga/server':
     'docs.route.ts finds openapi.yaml from either layout; server.ts and migrate.ts resolve the package root, which is the same from dist/app.mjs as from dist/server.js.',
@@ -70,13 +33,11 @@ export const BUNDLED_LOCATION_USERS = {
 
 const BUILTINS = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 
-/** The package name of a bare specifier ("@scope/pkg/sub" -> "@scope/pkg"). */
 export function packageOf(specifier) {
   const parts = specifier.split('/');
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
-/** The package an input file of the bundle belongs to, or null for the server's own code. */
 function packageOfInput(file) {
   const normal = file.replace(/\\/g, '/');
   const index = normal.lastIndexOf('node_modules/');
@@ -87,12 +48,7 @@ function packageOfInput(file) {
   return null;
 }
 
-/**
- * Builds dist/app.mjs and dist/server.js into `outDir` from the server's sources.
- *
- * Returns the external packages the bundle imports, so the caller can install exactly
- * those.
- */
+/** Bundles the API server into `outDir` and returns the external package names it imports. */
 export async function bundleServer({ serverDir, outDir }) {
   const appFile = path.join(outDir, 'app.mjs');
   let result;
@@ -104,21 +60,13 @@ export async function bundleServer({ serverDir, outDir }) {
       platform: 'node',
       format: 'esm',
       target: 'node25',
-      // No `conditions` or `mainFields` overrides: esbuild's defaults pick a package's
-      // `require` build for a require() call and its `import` build for an import, as Node
-      // does. Forcing `import` everywhere handed router's require('is-promise') the ESM
-      // build, a namespace object rather than a function, and every request failed.
+      // Keep default conditions/mainFields so require('is-promise') resolves its CJS entry.
       external: Object.keys(EXTERNAL).flatMap((name) => [name, `${name}/*`]),
-      // Bundled CommonJS packages call require() for Node's own modules, which an ES
-      // module does not have.
       banner: {
         js: "import { createRequire as __pmCreateRequire } from 'node:module'; const require = __pmCreateRequire(import.meta.url);",
       },
       sourcemap: 'linked',
-      // Names and lines are what a stack trace needs; the sources themselves would more than
-      // double the map for nothing a user's log uses.
       sourcesContent: false,
-      // Keeps class and function names in stack traces and error messages.
       keepNames: true,
       metafile: true,
       logLevel: 'silent',
@@ -159,10 +107,7 @@ export async function bundleServer({ serverDir, outDir }) {
     );
   }
 
-  // esbuild names sources relative to the output folder, which on a user's machine Node
-  // would resolve against the install folder into a path that never existed there. Named
-  // from the repository root instead, a stack frame reads
-  // `projekt-manga:///apps/server/src/server.ts:164:7`, with no build-machine path in it.
+  // Rewrite source map paths relative to repo root so stack traces omit build-machine paths.
   const mapFile = `${appFile}.map`;
   const map = JSON.parse(fs.readFileSync(mapFile, 'utf-8'));
   const repoRoot = path.resolve(serverDir, '..', '..');
@@ -179,9 +124,7 @@ export async function bundleServer({ serverDir, outDir }) {
     }
   }
 
-  // A loader, so source maps are on before the bundle is parsed. `process.setSourceMapsEnabled`
-  // only applies to modules loaded after it, and a flag on the command line would depend on
-  // every launcher (the supervisor, scripts, a user's own `node dist/server.js`) passing it.
+  // Enable source maps in-process before importing app.mjs so callers need no CLI flag.
   fs.writeFileSync(
     path.join(outDir, 'server.js'),
     [

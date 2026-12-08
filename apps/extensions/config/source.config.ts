@@ -1,14 +1,3 @@
-/**
- * Source configuration module for Projekt Manga extension.
- * Provides functions to create source configurations with built-in anti-detection features,
- * including dynamic base URL management and request header customization.
- *
- * There are no bundled sources: every source is installed at runtime from a repository
- * (see `sandboxedSourceRegistry.service.ts`) and runs sandboxed, with its rate limit
- * declared in its manifest. The per-source registry here covers only the two placeholder
- * entries below; the generic knobs (`getBrowserFallbackTimeoutMs`, circuit breaker
- * thresholds) are source-independent and used by the anti-detection stack.
- */
 import { createReqConfig } from './req.config.js';
 
 const DEFAULT_TIMEOUT_MS = 20000;
@@ -43,7 +32,6 @@ const SOURCE_DEFAULTS = {
 
 type SourceName = keyof typeof SOURCE_DEFAULTS;
 
-/** Every source name this config layer knows about (all placeholders). */
 export function getKnownSourceNames(): string[] {
   return Object.keys(SOURCE_DEFAULTS);
 }

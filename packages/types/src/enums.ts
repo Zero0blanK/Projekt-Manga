@@ -1,20 +1,4 @@
-/**
- * The closed value sets that used to be Prisma enums.
- *
- * SQLite has no enum type, so `schema.prisma` declares these columns as `String`. Left at
- * that, every one of them would silently widen to `string` throughout the server —
- * `shelf_status` could be assigned `"REEDING"` and nothing would complain until a tracker
- * sync produced nonsense. These unions put the compile-time check back; the matching Zod
- * schemas in `packages/schemas` put the runtime check back at the boundary.
- *
- * The `*_VALUES` arrays are the single source of truth: the union is derived from the
- * array, so adding a value in one place cannot leave the other behind. They also give the
- * runtime something to validate against, which a bare type cannot.
- *
- * These strings are persisted, so they are not free to rename — a change here is a data
- * migration, exactly as an enum change was.
- */
-
+/** Persisted string enums (stored as `String` in SQLite); renaming values requires a data migration. */
 export const MANGA_STATUS_VALUES = [
   'ONGOING',
   'COMPLETED',
@@ -57,15 +41,12 @@ export type TrackerService = (typeof TRACKER_SERVICE_VALUES)[number];
 export const NOTIFICATION_CHANNEL_KIND_VALUES = ['ntfy', 'discord', 'telegram', 'webhook'] as const;
 export type NotificationChannelKind = (typeof NOTIFICATION_CHANNEL_KIND_VALUES)[number];
 
-/** What a title or source serves. Stored on `mangas.kind` and `installed_extensions.kind`. */
 export const CONTENT_KIND_VALUES = ['manga', 'anime'] as const;
 export type ContentKind = (typeof CONTENT_KIND_VALUES)[number];
 
 export const TRANSLATE_PROVIDER_VALUES = ['libretranslate', 'deepl'] as const;
 export type TranslateProvider = (typeof TRANSLATE_PROVIDER_VALUES)[number];
 
-/** Narrowing helper for the many places that read one of these back out of the database,
- * where the column's type is now only `string`. */
 function isMember<T extends readonly string[]>(values: T, value: unknown): value is T[number] {
   return typeof value === 'string' && (values as readonly string[]).includes(value);
 }

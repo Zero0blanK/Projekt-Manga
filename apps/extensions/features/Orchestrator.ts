@@ -1,5 +1,3 @@
-/** Coordinates all anti-detection components. */
-
 import {
   AntiDetectionConfig,
   BrowserFingerprint,
@@ -80,18 +78,8 @@ export class AntiDetectionOrchestrator {
   }
 
   /**
-   * Initialize with custom config.
-   *
-   * `shutdown()` flushes sessions and logs to disk asynchronously and must finish before
-   * the replacement is built: the new SessionManager reads the sessions.json the old one is
-   * still writing, and interleaving corrupts or drops session state.
-   *
-   * Only the orchestrator is replaced. The managers it wires up (ProxyManager,
-   * UserAgentManager, FingerprintManager, SessionManager, HumanBehavior, DetectionLogger)
-   * are process-wide singletons that `shutdown()` does not reset, and their `getX(config)`
-   * getters ignore a new config once built. To apply new config, call the matching
-   * `resetX()` first (`resetProxyManager`, `resetUserAgentManager`,
-   * `resetFingerprintManager`, `resetSessionManager`, `resetHumanBehavior`, `resetLogger`).
+   * Re-initializes the orchestrator after awaiting the previous instance's shutdown flush.
+   * Underlying manager singletons are not reset automatically; call their `reset*()` helpers first.
    */
   static async initialize(config: AntiDetectionConfig): Promise<AntiDetectionOrchestrator> {
     if (AntiDetectionOrchestrator.instance) {
@@ -142,10 +130,7 @@ export class AntiDetectionOrchestrator {
     await this.sessionLoadPromise;
   }
 
-  /**
-   * Reports a successful request. Pass the elapsed request time so the 'fastest' proxy
-   * rotation strategy has data to select on.
-   */
+  /** Reports a successful request; `responseTimeMs` feeds the `'fastest'` proxy strategy. */
   reportSuccess(context: AntiDetectionContext, responseTimeMs: number = 0): void {
     if (context.proxy) {
       this.proxyManager.reportSuccess(context.proxy.url, responseTimeMs);
@@ -341,9 +326,7 @@ export class AntiDetectionOrchestrator {
     return this.initialized;
   }
 
-  /**
-   * Resets the singleton (for testing). Awaits the shutdown flush, as `initialize` does.
-   */
+  /** Resets the singleton after flushing shutdown state. */
   static async reset(): Promise<void> {
     if (AntiDetectionOrchestrator.instance) {
       await AntiDetectionOrchestrator.instance.shutdown();

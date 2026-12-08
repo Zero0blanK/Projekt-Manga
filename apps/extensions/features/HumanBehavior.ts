@@ -1,5 +1,3 @@
-/** Random delays and human-like interaction patterns to avoid detection. */
-
 import { DelayConfig } from '../config/anon.config.js';
 import { getLogger } from './DetectionLogger.js';
 
@@ -21,9 +19,6 @@ export class HumanBehavior {
     return num * stdDev + mean;
   }
 
-  /**
-   * Get randomized delay within range using gaussian distribution
-   */
   getRandomizedDelay(min: number, max: number): number {
     const mean = (min + max) / 2;
     const stdDev = (max - min) / 4;
@@ -82,13 +77,8 @@ export class HumanBehavior {
     return this.requestTimestamps.filter((ts) => ts > oneMinuteAgo).length;
   }
 
-  /**
-   * Simulate human-like scroll behavior on a page
-   * @param page Puppeteer or Playwright page
-   */
   async humanScroll(page: { evaluate: (fn: () => Promise<void>) => Promise<void> }): Promise<void> {
     await page.evaluate(async () => {
-      // Runs in the page, not in Node.
       const totalHeight = document.body.scrollHeight;
       const viewportHeight = window.innerHeight;
       let scrolled = 0;
@@ -102,9 +92,6 @@ export class HumanBehavior {
     });
   }
 
-  /**
-   * Simulate human-like mouse movement (Puppeteer-specific)
-   */
   async humanMouseMove(
     page: {
       mouse: {
@@ -125,7 +112,6 @@ export class HumanBehavior {
 
     for (let i = 0; i <= steps; i++) {
       const progress = i / steps;
-      // Slight sinusoidal curve so the path isn't a straight line.
       const curve = Math.sin(progress * Math.PI) * 20;
 
       const x = startX + (targetX - startX) * progress + curve;
@@ -136,9 +122,6 @@ export class HumanBehavior {
     }
   }
 
-  /**
-   * Simulate human-like typing with variable delays
-   */
   async humanType(
     page: {
       type: (selector: string, text: string, options?: { delay: number }) => Promise<void>;

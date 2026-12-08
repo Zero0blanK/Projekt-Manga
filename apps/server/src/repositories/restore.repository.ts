@@ -13,7 +13,7 @@ import { foldReadingProgress } from '../utils/readingProgress.js';
 
 const LOOKUP_CHUNK_SIZE = 200;
 const INSERT_CHUNK_SIZE = 50;
-/** 17 bound values a row, well under SQLite's 32766 per statement. */
+// 17 bound values per row, well under SQLite's 32766 parameter limit.
 const CHAPTER_INSERT_CHUNK_SIZE = 500;
 
 type ExistingRestoreChapter = {
@@ -37,11 +37,7 @@ type RestoredChapterRow = Omit<
   'release_date' | 'fetched_at' | 'created_at' | 'updated_at'
 > & { release_date: Date | null };
 
-/**
- * Inserts restored chapters with parameterised multi-row INSERTs. A backup can hold 50,000
- * chapters, and `createMany` spends most of a restore's time building its queries; this
- * writes the same rows (Prisma's defaults, both timestamps now) in a fraction of it.
- */
+// Raw multi-row INSERT avoids Prisma createMany overhead on large (50k+ chapter) restores.
 async function insertChapters(tx: Prisma.TransactionClient, rows: RestoredChapterRow[]) {
   const now = new Date();
   for (const group of chunks(rows, CHAPTER_INSERT_CHUNK_SIZE)) {
@@ -68,12 +64,10 @@ function mangaKey(source: string, slug: string): string {
   return `${source}\0${slug}`;
 }
 
-/** A chapter as backups name it: the source's key within its title. */
 function chapterKey(source: string, slug: string, key: string): string {
   return `${source}\0${slug}\0${key}`;
 }
 
-/** Backups written before chapters had their own key carried it as `chapter_id`. */
 function historyChapterKey(row: {
   source_chapter_key?: string | null;
   chapter_id?: string | null;
@@ -85,17 +79,8 @@ function historyKey(row: { source: string; manga_slug: string }, key: string | n
   return `${row.source}\0${row.manga_slug}\0${key ?? ''}`;
 }
 
-/** Stored chapters for the given title-scoped keys, in bounded queries. */
 type BackupTitle = ReplaceBackupBody['manga'][number];
 
-/**
- * A backed-up title as the shared catalog should store it.
- *
- * An export reads titles through the details endpoint, which lays the owner's edits over the
- * catalog, so an edited entry's title/author/description/status are the edited values. Its
- * `override.original` carries the catalog's own; restoring those keeps an edit out of the
- * shared row, and the edit itself goes back into manga_overrides afterwards.
- */
 function catalogEntry<T extends Pick<BackupTitle, 'title' | 'author' | 'description' | 'status'>>(
   entry: T & { override?: BackupTitle['override'] },
 ): T {
@@ -300,8 +285,7 @@ export async function previewBackupConflicts(input: PreviewBackupBody, userId?: 
   };
 }
 
-/** All account-visible replacement writes share one SQLite transaction. Catalog rows are
- * retained because another account, a download, or a source-only read may reference them. */
+/** Restores backup data in a single SQLite transaction, retaining shared catalog rows. */
 export async function replaceBackup(
   input: ReplaceBackupBody,
   userId?: string,
@@ -341,8 +325,7 @@ export async function replaceBackup(
         await tx.history.deleteMany({ where: { user_id: null } });
       }
       if (replacing) {
-        // A custom cover is a file a backup does not carry, so it survives a replace;
-        // every text edit is replaced by the backup's.
+        // Preserve custom cover files (not carried in backups) while resetting text overrides.
         await tx.manga_override.updateMany({
           where: { user_id: userId ?? null },
           data: { title: null, author: null, description: null, status: null, anilist_id: null },
@@ -350,10 +333,8 @@ export async function replaceBackup(
         await tx.manga_override.deleteMany({
           where: { user_id: userId ?? null, cover_path: null },
         });
-        // Linked sources are replaced by the backup's.
         await tx.manga_link.deleteMany({ where: { user_id: userId ?? null } });
-        // Only clear categories when the backup actually carries a categories block
-        // (older backups and Mihon/Tachiyomi imports omit it).
+        // Clear categories only when the backup explicitly includes a categories block.
         if (backup.categories !== undefined) {
           if (userId) {
             await tx.user_manga_category.deleteMany({ where: { user_id: userId } });
@@ -379,8 +360,7 @@ export async function replaceBackup(
         onProgress?.(++progressCompleted, progressTotal, phase);
       onProgress?.(0, progressTotal, 'Preparing restore');
 
-      // Resolve identities in bounded queries before the per-row writes. This reduces
-      // SQLite round trips while staying below its common bound-parameter limit.
+      // Batch-resolve manga identities before per-row writes to stay under SQLite parameter limits.
       const mangaIdentities = new Map<string, { source: string; slug: string }>();
       for (const entry of backup.manga) {
         mangaIdentities.set(mangaKey(entry.source, entry.slug), {
@@ -628,10 +608,6 @@ export async function replaceBackup(
           };
           const key = chapterKey(entry.source, entry.slug, backupChapterKey(chapter));
           const existing = existingChapterByKey.get(key);
-          // A replace starts from cleared state, so the backup's is the state. A merge keeps
-          // what this library already has and adds the backup's on top: the further page,
-          // read if either says read. Overwriting turned read chapters unread when a title
-          // outside the library had been read here.
           const mergedState =
             !replacing && existing
               ? foldReadingProgress(existing, chapter)
@@ -641,8 +617,6 @@ export async function replaceBackup(
                   last_page_read: chapter.last_page_read,
                 };
           const restoredState = !userId ? mergedState : {};
-          // Row ids are this server's own: a backup's ids belong to the server or device
-          // that wrote it, so a new row always gets a fresh one.
           const id = existing?.id ?? createId();
           const pendingInsertIndex = pendingChapterIndexByKey.get(key);
           if (pendingInsertIndex !== undefined) {
@@ -706,10 +680,6 @@ export async function replaceBackup(
       }
       const userChapterStateRows = [...userChapterStateByChapterId.values()];
       await insertChapters(tx, chapterCreateRows);
-      // A replace cleared this account's chapter state above. A merge may meet rows that
-      // are already there: a title read from a source, or removed from the library (which
-      // keeps its reading). Inserting those failed on the unique key and rolled the whole
-      // restore back, so they are combined instead: the further page, read if either is.
       const existingUserChapterState = new Map<
         string,
         { is_read: boolean; is_bookmark: boolean; last_page_read: number }
@@ -771,10 +741,6 @@ export async function replaceBackup(
           });
         }
       }
-      // As with chapter state: a merge may meet a title's state row that outlived its
-      // removal from the library (an account's, or the anonymous library's once an account
-      // had tracked the title). The backup's state is applied to it rather than inserted
-      // beside it, keeping a bookmark either side set.
       if (userId) {
         const existingIds = new Set<string>();
         if (!replacing) {
@@ -849,7 +815,7 @@ export async function replaceBackup(
           status: edit.status && isMangaStatus(edit.status) ? edit.status : null,
           anilist_id: edit.anilist_id ?? null,
         };
-        // Merging keeps an edit made here since the backup; only unset fields are filled.
+        // Preserve local edits when merging; only fill unset fields.
         const current = replacing
           ? null
           : await mangaOverrideRepository.find(mangaId, userId ?? null, tx);
@@ -868,10 +834,7 @@ export async function replaceBackup(
           tx,
         );
       }
-      // Linked sources, after every title is in place. A linked title the server no longer
-      // has comes back as a catalog row outside the library (its chapters arrive with the
-      // next library update). A link the rules refuse (a chain, a title already linked
-      // elsewhere when merging) is left out rather than failing the restore.
+      // Recreate linked sources after titles exist, skipping invalid links on merge.
       for (const entry of backup.manga) {
         const primaryId = idMap.get(entry.id);
         if (!primaryId || !entry.links?.length) continue;
@@ -1068,14 +1031,7 @@ export async function replaceBackup(
   );
 }
 
-/**
- * How long one restore's transaction may run before it is rolled back.
- *
- * A fixed two minutes failed large restores every time they were retried: restoring a
- * backup onto the server it came from updates every row it already has, a few database
- * round trips each. The allowance grows with the backup instead, from two minutes, at
- * a generous 10 ms per row, and is capped so a stuck restore still ends.
- */
+/** Scales transaction timeout with backup size (2–30 min) so large restores aren't rolled back prematurely. */
 export function restoreTimeoutMs(backup: Pick<ReplaceBackupBody, 'manga' | 'library' | 'history'>) {
   const rows =
     backup.manga.length +

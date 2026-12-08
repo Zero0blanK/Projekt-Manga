@@ -165,6 +165,47 @@ describe('an anime engine source', () => {
     expect(result.streams[0].url).toMatch(new RegExp(`^/api/torrents/stream/${hash}/2\\?t=`));
   });
 
+  it('refuses a torrent whose file list has no video', async () => {
+    if (source.kind !== 'anime') throw new Error('not anime');
+    const hash = 'cd'.repeat(20);
+    torr.connection.mockReturnValueOnce({ url: 'http://torr' });
+    torr.add.mockResolvedValueOnce({ hash, files: [{ index: 1, path: 'x.rar', length: 9 }] });
+    engine.mockResolvedValueOnce(
+      answer([{ url: `magnet:?xt=urn:btih:${hash}&index=0`, quality: 'q', headers: {} }]),
+    );
+    await expect(source.fetchEpisodeStreams(encodeKey('/view/2'))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('gives a long episode URL a short key that maps back', async () => {
+    const long = `magnet:?xt=urn:btih:${'ef'.repeat(20)}${'&tr=udp%3A%2F%2Ftracker'.repeat(40)}`;
+    engine.mockResolvedValueOnce(answer([{ url: long, name: 'Ep', episodeNumber: 1 }]));
+    const [episode] = await source.fetchChapters(encodeKey('/view/3'));
+    expect(episode.id).toMatch(/^~/);
+    expect(episode.id.length).toBeLessThanOrEqual(512);
+
+    if (source.kind !== 'anime') throw new Error('not anime');
+    engine.mockResolvedValueOnce(answer([{ url: 'https://v/1.mp4', quality: 'q', headers: {} }]));
+    await source.fetchEpisodeStreams(episode.id);
+    expect(sent().body).toEqual({ url: long });
+
+    await expect(source.fetchEpisodeStreams('~unknown')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('falls back to the listing title when the details page has none', async () => {
+    engine.mockResolvedValueOnce(
+      answer({ animes: [{ url: '/view/9', title: 'Real' }], hasNextPage: false }),
+    );
+    await source.fetchMangaPage!('popular');
+    engine
+      .mockResolvedValueOnce(answer({ url: '/view/9', title: '' }))
+      .mockResolvedValueOnce(answer([]));
+    expect((await source.fetchMangaDetails(encodeKey('/view/9'))).title).toBe('Real');
+  });
+
   it('reports an engine that is down as a network failure', async () => {
     engine.mockRejectedValueOnce(new TypeError('fetch failed'));
     await expect(source.fetchChapters(encodeKey('/a'))).rejects.toMatchObject({

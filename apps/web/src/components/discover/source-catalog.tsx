@@ -46,31 +46,13 @@ import {
   type ExtensionSecondaryAction,
 } from '@/components/media';
 
-/**
- * Installing and removing sources, on the page where they get used.
- *
- * This sits under the browse grid rather than in Settings so that adding and using a
- * source happen on one screen over one copy of the data. Settings owns only the
- * repository URLs, which really are configuration.
- */
-
 function errorMessage(error: unknown, fallback: string): string {
-  // ApiError carries the server's own wording — "already installed from this repository",
-  // "needs extension API version 2", "does not match the checksum in its listing" — all of
-  // which say more than any message this component could write. It follows what failed,
-  // so a bare server error still says which source and which action.
-  // An ended sign-in or a bare server status is put in words (lib/load-error.ts).
   const detail = describeLoadError(error);
   return detail ? `${fallback.replace(/\.$/, '')}: ${detail}` : fallback;
 }
 
-/** Where a row sits on the page: Updates, Installed or Available. */
 type SectionLabel = 'Updates' | 'Installed' | 'Available';
 
-/**
- * One row of the merged list: a source from an extension repository, or an extension from
- * the extension engine. They differ only in who made them and how they install.
- */
 type CatalogRow =
   | { kind: 'repository'; key: string; name: string; lang: string; item: CatalogEntry }
   | { kind: 'engine'; key: string; name: string; lang: string; extension: SuwayomiExtension };
@@ -92,11 +74,7 @@ const SECTIONS: Array<{ label: SectionLabel; Icon: typeof PackageOpen }> = [
 
 const CARD_GRID_CLASS = 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3';
 
-/**
- * Discover › Extensions: every source that can be installed, from the extension
- * repositories and from the extension engine, in one list. Updates, Installed and
- * Available each hold both, by language, and each row says who made it.
- */
+/** Merged installable source catalog combining extension repositories and the extension engine. */
 export function SourceCatalog({
   filters = emptySourceFilters,
   language = '',
@@ -106,23 +84,16 @@ export function SourceCatalog({
   engineRepository = null,
 }: {
   filters?: SourceFiltersValue;
-  /** A language group from Discover's filter bar, or '' for every language. */
   language?: string;
-  /** Only this repository's sources, or null for every repository. */
   repositoryId?: string | null;
-  /** The extension repositories' sources (off when the filter picks the engine alone). */
   showRepositories?: boolean;
-  /** The extension engine's extensions, when there is an engine this reader may manage. */
   showEngine?: boolean;
-  /** Only the engine's extensions from this repository ('' for those whose repository isn't
-   * known), or null for every one. */
   engineRepository?: string | null;
 }) {
   const { repositories, entries, loading, hasNoRepositories } = useSourceCatalog();
   const engine = useSuwayomiExtensions(showEngine);
   const engineActions = useEngineExtensionActions();
   const withEngine = showEngine && engine.enabled;
-  /** Each source row names its author, so it needs its repository by id. */
   const repositoryById = useMemo(
     () => new Map(repositories.map((repository) => [repository.id, repository])),
     [repositories],
@@ -139,7 +110,6 @@ export function SourceCatalog({
                 !isAdultSource(item.entry.content_rating, item.entry.isNSFW)) &&
               matchesSourceFilters(item.entry, item.installedId !== null, filters) &&
               (!repositoryId || item.repositoryId === repositoryId) &&
-              // A repository that failed to load is reported below the list instead.
               !repositoryById.get(item.repositoryId)?.fetchError,
           )
         : [],
@@ -155,8 +125,6 @@ export function SourceCatalog({
               matchesEngineFilters(
                 extension,
                 filters.name,
-                // Language is applied to every row below. The engine has no "mixed" rating, so
-                // that filter matches none of its extensions.
                 { language: '', rating: filters.rating as DiscoverFilters['rating'] },
                 privacy.hideAdult,
               ),
@@ -220,8 +188,6 @@ export function SourceCatalog({
     privacy.hideAdult ? '1' : '0',
   ].join('|');
   const resultCount = rows.length;
-  // Keyed per row so one install doesn't disable every other button — a single boolean
-  // would freeze the whole list while one source downloads.
   const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
   const activeKeys = useRef(new Set<string>());
 
@@ -245,9 +211,6 @@ export function SourceCatalog({
     }
   };
 
-  // Which action a row is busy with, so its label says that one. A finished install turns
-  // the row's button into "Remove" while the list refreshes, and a plain busy flag then made
-  // it read "Removing…".
   const [rowActions, setRowActions] = useState<Record<string, 'install' | 'remove' | 'update'>>({});
   const runRow = (
     key: string,
@@ -320,12 +283,6 @@ export function SourceCatalog({
       }
     });
 
-  /**
-   * The one refresh for this screen.
-   *
-   * Every repository is refreshed together because the list below is a single merged view
-   * of all of them, so one button covers "refresh what I am looking at".
-   */
   const refreshingAll = busyKeys.has('repo:all');
   const handleRefreshAll = () =>
     run('repo:all', async () => {

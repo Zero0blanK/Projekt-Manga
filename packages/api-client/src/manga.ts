@@ -34,11 +34,7 @@ export type {
   MangaLinkGroup,
 } from '@projekt-manga/types';
 
-// Local-first sort options are intentionally ignored below: the desktop local DB is
-// small enough (one person's own library) that server-side sorting isn't worth
-// replicating yet — see apps/desktop/src/main/db/local-store.ts's listLibrary(), which
-// always orders by title. Revisit if that stops being true.
-/** HTTP-only view of this session's server library, including on desktop. */
+/** Server-only library listing (bypasses desktop local-first storage). */
 export const getServerManga = (
   options: GetMangaOptions = {},
   signal?: AbortSignal,
@@ -59,9 +55,7 @@ export const getManga = async (
   progress?: PageProgress<MangaListItem>,
 ) => {
   if (await usesLocalFirstData()) {
-    // localInvoke has no AbortSignal parameter — `signal` is silently dropped on this
-    // branch, so cancellation is only honoured on the HTTP path below. A caller relying on
-    // abort here keeps waiting on desktop.
+    // localInvoke does not support AbortSignal or sort options.
     return localInvoke<MangaListItem[]>('manga', 'listLibrary');
   }
   return getServerManga(options, signal, progress);
@@ -85,8 +79,6 @@ export const getMangaDetailsById = async (
       : undefined,
     cache: 'no-store',
   });
-  // With progress read offline and not yet sent applied (progressOutbox.ts). Inert on the
-  // server, which has no outbox.
   return details?.chapters
     ? {
         ...details,
@@ -95,17 +87,7 @@ export const getMangaDetailsById = async (
     : details;
 };
 
-/**
- * Mirrors a library write into the desktop's local database.
- *
- * `getManga` above reads the library from the local database on a signed-in desktop, but writes go
- * only to the API. Without mirroring, a title added mid-session stays invisible until the
- * next app start re-seeds, and re-adding it fails because the API already has the row.
- *
- * Deliberately best-effort: the HTTP write has already succeeded and is the source of
- * truth by the time this runs, so a failure here must not turn a successful add into a
- * reported failure. A later retry can reconcile that exact title from the server library.
- */
+// Best-effort sync to desktop local DB after an authoritative HTTP write.
 async function mirrorLibraryWrite(mangaId: string, inLibrary: boolean): Promise<boolean> {
   if (!(await usesLocalFirstData())) return true;
   try {
@@ -150,8 +132,7 @@ export const addManga = async (payload: AddMangaPayload) => {
   return created;
 };
 
-/** Adds or removes an existing manga row from the library. Removing keeps the row (and
- * its chapters, downloads and progress) — it just stops appearing in the library. */
+/** Toggles library membership without deleting the manga row or its chapters/history. */
 export const setMangaInLibrary = async (mangaId: string, inLibrary: boolean) => {
   const updated = await request<Manga>(`/manga/${encodeURIComponent(mangaId)}/library`, {
     method: 'PATCH',
@@ -167,13 +148,7 @@ export const addMangaToCategory = (categoryId: string, mangaSlug: string) =>
     { method: 'POST' },
   );
 
-/**
- * Moves a library entry's reading progress, shelf, rating and categories onto another
- * entry — the "switch this series to a different source" flow.
- *
- * One request, one transaction: it either lands completely or not at all. Both manga
- * rows must already exist; migration never creates either.
- */
+/** Migrates reading progress, shelf, rating, and categories from one existing manga row to another. */
 export const migrateManga = (
   fromMangaId: string,
   toMangaId: string,
@@ -197,29 +172,26 @@ export const getMangaByCategoryId = (
     signal,
   });
 
-/** Saves edits to a title for this reader only; the shared catalog is untouched. */
 export const updateMangaOverride = (mangaId: string, payload: UpdateMangaOverridePayload) =>
   request<MangaOverrideRecord | null>(`/manga/${encodeURIComponent(mangaId)}/override`, {
     method: 'PATCH',
     body: payload,
   });
 
-/** "Reset to source": drops every edit to the title, the custom cover included. */
 export const resetMangaOverride = (mangaId: string) =>
   request<null>(`/manga/${encodeURIComponent(mangaId)}/override`, { method: 'DELETE' });
 
 const toBase64 = async (file: Blob) => {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = '';
-  // Chunked: spreading a multi-megabyte array into one call overflows the stack.
+  // Chunked to avoid call-stack overflow on multi-megabyte covers.
   for (let offset = 0; offset < bytes.length; offset += 0x8000) {
     binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
   }
   return btoa(binary);
 };
 
-/** Uploads a custom cover (JPEG, PNG, GIF, WebP or AVIF, at most 5 MB). It is sent as
- * base64 in JSON, the only body type the server accepts for a write. */
+/** Uploads a custom cover (JPEG, PNG, GIF, WebP, or AVIF, max 5 MB) as base64 JSON. */
 export const uploadMangaCover = async (mangaId: string, file: Blob) =>
   request<MangaOverrideRecord | null>(`/manga/${encodeURIComponent(mangaId)}/override/cover`, {
     method: 'POST',
@@ -227,7 +199,6 @@ export const uploadMangaCover = async (mangaId: string, file: Blob) =>
     timeoutMs: 120_000,
   });
 
-/** Goes back to the source's cover, keeping any other edits. */
 export const removeMangaCover = (mangaId: string) =>
   request<MangaOverrideRecord | null>(`/manga/${encodeURIComponent(mangaId)}/override/cover`, {
     method: 'DELETE',
@@ -238,7 +209,6 @@ const linksPath = (mangaId: string) => `/manga/${encodeURIComponent(mangaId)}/li
 export const getMangaLinks = (mangaId: string, signal?: AbortSignal) =>
   request<MangaLinkGroup>(linksPath(mangaId), { signal });
 
-/** Every group of this identity, for library updates (linked titles are checked too). */
 export const getAllMangaLinks = (signal?: AbortSignal) =>
   request<Array<{ primary_id: string; linked: LinkedTitle[] }>>('/manga/links/all', { signal });
 

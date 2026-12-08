@@ -533,7 +533,11 @@ function decodeProxyTicketUrl(url: string): string | null {
 }
 
 function canonicalStreamKey(stream: EpisodeStream): string {
-  const rawUrl = decodeProxyTicketUrl(stream.url) ?? stream.url;
+  // A torrent stream is re-signed on every fetch, so only its path names the file.
+  const rawUrl = (decodeProxyTicketUrl(stream.url) ?? stream.url).replace(
+    /(\/api\/torrents\/stream\/[^?]+)\?t=[^&]*/,
+    '$1',
+  );
   return `${rawUrl}\0${stream.quality ?? ''}`;
 }
 

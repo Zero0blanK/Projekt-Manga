@@ -40,8 +40,6 @@ const SAFE_MEDIA_FILENAME_RE =
   /^(?:episode\.mp4|playlist\.m3u8|seg_\d{5}\.(?:ts|m4s|mp4)|init\.(?:mp4|m4s)|sub_\d+\.vtt)$/;
 const SAFE_SUBTITLE_FILENAME_RE = /^sub_\d+\.vtt$/;
 
-// ─── Public Types ────────────────────────────────────────────────────────────
-
 export interface HlsMasterVariant {
   url: string;
   bandwidth: number;
@@ -115,12 +113,6 @@ export interface DownloadEpisodeMediaResult {
   downloadedUnits: number;
 }
 
-// ─── Pure HLS & Filename Helpers ─────────────────────────────────────────────
-
-/**
- * Parses an HLS attribute list like `METHOD=AES-128,URI="https://...",IV=0x01`, preserving
- * commas inside double-quoted values.
- */
 function parseHlsAttributes(input: string): Record<string, string> {
   const attrs: Record<string, string> = {};
   let i = 0;
@@ -177,10 +169,7 @@ function parseByteRange(raw: string): HlsByteRange | undefined {
   return offset !== undefined && Number.isFinite(offset) ? { length, offset } : { length };
 }
 
-/**
- * Parses an HLS master playlist (`#EXT-X-STREAM-INF`) and returns variants ordered from
- * highest bandwidth to lowest. Returns an empty array for a media playlist.
- */
+/** Parses `#EXT-X-STREAM-INF` variants sorted highest bandwidth first (empty for media playlists). */
 export function parseHlsMasterPlaylist(text: string, baseUrl: string): HlsMasterVariant[] {
   const lines = text.replace(LEADING_BOM, '').split(/\r?\n/);
   const variants: HlsMasterVariant[] = [];
@@ -220,10 +209,7 @@ export function parseHlsMasterPlaylist(text: string, baseUrl: string): HlsMaster
   return variants;
 }
 
-/**
- * Parses an HLS media playlist, extracting segment URIs, optional `#EXT-X-MAP` init segment,
- * and active `#EXT-X-KEY` metadata per segment.
- */
+/** Parses an HLS media playlist's segments, `#EXT-X-MAP` init segment, and `#EXT-X-KEY` metadata. */
 export function parseHlsMediaPlaylist(text: string, baseUrl: string): HlsMediaPlaylist {
   const lines = text.replace(LEADING_BOM, '').split(/\r?\n/);
   let mediaSequence = 0;
@@ -360,11 +346,7 @@ export function parseHlsMediaPlaylist(text: string, baseUrl: string): HlsMediaPl
   };
 }
 
-/**
- * Derives the 16-byte AES-128-CBC initialization vector per RFC 8216 §5.2:
- * explicit `IV=0x...` when present, otherwise the media sequence number as a
- * 128-bit big-endian unsigned integer.
- */
+/** Derives the 16-byte AES-128-CBC IV per RFC 8216 §5.2 from explicit hex or media sequence. */
 export function deriveAes128Iv(explicitIvHex: string | undefined, mediaSequence: number): Buffer {
   if (explicitIvHex && explicitIvHex.trim()) {
     const cleaned = explicitIvHex.trim().replace(/^0x/i, '');
@@ -394,10 +376,7 @@ async function probeFfmpegBinary(candidate: string): Promise<boolean> {
   }
 }
 
-/**
- * Detects an available `ffmpeg` executable from `overridePath`, `FFMPEG_PATH`, or `PATH`.
- * Returns the executable path if usable, or `null` when unavailable.
- */
+/** Detects an available `ffmpeg` executable from `overridePath`, `FFMPEG_PATH`, or `PATH`. */
 export async function detectFfmpeg(overridePath?: string): Promise<string | null> {
   if (overridePath !== undefined) {
     const trimmed = overridePath.trim();
@@ -424,11 +403,7 @@ export async function detectFfmpeg(overridePath?: string): Promise<string | null
   return null;
 }
 
-/**
- * Rewrites a downloaded HLS media playlist so every segment points to its local filename
- * relative to `playlist.m3u8`. Strips encryption keys and byte ranges because segments on
- * disk are already decrypted standalone files, and ensures `#EXT-X-ENDLIST` is present.
- */
+/** Rewrites an HLS playlist to point to local decrypted segment files with `#EXT-X-ENDLIST`. */
 export function rewriteLocalMediaPlaylist(
   segmentFiles: readonly string[],
   originalPlaylist: string,
@@ -500,18 +475,12 @@ export function rewriteLocalMediaPlaylist(
   return `${output.join('\n')}\n`;
 }
 
-/**
- * Allows only the exact filenames produced by offline episode downloads — never path
- * separators, traversal segments, or arbitrary files.
- */
+/** Returns true only for safe filenames produced by offline episode downloads. */
 export function isSafeMediaFilename(name: string): boolean {
   return typeof name === 'string' && SAFE_MEDIA_FILENAME_RE.test(name);
 }
 
-/**
- * Reads and validates `media.json` in a downloaded chapter directory, also verifying that
- * the referenced media file exists as a non-empty regular file (not a symlink).
- */
+/** Reads and validates `media.json` and verifies the referenced media file exists and is non-empty. */
 export async function readEpisodeMediaManifest(
   chapterDir: string,
 ): Promise<EpisodeMediaManifest | null> {
@@ -564,8 +533,6 @@ export async function readEpisodeMediaManifest(
     return null;
   }
 }
-
-// ─── Outbound HTTP Helpers (SSRF-guarded) ────────────────────────────────────
 
 function isAbortError(error: unknown, signal: AbortSignal): boolean {
   if (signal.aborted) return true;
@@ -718,14 +685,11 @@ async function writeFileAtomic(filePath: string, data: Buffer | string): Promise
   }
 }
 
-// ─── HLS Pipeline ────────────────────────────────────────────────────────────
-
 function decryptAes128(data: Buffer, key: Buffer, iv: Buffer): Buffer {
   const decipher = crypto.createDecipheriv('aes-128-cbc', key, iv);
   return Buffer.concat([decipher.update(data), decipher.final()]);
 }
 
-/** Extracts `#EXT-X-MEDIA:TYPE=AUDIO` rendition URIs keyed by `GROUP-ID`. */
 function parseHlsAudioRenditions(text: string, baseUrl: string): Map<string, string> {
   const map = new Map<string, string>();
   const lines = text.replace(LEADING_BOM, '').split(/\r?\n/);
@@ -976,8 +940,7 @@ async function downloadHlsStream(
     await writeFileAtomic(path.join(chapterDir, initFile), initRes.buffer);
   }
 
-  // Cache AES-128 keys by URI so every segment using the same key shares one fetch.
-  // Evict rejected promises so transient network hiccups do not poison later retries.
+  // Evict rejected key fetches so retries don't reuse a failed promise.
   const keyCache = new Map<string, Promise<Buffer>>();
   const loadKey = (keyUri: string): Promise<Buffer> => {
     let pending = keyCache.get(keyUri);
@@ -1075,8 +1038,7 @@ async function downloadHlsStream(
 
   if (signal.aborted) throw new Error('Cancelled');
 
-  // If the chosen HLS variant uses a separate `#EXT-X-MEDIA:TYPE=AUDIO` rendition, download
-  // its segments so ffmpeg muxes video + audio instead of producing a silent offline file.
+  // Download demuxed #EXT-X-MEDIA:TYPE=AUDIO rendition so ffmpeg can mux audio + video.
   const audioDir = path.join(chapterDir, '.audio_tmp');
   let audioInput: { path: string; isConcatList: boolean } | null = null;
   const ffmpeg = await detectFfmpeg(options.ffmpegPath);
@@ -1227,8 +1189,6 @@ async function downloadHlsStream(
   };
 }
 
-// ─── Direct MP4 / WebM Pipeline ──────────────────────────────────────────────
-
 async function downloadDirectMediaStream(
   sourceId: string,
   stream: EpisodeStream,
@@ -1358,8 +1318,6 @@ async function downloadDirectMediaStream(
   }
 }
 
-// ─── Subtitles ───────────────────────────────────────────────────────────────
-
 async function downloadSubtitles(
   sourceId: string,
   streams: EpisodeStreams,
@@ -1400,8 +1358,6 @@ async function downloadSubtitles(
   return saved;
 }
 
-// ─── Main Orchestrator ───────────────────────────────────────────────────────
-
 function looksLikeHlsStream(stream: EpisodeStream): boolean {
   if (stream.type === 'hls') return true;
   try {
@@ -1411,11 +1367,7 @@ function looksLikeHlsStream(stream: EpisodeStream): boolean {
   }
 }
 
-/**
- * Downloads an anime episode's video (HLS or direct MP4/WebM) and WebVTT subtitles into
- * `chapterDir`, optionally remuxing HLS segments losslessly to `episode.mp4` via `ffmpeg`
- * or falling back to zero-dependency offline playback (`episode.mp4` or local `playlist.m3u8`).
- */
+/** Downloads an episode's video (HLS or direct) and WebVTT subtitles into `chapterDir`. */
 export async function downloadEpisodeMedia(
   options: DownloadEpisodeMediaOptions,
 ): Promise<DownloadEpisodeMediaResult> {

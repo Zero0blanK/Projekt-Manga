@@ -104,38 +104,28 @@ const EMPTY_RECORDS: MangaChapterRecord[] = [];
 const GRID_PAGE_SIZE = 200;
 
 type ChapterRow = {
-  /** The stored row's id: reader links, downloads and bookmarks look it up. */
   id: string;
-  /** The source's id for the chapter, which every write names it by. */
   key: string;
   n: number;
   title: string;
   read: boolean;
   date: string;
   group: string;
-  /** Last page read, when partway through — the reader link jumps straight there. */
   lastPage: number;
-  /** Real page total, or 0 when the source never reported one. */
   pageCount: number;
-  /** Episodes only: where playback was left off, in seconds. */
   positionSec: number;
-  /** Episodes only: the episode's length in seconds, when the player has seen it. */
   durationSec?: number;
-  /** The chapter's address on the source site; may be site-relative. */
   url: string;
 };
 
 interface ChapterItemProps {
   manga: Manga;
   chapter: ChapterRow;
-  /** Whole chapter numbers missing just before this one (Settings › Reader › gaps). */
   missing?: number;
   downloaded: boolean;
-  /** Arrived since the last time this title was opened. */
   isNew: boolean;
   onToggleRead: (chapter: ChapterRow) => void;
   onMarkPrevious: (chapter: ChapterRow, read: boolean) => void;
-  /** The "mark this and those below it" menu items, worded for the list's order. */
   markBelowLabels: { done: string; undone: string };
   selected: boolean;
   onSelect: () => void;
@@ -164,7 +154,6 @@ function ChapterContextMenuBody({
   selectionMode: boolean;
   onToggleRead: (chapter: ChapterRow) => void;
   onMarkPrevious: (chapter: ChapterRow, read: boolean) => void;
-  /** The "mark this and those below it" menu items, worded for the list's order. */
   markBelowLabels: { done: string; undone: string };
   onDownload: () => void;
 }) {
@@ -261,7 +250,6 @@ function ChapterListItem({
             aria-label={`${bookmarked ? 'Unbookmark' : 'Bookmark'} ${unitLower} ${c.n}${c.group ? ` ${c.group}` : ''}`}
             aria-pressed={bookmarked}
             onClick={onBookmark}
-            // 36px tap target; the bare star glyph is too small to press reliably.
             className="ml-1.5 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-sm text-primary hover:bg-accent focus-visible:outline-2 focus-visible:outline-primary"
           >
             {bookmarked ? '★' : '☆'}
@@ -275,8 +263,6 @@ function ChapterListItem({
               lastPage: c.lastPage,
             })}
             data-chapter-index={index}
-            // The visible title (and group) belong in the name too: "Chapter 3" alone hid
-            // which release a screen-reader user was about to open.
             aria-label={`${unit} ${c.n}${c.title && c.title !== `${unit} ${c.n}` ? `: ${c.title}` : ''}${c.group ? `, ${c.group}` : ''}${isNew ? ', new' : ''}${c.read ? `, ${meta.pastVerb.toLowerCase()}` : ''}${progress ? `, ${progress}` : ''}${selectionMode ? (selected ? ', selected' : ', select') : ', hold or press Space to select'}`}
             onKeyDown={(event) => {
               hold.onKeyDown(event);
@@ -454,7 +440,6 @@ function ChapterGridCard({
                   c.read ? 'text-muted-foreground' : 'font-medium text-foreground'
                 }`}
               >
-                {/* The badge already shows the number. */}
                 {stripNumberPrefix(c.title, c.n) || c.title}
               </span>
 
@@ -550,22 +535,16 @@ function toRow(c: MangaChapterRecord, unit = 'Chapter'): ChapterRow {
   };
 }
 
-/**
- * A record with its read state changed. Marking a chapter unread also forgets the page it
- * was left on, as the server does, so it reads as not started rather than "Page 20 of 20".
- */
 function withRead(record: MangaChapterRecord, read: boolean): MangaChapterRecord {
   return read ? { ...record, is_read: true } : { ...record, is_read: false, last_page_read: 0 };
 }
 
-/** Keep a saved position visible even when a pre-library placeholder lacked page count. */
 function chapterProgressLabel(c: ChapterRow): string | null {
   if (!c.read && c.positionSec > 0) return formatPlaybackTime(c.positionSec);
   if (c.read || c.lastPage <= 0) return null;
   return c.pageCount >= c.lastPage ? `${c.lastPage} / ${c.pageCount}` : `Page ${c.lastPage}`;
 }
 
-/** What one unit of this title is called. */
 const unitOf = (manga: Manga) => metaOf(manga).unit;
 
 export function ChapterList({ manga }: { manga: Manga }) {
@@ -587,8 +566,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
     };
   }, [owner, manga.id]);
 
-  // Bumped by a per-title update check that actually found chapters — re-reading on that
-  // signal beats polling for a change that is usually not there.
   const updateVersion = useChapterListVersion(manga.id);
   const { checking } = useMangaUpdateCheck(manga);
 
@@ -670,9 +647,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
   const loading = sessionLoading || (chaptersQuery.isPending && chaptersQuery.data === undefined);
   const chapterError = !sessionLoading && chaptersQuery.isError && chaptersQuery.data === undefined;
 
-  /** Chapter ids with a completed download, for the "Offline" badge. */
-  // One list rather than a per-chapter "is downloaded?" check, which would be an N+1
-  // against a chapter list that can run to hundreds of rows.
   const { data: allDownloads, isSuccess: downloadsAvailable } = useDownloads();
   const downloadedIds = useMemo(
     () =>
@@ -694,8 +668,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
     [allDownloads],
   );
   const [selected, setSelected] = useState<string[]>([]);
-  // Bookmarks are kept under the source's key, the one name a chapter has both here and on
-  // its source preview.
   const bookmarkTargets = useMemo(
     () => records.map((r) => ({ id: r.source_chapter_key, is_bookmark: r.is_bookmark })),
     [records],
@@ -707,8 +679,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
     parseChapterListView,
     'list',
   );
-  // Kept per title: it survives leaving the page, and the reader can skip what it hides
-  // (Settings › Reader › Skip filtered chapters).
   const [listFilter, setListFilter] = useProfilePreference(
     chapterFilterKey(manga.id),
     parseChapterFilter,
@@ -737,10 +707,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
     return () => window.removeEventListener('keydown', clear);
   }, [batchBusy]);
 
-  // Reloading a title's page checks its source for new chapters. It's the chapter list
-  // that changes as a result, so the status lives here — and it says something either
-  // way, because a silent multi-second scrape that finds nothing is indistinguishable
-  // from the reload having done nothing at all.
   useCheckOnManualReload(manga, {
     enabled: manga.inLibrary,
     onResult: (found, error) =>
@@ -768,14 +734,10 @@ export function ChapterList({ manga }: { manga: Manga }) {
     owner,
     manga.id,
     chapters.map((c) => c.id),
-    // Only library titles have a stable chapter list worth comparing between visits.
     manga.inLibrary && !loading && !chapterError,
   );
   const newUnread = chapters.filter((c) => newIds.has(c.id) && !c.read).length;
 
-  // The marking flow itself (optimistic state, what a failure puts back, the undo) is
-  // shared with the source list: lib/chapter-marking.ts. This is what differs here: read
-  // state lives on the stored rows, and a mark sets off the library's own follow-ups.
   const bulkMeta = { manga_id: manga.id, title: manga.title };
   const currentRecords = () => recordsRef.current;
   const marking = useChapterMarking<MangaChapterRecord>({
@@ -807,12 +769,10 @@ export function ChapterList({ manga }: { manga: Manga }) {
       invalidateSavedReadingProgress();
       if (!read) return;
       const latest = currentRecords();
-      // Settings > Downloads > Delete after reading. Best effort.
       const numbers = [...new Set(latest.map((row) => row.chapter_number))].sort((a, b) => a - b);
       void afterChapterRead(manga, r.chapter_number, numbers, (number) =>
         latest.find((row) => row.chapter_number === number),
       ).catch(() => undefined);
-      // Settings > Reader > Mark duplicates read: the other groups' releases go too.
       void markDuplicatesRead(manga, latest, r.chapter_number, r.id)
         .then((marked) => {
           if (marked.length === 0 || !still()) return;
@@ -823,8 +783,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
         })
         .catch(() => undefined);
     },
-    // Only the fields the server needs to create the row if it doesn't exist yet
-    // (ensureChapterExists) plus `source`; the read state itself is which endpoint is called.
     markMany: (targets, read) =>
       (read ? markPreviousChaptersAsRead : markPreviousChaptersAsUnread)(
         manga.slug,
@@ -852,14 +810,11 @@ export function ChapterList({ manga }: { manga: Manga }) {
       unreadLabel: unreadLower,
     },
   });
-  // Rows are a view of the stored records; marks are made on the record behind one.
   const recordOf = (c: ChapterRow) => records.find((r) => r.id === c.id);
   const onToggleRead = (c: ChapterRow) => {
     const record = recordOf(c);
     if (record) void marking.toggleRead(record);
   };
-  // "Mark previous" covers the rows below the one picked, so in an oldest-first list it runs
-  // toward newer chapters. Chronological ascends unless flipped; the others descend.
   const oldestFirst = sort === 'chronological' ? sortDir === 'desc' : sortDir === 'asc';
   const markBelowLabels = oldestFirst
     ? {
@@ -899,8 +854,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
   };
   const flip = sortDir === 'asc' ? -1 : 1;
   const showGaps = useSetting(SHOW_CHAPTER_GAPS, true) as boolean;
-  // Grouped by scanlator, neighbouring rows aren't consecutive chapters, so a gap marker
-  // would point at the wrong place.
   const gaps = useMemo(
     () =>
       showGaps && sort !== 'scanlation'
@@ -935,7 +888,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
     );
     const targets = chapters.filter((c) => ids.has(c.id));
     if (!targets.length) return;
-    // Taken now: the rows change as each one is marked.
     const changing = targets.filter((c) => c.read !== (action === 'read'));
     setBatchBusy(true);
     const failed: string[] = [];
@@ -1026,8 +978,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
 
   return (
     <div className="mt-12">
-      {/* Stays under the floating top nav while the list scrolls, so search, filters and
-          sort (and the selection actions) are never a long scroll back up. */}
       <div data-chapter-toolbar className={CHAPTER_TOOLBAR_CLASS}>
         <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
           <div className="flex items-baseline gap-3">
@@ -1275,7 +1225,6 @@ export function ChapterList({ manga }: { manga: Manga }) {
               total={sorted.length}
               onNavigate={chapterWindow.onKeyDown}
               missing={
-                // Once per whole number: on the first of its releases (or extras) in the list.
                 Math.floor(visibleChapters[index - 1]?.n ?? NaN) !== Math.floor(c.n)
                   ? (gaps.get(Math.floor(c.n)) ?? 0)
                   : 0

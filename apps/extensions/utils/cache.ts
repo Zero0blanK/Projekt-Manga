@@ -1,23 +1,11 @@
-// TTLCache: in-memory cache with per-entry TTL, O(1) LRU eviction (Map insertion order,
-// no sorting), in-flight request dedupe, optional stale-while-revalidate and background pruning.
-
 type Millis = number;
 
 export interface CacheOptions {
-  /** Default TTL used when set()/getOrSet() is called without ttlMs */
   defaultTtlMs?: Millis;
-  /** Max number of entries to keep (LRU-ish eviction) */
   maxSize?: number;
-  /** If true, expired entries are removed during get()/has() */
   pruneOnGet?: boolean;
-
-  /** Optional background pruning (set to 0/undefined to disable) */
   autoPruneIntervalMs?: Millis;
-
-  /** Stale-while-revalidate grace period for getOrSet(): once a value passes its TTL
-   *  but is still within this window, getOrSet() returns the stale value immediately
-   *  and refreshes it in the background instead of blocking the caller on a refetch.
-   *  0/undefined disables this (default). */
+  /** Grace period after TTL where stale values are served immediately while refreshing in the background. */
   staleTtlMs?: Millis;
 }
 
@@ -148,7 +136,6 @@ export class TTLCache<K, V> {
     this.evictIfNeeded();
   }
 
-  /** Moves a key to the most-recently-used position (end of Map iteration order). */
   private touch(key: K, entry: Entry<V>): void {
     this.store.delete(key);
     this.store.set(key, entry);
@@ -183,9 +170,7 @@ export class TTLCache<K, V> {
     return removed;
   }
 
-  /** Dedupe concurrent fetches, then cache result. When staleTtlMs is set, a value
-   *  that's past its TTL but still within the stale grace window is returned
-   *  immediately while a background refresh populates the next fresh value. */
+  /** Deduplicates concurrent fetches and optionally serves stale entries while refreshing. */
   async getOrSet(key: K, factory: () => Promise<V>, ttlMs?: Millis): Promise<V> {
     const now = Date.now();
     const entry = this.store.get(key);
@@ -228,11 +213,6 @@ export class TTLCache<K, V> {
     return p;
   }
 
-  /** Fire-and-forget refresh used by the stale-while-revalidate path. Leaves the
-   *  stale value in place on failure so callers keep getting a usable response.
-   *  Shares the inFlight map with getOrSet()'s normal miss path so a concurrent
-   *  true miss on the same key dedupes against this refresh instead of firing a
-   *  second factory() call. */
   private refreshInBackground(key: K, factory: () => Promise<V>, ttlMs?: Millis): void {
     if (this.inFlight.has(key)) {
       return;
@@ -245,8 +225,7 @@ export class TTLCache<K, V> {
     })();
 
     this.inFlight.set(key, p);
-    // Registering a handler here marks the rejection as observed for Node's
-    // unhandled-rejection detector even if no concurrent caller ends up awaiting `p`.
+    // Mark rejection as observed so Node doesn't emit unhandledRejection if no caller awaits p.
     p.catch(() => undefined).finally(() => {
       this.inFlight.delete(key);
     });
@@ -256,7 +235,6 @@ export class TTLCache<K, V> {
     return e.expiresAt <= Date.now();
   }
 
-  /** The least-recently-used entry is always the first key in Map iteration order (see touch()). */
   private evictIfNeeded(): void {
     while (this.store.size > this.maxSize) {
       const oldestKey = this.store.keys().next().value;

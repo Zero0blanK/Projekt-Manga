@@ -1,21 +1,3 @@
-/**
- * A plain browser window for one source's website, so a Cloudflare challenge or login can
- * be passed, after which the cookies it earned are handed to the local server. A check the
- * app opens by itself runs hidden, as other readers' do; the visible window is for the reader's
- * own "Open in browser", where they can finish a click or CAPTCHA.
- *
- * The window is deliberately not the app: no preload, context isolation and the renderer
- * sandbox on, its own persistent partition per source (never the app's session), no
- * permissions, no downloads and no popups. It presents the Chrome identity of the
- * Chromium underneath (User-Agent, client hints, child frames) instead of Electron's,
- * which challenge pages treat as a bot. When it closes, the partition's cookies for the
- * source's allowed hosts and that User-Agent go to the server's admin-only
- * `PUT /source/:id/browser-session`, which encrypts them; the sandbox then adds them to
- * that source's requests. Cookies never pass through the app's renderer.
- *
- * Only for a server on this machine: Cloudflare ties its clearance to the IP (and
- * User-Agent) that passed the challenge, and the cookies are secrets.
- */
 import { app, BrowserWindow, session as electronSession } from 'electron';
 import { resolveApiUrl } from '../shared/config';
 import {
@@ -33,15 +15,8 @@ import {
 } from './source-browser-policy';
 
 export interface SourceBrowserResult {
-  /** True when cookies were captured and the server stored them. */
   saved: boolean;
-  /**
-   * True when the site was seen past its check: it closed by itself showing the source's
-   * own page, or it left a clearance cookie. A window closed with the check still up may
-   * have saved other cookies, but nothing that gets the app past the check.
-   */
   passed: boolean;
-  /** How many cookies were sent (never their values). */
   cookieCount: number;
   message: string;
 }
@@ -75,11 +50,6 @@ async function callApi<T>(path: string, init?: RequestInit): Promise<T> {
   return envelope.data as T;
 }
 
-/**
- * An extension engine source: not an installed extension, but in the server's source list.
- * Its only allowed site is its own; the cookies the check earns there let the engine pass
- * Cloudflare when FlareSolverr isn't installed.
- */
 async function lookUpEngineSource(sourceId: string): Promise<InstalledSourceInfo> {
   const sources =
     await callApi<Array<{ id: string; name: string; base_url?: string }>>('/source/sources');
@@ -100,7 +70,6 @@ async function lookUpEngineSource(sourceId: string): Promise<InstalledSourceInfo
   };
 }
 
-/** The source's site and allowlist come from the server, never from the renderer. */
 async function lookUpSource(sourceId: string): Promise<InstalledSourceInfo> {
   const installed = await callApi<InstalledSourceInfo[]>('/extensions/installed');
   const source = installed.find((row) => row.source_key === sourceId && row.enabled);
@@ -155,8 +124,7 @@ function isPublicWebUrl(raw: string): boolean {
 
 function hardenWindow(win: BrowserWindow, allowedHosts: readonly string[]): void {
   const contents = win.webContents;
-  // Block loopback/LAN subresources inside the untrusted source-browser partition so a
-  // third-party site cannot probe or call local servers (e.g. 127.0.0.1:47811).
+  // Block loopback/LAN subresources so third-party pages cannot probe local servers.
   contents.session.webRequest.onBeforeRequest((details, callback) => {
     if (/^https?:/i.test(details.url) && !isPublicWebUrl(details.url)) {
       callback({ cancel: true });
@@ -164,8 +132,6 @@ function hardenWindow(win: BrowserWindow, allowedHosts: readonly string[]): void
     }
     callback({ cancel: false });
   });
-  // Popups (a login provider's window, an ad) navigate this window instead, and only to
-  // public web pages: no file:, no custom protocols, no loopback/LAN targets.
   contents.setWindowOpenHandler(({ url }) => {
     if (isPublicWebUrl(url)) void win.loadURL(url);
     return { action: 'deny' };
@@ -197,15 +163,8 @@ function hardenWindow(win: BrowserWindow, allowedHosts: readonly string[]): void
   });
 }
 
-/** A check the app runs by itself stays hidden for this long; if it has not passed by then
- * (it needs a click or CAPTCHA), the same window is shown so the reader can finish it. */
 const HIDDEN_ATTEMPT_MS = 20_000;
 
-/**
- * Makes the page look like the Chrome it really is, not like Electron. The network identity
- * comes from CDP because Electron has no API for User-Agent client hints, and the
- * override follows child frames (Turnstile runs in one) as well as the top page.
- */
 async function disguiseWindow(
   win: BrowserWindow,
   identity: BrowserIdentity,
@@ -218,9 +177,7 @@ async function disguiseWindow(
     return () => {};
   }
 
-  // Electron creates a new window's renderer lazily, and CDP commands sent before the
-  // first navigation wait for it. Give it a throwaway document before overriding it, or
-  // awaiting the override would deadlock the real navigation.
+  // Pre-warm renderer before CDP overrides; otherwise commands before first navigation deadlock.
   await win.loadURL('about:blank').catch(() => {});
 
   const surfacePatch = browserSurfacePatch({ hidden, platform: identity.platform });
@@ -278,8 +235,7 @@ async function disguiseWindow(
 
   dbg.on('message', onMessage);
   await applyTo();
-  // Child frames (challenges.cloudflare.com's Turnstile, for one) are separate targets
-  // and would otherwise keep Electron's own identity.
+  // Auto-attach child frames (e.g. Turnstile) so they inherit the Chrome identity override.
   await dbg
     .sendCommand('Target.setAutoAttach', {
       autoAttach: true,
@@ -321,10 +277,6 @@ function requestedClientHints(headers: Record<string, string[]>): string[] {
   return hints;
 }
 
-/** Rewrites identity headers for every request in the source's session, so subframes and
- * workers cannot leak Electron's User-Agent or Chromium-only client hints. Electron does
- * not send the high-entropy hints a server asks for with Accept-CH, so remember those
- * requests per origin and add them to later HTTPS requests. */
 function rewriteIdentityHeaders(ses: Electron.Session, identity: BrowserIdentity): () => void {
   const accepted = new Map<string, Set<string>>();
   const supported = new Set(Object.keys(identity.highEntropyClientHints));
@@ -371,29 +323,12 @@ function rewriteIdentityHeaders(ses: Electron.Session, identity: BrowserIdentity
   };
 }
 
-/** A short settle after the last event, so a title or cookie that lands slightly after a
- * navigation is seen on the next check instead of costing another navigation wait. */
 const PASSED_SETTLE_MS = 300;
-
-/**
- * How long the source's own page has to stay up, with no check in sight, before a site
- * that set no clearance cookie counts as passed. Not every protected site uses
- * `cf_clearance` (DDoS-Guard, a Cloudflare rule that only sets `__cf_bm`); without this
- * the window waited out the hidden attempt and was shown, asking the reader to do
- * something that was already done.
- */
 const PASSED_WITHOUT_CLEARANCE_MS = 6000;
 
 const hasClearance = (cookies: readonly { name: string }[]) =>
   cookies.some((cookie) => cookie.name.toLowerCase() === 'cf_clearance');
 
-/**
- * Closes the hidden window the app opened by itself once it shows the source's own site
- * rather than a browser check: at once when the site has set its clearance cookie, or once
- * the page has stayed past the check for a while when it sets none. A check that needs a
- * click or a CAPTCHA never gets there; the hidden-attempt timeout shows the same window so
- * the reader can finish it. Resolves `passed` for the caller when it closes the window.
- */
 function closeWhenPassed(
   win: BrowserWindow,
   ses: Electron.Session,
@@ -402,11 +337,8 @@ function closeWhenPassed(
 ): void {
   const contents = win.webContents;
   let timer: NodeJS.Timeout | null = null;
-  /** When the page last showed something that is not the source's site past its check. */
   let challengeSeenAt = Date.now();
   const check = () => {
-    // A pending check reads the current page on its own, so late events don't need to
-    // push it back; a page that keeps updating its title must not starve the close.
     if (timer) return;
     timer = setTimeout(async () => {
       timer = null;
@@ -466,8 +398,6 @@ async function runWindow(
   const preventDownload = (event: Electron.Event) => event.preventDefault();
   ses.on('will-download', preventDownload);
 
-  // A check the app runs by itself stays out of sight. A visible window is only for the
-  // reader's own "Open in browser", where they can finish a click or CAPTCHA.
   const hidden = options.closeWhenPassed;
   const win = new BrowserWindow({
     width: 1100,
@@ -482,10 +412,8 @@ async function runWindow(
       sandbox: true,
       nodeIntegration: false,
       webviewTag: false,
-      // Keep the check running while the window is hidden or minimized.
       backgroundThrottling: false,
-      // Deliberately no preload: this window shows a third-party site and must have no
-      // bridge to the app.
+      // No preload: third-party site must have no bridge to the app.
     },
   });
   windowsBySource.set(source.source_key, win);
@@ -523,8 +451,7 @@ async function runWindow(
   await closed;
   windowsBySource.delete(source.source_key);
 
-  // `get` reads the in-memory jar, so it does not need the disk flush first. Run them
-  // together and keep the flush best-effort: closing the check window is the slow part.
+  // `get` reads the in-memory jar so it doesn't need to wait on disk flush.
   const [partitionCookies] = await Promise.all([
     ses.cookies.get({}),
     ses.cookies.flushStore().catch(() => {}),
@@ -553,10 +480,7 @@ async function runWindow(
   };
 }
 
-/**
- * Opens (or focuses) the source's browser window and resolves once it is closed and its
- * cookies are stored. `sourceId` has already been validated at the IPC boundary.
- */
+/** Opens or focuses a source's isolated browser window and resolves with captured cookies on close. */
 export function openSourceBrowser(
   sourceId: string,
   options: { closeWhenPassed: boolean } = { closeWhenPassed: false },

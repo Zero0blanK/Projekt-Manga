@@ -1,22 +1,3 @@
-/**
- * Packs the lightweight, frequently-changing app-code layer from `staging/` into a
- * deterministic ZIP archive and writes `patch-manifest.json` beside the installer in
- * `apps/desktop/release/`.
- *
- * What goes into the patch ZIP:
- * - `server/dist/**` (bundled API server)
- * - `server/package.json` & `server/openapi.yaml`
- * - `server/prisma/**` (SQL migrations & schema)
- * - `server/prisma-client/**` (generated `.prisma/client` for the current schema)
- * - `server/extensions/**` (`@projekt-manga/extensions` sandbox runner)
- * - `web/apps/web/**` excluding `node_modules/**` and `public/ocr/**`
- *
- * Everything heavy and rarely changing (Electron, Node 25 binary, native/runtime
- * `node_modules`, OCR WASM/models) stays in the base install and is linked in via
- * zero-privilege directory junctions when a patch is applied.
- *
- * Run from apps/desktop:  node scripts/build-patch-bundle.mjs
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -44,10 +25,7 @@ function crc32(buffer) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-/**
- * Pure-Node deterministic ZIP writer (DEFLATE, fixed 1980-01-01 timestamp, sorted entries).
- * Keeps build outputs reproducible across Windows, macOS, and Linux with zero external tools.
- */
+/** Writes a reproducible DEFLATE ZIP with sorted entries and a fixed 1980-01-01 timestamp. */
 export function writeDeterministicZip(outputPath, files) {
   const sorted = [...files].sort((a, b) =>
     a.zipPath < b.zipPath ? -1 : a.zipPath > b.zipPath ? 1 : 0,
@@ -56,7 +34,6 @@ export function writeDeterministicZip(outputPath, files) {
   const centralParts = [];
   let offset = 0;
 
-  // Fixed DOS date/time: 1980-01-01 00:00:00
   const DOS_TIME = 0;
   const DOS_DATE = 0x0021;
 
@@ -70,9 +47,9 @@ export function writeDeterministicZip(outputPath, files) {
     const crc = crc32(raw);
 
     const local = Buffer.alloc(30 + nameBuf.length);
-    local.writeUInt32LE(0x04034b50, 0); // local file header signature
-    local.writeUInt16LE(20, 4); // version needed (2.0)
-    local.writeUInt16LE(0x0800, 6); // UTF-8 filename flag
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
     local.writeUInt16LE(method, 8);
     local.writeUInt16LE(DOS_TIME, 10);
     local.writeUInt16LE(DOS_DATE, 12);
@@ -80,14 +57,14 @@ export function writeDeterministicZip(outputPath, files) {
     local.writeUInt32LE(data.length, 18);
     local.writeUInt32LE(raw.length, 22);
     local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28); // extra length
+    local.writeUInt16LE(0, 28);
     nameBuf.copy(local, 30);
 
     const central = Buffer.alloc(46 + nameBuf.length);
-    central.writeUInt32LE(0x02014b50, 0); // central file header signature
-    central.writeUInt16LE(20, 4); // version made by
-    central.writeUInt16LE(20, 6); // version needed
-    central.writeUInt16LE(0x0800, 8); // UTF-8 flag
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
     central.writeUInt16LE(method, 10);
     central.writeUInt16LE(DOS_TIME, 12);
     central.writeUInt16LE(DOS_DATE, 14);
@@ -95,11 +72,11 @@ export function writeDeterministicZip(outputPath, files) {
     central.writeUInt32LE(data.length, 20);
     central.writeUInt32LE(raw.length, 24);
     central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30); // extra length
-    central.writeUInt16LE(0, 32); // comment length
-    central.writeUInt16LE(0, 34); // disk number
-    central.writeUInt16LE(0, 36); // internal attrs
-    central.writeUInt32LE(0, 38); // external attrs
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(0, 38);
     central.writeUInt32LE(offset, 42);
     nameBuf.copy(central, 46);
 
@@ -111,13 +88,13 @@ export function writeDeterministicZip(outputPath, files) {
   const centralDir = Buffer.concat(centralParts);
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4); // disk number
-  eocd.writeUInt16LE(0, 6); // start disk
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
   eocd.writeUInt16LE(sorted.length, 8);
   eocd.writeUInt16LE(sorted.length, 10);
   eocd.writeUInt32LE(centralDir.length, 12);
   eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20); // comment length
+  eocd.writeUInt16LE(0, 20);
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(outputPath, Buffer.concat([...localParts, centralDir, eocd]));
@@ -195,8 +172,6 @@ export function buildPatchBundle({
   const zipBytes = fs.readFileSync(zipPath);
   const sha256 = crypto.createHash('sha256').update(zipBytes).digest('hex');
 
-  // Compute deterministic integrity digest over all unpacked patch files so startup can
-  // verify local `%APPDATA%/app-patches/versions/<v>` has not been modified on disk.
   const filesHash = crypto.createHash('sha256');
   const mappedFiles = entries
     .map(({ diskPath, zipPath: entryName }) => {

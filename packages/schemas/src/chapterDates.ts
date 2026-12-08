@@ -1,19 +1,3 @@
-/**
- * Release dates that a source left stuck to the end of a chapter's name.
- *
- * Some sites put the date inside the chapter's link, so a source reading the link's text
- * gets "Chapter 1032 weeks ago" or "Chapter 101Oct 14, 2026", with no date of its own and
- * a chapter number read from the run-together digits (1032). This takes the date back off
- * the name, gives it to the chapter as its release date, and puts the number right.
- *
- * Run-together digits are ambiguous ("1032 weeks" is 103 + 2 or 10 + 32): a split is kept
- * only when its amount is one a site would show (2 weeks, not 32), and when several are
- * left, the one whose chapter number sits closest to its neighbours' wins.
- *
- * Only chapters without a release date are touched, so a source that dates its chapters
- * keeps its names exactly as sent.
- */
-
 interface ChapterLike {
   name?: string;
   chapter_number: number;
@@ -48,7 +32,7 @@ const UNIT_MS = {
   year: 365 * 86_400_000,
 } as const;
 type Unit = keyof typeof UNIT_MS;
-/** The largest amount of each unit a site shows before moving to the next unit. */
+// Max amount a site displays per unit before rolling over; disambiguates run-together digits.
 const MOST: Record<Unit, number> = {
   second: 59,
   minute: 59,
@@ -79,7 +63,6 @@ const UNIT_ALIASES: Record<string, Unit> = {
   year: 'year',
 };
 
-/** One reading of a name: the name without its date, and the date. */
 export interface ChapterDateSplit {
   name: string;
   date: string;
@@ -89,16 +72,12 @@ const iso = (ms: number) => new Date(ms).toISOString();
 const utcDate = (year: number, month: number, day: number) =>
   month >= 0 && month < 12 && day >= 1 && day <= 31 ? iso(Date.UTC(year, month, day)) : '';
 
-/**
- * A relative date only as exact as it was said ("2 weeks ago" is a day, not a millisecond),
- * so reading the same list again later gives the same date and the chapter isn't re-saved.
- */
+// Quantize relative dates to their unit (capped at 1 day) so repeated parses stay stable.
 const roughly = (ms: number, unit: Unit) => {
   const step = Math.min(UNIT_MS[unit], UNIT_MS.day);
   return iso(Math.floor(ms / step) * step);
 };
 
-/** What is left of a name once its date is gone: no trailing separators or spaces. */
 const SEPARATORS = new Set([' ', '-', '–', '—', '|', '·', '•', ',', ':']);
 const tidy = (prefix: string) => {
   let end = prefix.length;
@@ -106,28 +85,19 @@ const tidy = (prefix: string) => {
   return prefix.slice(0, end);
 };
 
-/*
- * The patterns below aren't anchored at the start, so each repeat is bounded: an unbounded
- * one is retried from every position of a long run of digits or letters (a slow name could
- * stall the parse). A chapter number and a date amount together are never 10 digits.
- */
+// Unanchored digit repeats are bounded to 9 chars to prevent ReDoS backtracking on long names.
 
-/**
- * Every way to split a date off the end of `name`, most likely first. Several only when
- * the date starts with digits run into the chapter number's.
- */
+/** Returns candidate splits of a trailing date from `name`, ordered most likely first. */
 export function chapterDateSplits(name: string, now = Date.now()): ChapterDateSplit[] {
   const text = name.replace(/\s+/g, ' ').trim();
   const splits: ChapterDateSplit[] = [];
   const add = (prefix: string, date: string, needsNumber = false) => {
     const left = tidy(prefix);
     if (!date || !left) return;
-    // A word on its own ("today", "last week") could be the title's; only taken from right
-    // after the chapter's number.
+    // Bare words like "today" or "last week" could be part of a title unless preceded by a number.
     if (needsNumber && !/\d$/.test(prefix.trimEnd())) return;
     splits.push({ name: left, date });
   };
-  /** Each split of run-together leading digits: the date's share, shortest first. */
   const leading = (before: string, digits: string, most: number, make: (n: number) => string) => {
     for (let take = 1; take <= digits.length; take++) {
       const amount = Number(digits.slice(-take));
@@ -200,24 +170,18 @@ export function chapterDateSplits(name: string, now = Date.now()): ChapterDateSp
   return splits;
 }
 
-/** The last number in a name, as the chapter number it gives. */
 function numberIn(name: string): number | null {
   const all = name.match(/\d+(?:\.\d+)?/g);
   return all ? Number(all.at(-1)) : null;
 }
 
-/**
- * The chapters with dates taken off their names, as described at the top. The list is
- * returned as is (the same array) when no chapter needed it.
- */
+/** Strips trailing dates from undated chapter names and fixes run-together chapter numbers. */
 export function separateChapterDates<T extends ChapterLike>(chapters: T[], now = Date.now()): T[] {
   const options = chapters.map((chapter) =>
     chapter.release_date || !chapter.name ? [] : chapterDateSplits(chapter.name, now),
   );
   if (options.every((splits) => splits.length === 0)) return chapters;
 
-  // The numbers already known: chapters with no date in their name, and the ones with only
-  // one way to read it.
   const known: (number | null)[] = chapters.map((chapter, index) =>
     options[index].length === 0
       ? chapter.chapter_number
@@ -250,7 +214,7 @@ export function separateChapterDates<T extends ChapterLike>(chapters: T[], now =
       chosen = splits.reduce((best, split) => (distance(split) < distance(best) ? split : best));
       known[index] = numberIn(chosen.name);
     }
-    // The source read its number off the run-together text ("1032" for chapter 103).
+    // Fix chapter numbers parsed from run-together text (e.g. "1032" for chapter 103).
     const cleanNumber = numberIn(chosen.name);
     const sentNumber = String(chapter.chapter_number);
     const chapter_number =

@@ -28,23 +28,6 @@ import { mapConcurrent } from '../utils/mapConcurrent.js';
 import { ValidationError } from '../utils/customErrors.js';
 import { announceLibraryChange, EVERYONE } from '../utils/libraryChanges.js';
 
-/**
- * Finds downloads the app has no record of, and adds them back.
- *
- * The pages of a downloaded chapter outlive the database that knew what they were: app data
- * deleted, a new computer, a new Windows account, or a folder this install never used. This
- * walks the download folders (the ones the app knows, or one the user points at), works out
- * which source, title and chapter each folder is, and creates the records that make it a
- * download again. Nothing on disk is copied, moved or changed.
- *
- * A chapter is identified by the info file the download worker writes beside its pages
- * (utils/downloadIdentity.ts), or, for downloads made before that, by its folder names:
- * `Title [source]/Chapter_12 - <end of the chapter key>`. Those name the source and keep only
- * part of the chapter's key, so the title is looked up on its source to recover the rest,
- * which needs that source to be installed. Until it is, such a title waits rather than
- * coming back half-identified.
- */
-
 interface FoundChapter {
   dir: string;
   root: string;
@@ -78,14 +61,11 @@ interface ResolvedTitle {
   title: string;
   author: string | null;
   thumbnailUrl: string | null;
-  /** The source's listing, when older downloads were matched against it. */
   details: MangaDetails | null;
   chapters: ResolvedChapter[];
 }
 
-/** A title folder holding more chapter folders than this is not one the app made. */
 const MAX_CHAPTERS_PER_TITLE = 10_000;
-/** Stops a folder chosen by mistake (a whole drive) from being walked for minutes. */
 const MAX_TITLE_FOLDERS = 5_000;
 
 function comparable(candidate: string): string {
@@ -119,12 +99,6 @@ async function isChapterFolder(dir: string): Promise<boolean> {
   }
 }
 
-/**
- * The download root for a folder the user picked.
- *
- * People pick the folder they recognise, which may be a title folder or even a chapter
- * folder rather than the root above them, so those are walked up from.
- */
 async function rootForPickedFolder(picked: string): Promise<string> {
   if (!path.isAbsolute(picked)) throw new ValidationError('Enter a full folder path');
   let dir: string;
@@ -181,7 +155,6 @@ async function walk(roots: string[]): Promise<FoundTitle[]> {
         }
         if (!isWithin(titleDir, chapterDir)) continue;
         const key = comparable(chapterDir);
-        // A folder some download row already points at is a download the app has.
         if (seenChapters.has(key) || references.has(key)) continue;
         seenChapters.add(key);
         if (!(await isChapterFolder(chapterDir))) continue;
@@ -198,24 +171,14 @@ async function walk(roots: string[]): Promise<FoundTitle[]> {
   return [...titles.values()];
 }
 
-// ---------------------------------------------------------------- older downloads ----
-
 type Lookup =
   | { kind: 'found'; details: MangaDetails; keyBySuffix: Map<string, string> }
   | { kind: 'not-found' }
   | { kind: 'failed' };
 
-/** One lookup per title for a while: the Downloads page scans each time it opens. */
 const LOOKUP_TTL_MS = 15 * 60_000;
 const lookups = new Map<string, { at: number; result: Promise<Lookup> }>();
 
-/**
- * Finds the title an older download folder came from, on its source.
- *
- * The folder keeps the title as written to disk (unsafe characters replaced) and the last 24
- * characters of each chapter's key. Search results are compared on the same written form,
- * and the one whose chapters account for the most folders wins.
- */
 async function lookUpOnSource(
   source: string,
   folderTitle: string,
@@ -259,18 +222,15 @@ async function lookUpOnSource(
   })();
   lookups.set(cacheKey, { at: Date.now(), result });
   const settled = await result;
-  // A failure is worth trying again on the next scan rather than for fifteen minutes.
+  // Evict failed lookups so the next scan can retry immediately.
   if (settled.kind === 'failed') lookups.delete(cacheKey);
   return settled;
 }
-
-// ---------------------------------------------------------------- identification ----
 
 async function existsAsFolder(candidate: string | null): Promise<boolean> {
   return candidate ? isDirectory(candidate) : false;
 }
 
-/** Whether this chapter already has a finished download whose folder is still there. */
 async function alreadyDownloaded(source: string, slug: string, key: string): Promise<boolean> {
   const chapter = await chapterRepository.findChapterByKey({
     source,
@@ -399,6 +359,7 @@ const STATUS_ORDER: RestorableTitleStatus[] = [
   'nothing-to-restore',
 ];
 
+/** Scans download roots for unrecorded chapter folders that can be restored. */
 export async function scanForDownloadsToRestore(root?: string): Promise<DownloadRestoreScan> {
   const [{ roots, titles }, sources] = await Promise.all([
     scanRoots(root),
@@ -419,11 +380,10 @@ export async function scanForDownloadsToRestore(root?: string): Promise<Download
   };
 }
 
-// ----------------------------------------------------------------------- restoring ----
-
-/** One restore at a time, so two clicks can't create the same chapter's record twice. */
+// Serialize restores so concurrent calls cannot create duplicate records.
 let restoreLock: Promise<unknown> = Promise.resolve();
 
+/** Restores selected previously-downloaded chapters into the database without moving files. */
 export function restoreDownloads(
   titleIds: string[],
   root?: string,
@@ -434,7 +394,6 @@ export function restoreDownloads(
 }
 
 async function restoreNow(selected: Set<string>, root?: string): Promise<DownloadRestoreResult> {
-  // Scanned again rather than trusting the caller's copy: folders may have changed since.
   const { titles } = await scanRoots(root);
   const result: DownloadRestoreResult = { restored: 0, relinked: 0, titles: [] };
 
@@ -445,8 +404,7 @@ async function restoreNow(selected: Set<string>, root?: string): Promise<Downloa
 
     downloadService.approveDownloadRoot(resolved.found.root);
     const details = resolved.details;
-    // in_library false: creates the title's row, or reuses the one there is, without
-    // adding it to anyone's library. The Downloads page does that, as the user chooses.
+    // Add as non-library shadow row so the user chooses whether to add to library.
     const manga = await mangaRepository.addManga({
       source: resolved.source,
       slug: resolved.slug,
@@ -506,7 +464,7 @@ async function restoreNow(selected: Set<string>, root?: string): Promise<Downloa
   return result;
 }
 
-/** For tests: forget cached source lookups. */
+/** Clears cached source lookups for download restore (intended for tests). */
 export function clearRestoreLookupCache(): void {
   lookups.clear();
 }

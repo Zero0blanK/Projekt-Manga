@@ -1,18 +1,3 @@
-/**
- * Builds a self-contained staging tree for the installer to package.
- *
- * Why this exists: npm workspaces hoist dependencies to the repo root, so `apps/server` and
- * `apps/web` have almost empty `node_modules` of their own. Pointing electron-builder's
- * `extraResources` straight at them would ship a server missing express and Prisma, and
- * without a `package.json`, so Node would parse the ESM build as CommonJS and fail on the
- * first `import`.
- *
- * So each app is staged into its own directory with its real `package.json`, and
- * production dependencies are installed *there*, outside the workspace, where npm has to
- * materialise a complete tree instead of hoisting.
- *
- * Run from apps/desktop:  node scripts/stage-installer.mjs
- */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { builtinModules, createRequire } from 'node:module';
@@ -32,21 +17,13 @@ if (outputName !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(outputName))
   throw new Error('--out-dir must be a new directory name inside apps/desktop');
 }
 const STAGING = path.join(DESKTOP, outputName ?? 'staging');
-// An explicit output preserves previous artifacts and refuses an existing destination.
 if (outputName !== undefined) fs.mkdirSync(STAGING);
-/** Outside `staging/`, which is cleared on every run — the download is tens of megabytes
- * and does not change between builds. */
+// Kept outside staging/ so the Node binary download is cached across runs.
 const NODE_CACHE = path.join(DESKTOP, '.node-runtime-cache');
 
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 
-/**
- * `shell` only for the `.cmd` shims, which Windows cannot execute directly.
- *
- * Not for everything on win32: running `C:\Program Files\nodejs\node.exe` through the
- * shell splits the path at the space, and the failure surfaces as a bare non-zero exit
- * with no message.
- */
+// Use shell only for .cmd shims; running node.exe through cmd breaks paths with spaces.
 function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: 'inherit', shell: command.endsWith('.cmd') });
 }
@@ -56,7 +33,6 @@ function copyDir(from, to) {
   fs.cpSync(from, to, { recursive: true });
 }
 
-/** The version of `name` the workspace actually installed for `appDir`, or null. */
 function installedVersion(appDir, name) {
   for (const base of [appDir, ROOT]) {
     const manifest = path.join(base, 'node_modules', name, 'package.json');
@@ -65,12 +41,7 @@ function installedVersion(appDir, name) {
   return null;
 }
 
-/**
- * Windows holds handles on freshly-used files for a moment after the process exits — the
- * Prisma query engine binaries in particular — so deleting a staging tree that was just
- * built throws EPERM. Retrying briefly is the difference between a rebuild that works and
- * one that fails every second run.
- */
+// Retry on Windows EPERM from short-lived file handles on freshly built native/Prisma binaries.
 function removeWithRetry(target, attempts = 5) {
   for (let attempt = 1; attempt <= attempts; attempt++) {
     try {
@@ -83,20 +54,10 @@ function removeWithRetry(target, attempts = 5) {
   }
 }
 
-/**
- * Rebuilds the apps before staging them.
- *
- * Copying whatever `dist`/`.next` happen to exist could ship a stale build. Building here
- * makes `npm run package` reproducible instead of dependent on what was last run by hand.
- *
- * NEXT_PUBLIC_API_URL is pinned to the relative base on purpose. It is inlined at build
- * time, and the installer's single-origin design (apps/web's `src/proxy.ts`, the
- * runtime API port) depends on the bundle holding "/api" rather than a baked host:port.
- * Building without it produces an installer that looks fine and cannot load a cover.
- */
 console.log('[stage] building server, extensions and web');
 run(npm, ['run', 'build', '--workspace=@projekt-manga/server'], ROOT);
 run(npm, ['run', 'build', '--workspace=@projekt-manga/extensions'], ROOT);
+// Pin NEXT_PUBLIC_API_URL=/api at build time so the standalone bundle routes via apps/web's proxy.
 execFileSync(npm, ['run', 'build', '--workspace=ProjektManga'], {
   cwd: ROOT,
   stdio: 'inherit',
@@ -109,21 +70,8 @@ if (outputName === undefined) {
   removeWithRetry(STAGING);
 }
 
-// -------------------------------------------------- workspace imports -------------
-/**
- * The extension sandbox, the one workspace package the API bundle leaves external.
- *
- * Its `/sandbox` subpath only: the package's root entry pulls in puppeteer and playwright,
- * which a sandboxed source could not drive anyway. (`types` and `schemas` are inside the
- * bundle; see bundle-server.mjs.)
- */
 const EXTENSIONS_DIR = path.join(ROOT, 'apps', 'extensions');
 
-/**
- * Every built module the sandbox reaches: the files in dist/sandbox, then whatever they
- * import relatively, followed to the end. The runner is forked by path, so each of them
- * has to ship as a file.
- */
 function sandboxModules() {
   const sandboxDir = path.join(EXTENSIONS_DIR, 'dist', 'sandbox');
   if (!fs.existsSync(sandboxDir)) {
@@ -155,20 +103,17 @@ function sandboxModules() {
 
 const BUILTINS = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 
-/** The package name a bare import specifier refers to ("tldts", "@scope/pkg/sub" -> "@scope/pkg"). */
 function packageOf(specifier) {
   const parts = specifier.split('/');
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
-/** Every bare specifier imported by `files`. Built output only, so a plain scan of
- * `from '…'`, `import('…')` and `require('…')` is enough. */
 function bareImports(files) {
   const found = new Set();
   const pattern =
     /(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)['"]([^'"./][^'"]*)['"]/gm;
   for (const file of files) {
-    // Comments survive the build, and one saying from "didn't answer" looks like an import.
+    // Strip comments so prose like `from "..."` isn't mistaken for an import.
     const text = fs.readFileSync(file, 'utf-8').replace(/^\s*(?:\/\/|\/\*|\*).*$/gm, '');
     for (const match of text.matchAll(pattern)) {
       const specifier = match[1];
@@ -178,14 +123,6 @@ function bareImports(files) {
   return found;
 }
 
-/**
- * Third-party packages the sandbox imports, pinned like the server's own.
- *
- * The sandbox is copied in by hand without its dependencies, so a package only it uses
- * (`tldts`) was once missing from the installed app and the API exited with
- * ERR_MODULE_NOT_FOUND on every start. A local or CI build never noticed: under the
- * monorepo, Node's node_modules walk-up found the hoisted copy.
- */
 function sandboxRuntimeDependencies() {
   const declared =
     JSON.parse(fs.readFileSync(path.join(EXTENSIONS_DIR, 'package.json'), 'utf-8')).dependencies ??
@@ -204,15 +141,8 @@ function sandboxRuntimeDependencies() {
   return dependencies;
 }
 
-// ----------------------------------------------------------------- server ----------
 const serverSrc = path.join(ROOT, 'apps', 'server');
 const serverOut = path.join(STAGING, 'server');
-/**
- * The API ships as a bundle (scripts/bundle-server.mjs): dist/server.js, dist/app.mjs and its
- * source map, instead of tsc's output beside a full production install. The staged
- * package.json depends only on what the bundle leaves external, so `npm install` below
- * installs just those and their own dependencies.
- */
 console.log('[stage] server: bundling the API');
 fs.mkdirSync(path.join(serverOut, 'dist'), { recursive: true });
 const bundle = await bundleServer({ serverDir: serverSrc, outDir: path.join(serverOut, 'dist') });
@@ -255,23 +185,13 @@ const serverPkg = JSON.parse(fs.readFileSync(path.join(serverSrc, 'package.json'
   );
 }
 copyDir(path.join(serverSrc, 'prisma'), path.join(serverOut, 'prisma'));
-// Served by routes/docs.route.ts, which logs an ENOENT at startup without it.
 const openapi = path.join(serverSrc, 'openapi.yaml');
 if (fs.existsSync(openapi)) fs.copyFileSync(openapi, path.join(serverOut, 'openapi.yaml'));
-// Migrations are applied by the server itself (apps/server/src/configs/applyMigrations.ts),
-// so the Prisma CLI, its config and its engines are not shipped. Only the SQL is needed.
 
 console.log('[stage] server: installing production dependencies');
 run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], serverOut);
 
-/**
- * Local page translation's runtime, cut down to what this installer runs.
- *
- * onnxruntime-node ships its binaries for every platform (about 290 MB); only this one's
- * stays. onnxruntime-web (about 140 MB) is a dependency of @huggingface/transformers, but
- * its Node build already carries what it uses and never loads the package. The models
- * themselves are not shipped: the server downloads them on first use.
- */
+// Prune unused platform binaries from onnxruntime-node and drop onnxruntime-web.
 {
   const modules = path.join(serverOut, 'node_modules');
   const bins = path.join(modules, 'onnxruntime-node', 'bin', 'napi-v6');
@@ -299,16 +219,6 @@ run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], serverOut);
   console.log(`[stage] server: translation runtime kept for ${process.platform}/${process.arch}`);
 }
 
-/**
- * The generated Prisma client, copied from the server build.
- *
- * `@prisma/client` loads the client generated for this schema from node_modules/.prisma,
- * and a fresh install leaves only a stub there. The server build that ran above
- * (`prisma generate` in apps/server) wrote it into the repository's node_modules, from the
- * same schema and the same @prisma/client version the staged tree pins, so it is the same
- * client a generate inside the staged tree would produce. Copying it is what lets the
- * installer leave the Prisma CLI out.
- */
 {
   const generated = path.join(ROOT, 'node_modules', '.prisma', 'client');
   const staged = path.join(serverOut, 'node_modules', '.prisma', 'client');
@@ -343,23 +253,6 @@ run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], serverOut);
   console.log(`[stage] server: Prisma client for ${expected.length} models`);
 }
 
-// ----------------------------------------------------------------- web -------------
-/**
- * The web app ships as Next's standalone output, not as `.next` plus a full
- * `npm install`.
- *
- * `next build` (with PROJEKT_MANGA_STANDALONE=1, see next.config.ts) traces the files
- * the server loads and copies just those into `.next/standalone`, with a `server.js` to
- * start it. The repository root is the tracing root, so the output mirrors the monorepo:
- * `apps/web/server.js` beside a `node_modules` holding only the traced packages. It is
- * shipped as it is; moving `server.js` away from that `node_modules` would break module
- * resolution.
- *
- * Next leaves two folders out for a CDN to serve, and the desktop app has none, so they
- * are copied in by hand: `.next/static` (the browser's scripts and styles) and `public`
- * (the brand images and the OCR engine under public/ocr, which the Translate page loads
- * by URL). The server serves both once they sit beside it.
- */
 const webSrc = path.join(ROOT, 'apps', 'web');
 const webOut = path.join(STAGING, 'web');
 const standaloneSrc = path.join(webSrc, '.next', 'standalone');
@@ -376,17 +269,7 @@ copyDir(standaloneSrc, webOut);
 copyDir(path.join(webSrc, '.next', 'static'), path.join(webApp, '.next', 'static'));
 copyDir(path.join(webSrc, 'public'), path.join(webApp, 'public'));
 
-/**
- * Proves every package the web server loads at run time was copied into the standalone
- * output.
- *
- * Turbopack leaves a package it does not bundle as `.x("name", () => require("name"))` in
- * the server chunks, and relies on tracing to have copied it. Tracing follows static
- * `require`s and `import`s; a package that loads files by a computed path can be missed,
- * and nothing would notice until a page using it failed on a user's machine. Resolution
- * must land inside the staged tree: the staging folder sits inside the monorepo, so a
- * missing package would otherwise resolve from the repository's own node_modules.
- */
+// Verify traced externals resolve inside webOut rather than walking up to the repo's node_modules.
 function verifyWebExternals() {
   const fromServer = createRequire(path.join(webApp, 'server.js'));
   const external = /\.[a-zA-Z]\("([^"]+)",\s*\(\)\s*=>\s*(?:require|import)\("\1"\)\)/g;
@@ -422,7 +305,6 @@ function verifyWebExternals() {
 }
 verifyWebExternals();
 
-/** Files the Translate page fetches by URL from public/ocr (see scripts/copy-ocr-assets.mjs). */
 for (const file of ['worker.min.js', 'lang/jpn_vert.traineddata.gz']) {
   if (!fs.existsSync(path.join(webApp, 'public', 'ocr', ...file.split('/')))) {
     throw new Error(
@@ -432,19 +314,6 @@ for (const file of ['worker.min.js', 'lang/jpn_vert.traineddata.gz']) {
   }
 }
 
-// -------------------------------------------------- workspace packages -------------
-/**
- * The extension sandbox, which the API bundle leaves external.
- *
- * It cannot be bundled: `spawnSandboxedSource` forks `runner.js` from beside its own module,
- * so the runner has to exist as a file. Copied by hand because it is a workspace package
- * with no registry version to install, and only the sandbox: the package's root entry pulls
- * in puppeteer and playwright, which a sandboxed source could not drive anyway. The health
- * route, the only importer of the root, loads it lazily and degrades when it is absent.
- *
- * Only the modules the sandbox reaches are shipped, with their source maps so stack
- * traces from it name its src/ files.
- */
 const serverScopeDir = path.join(serverOut, 'node_modules', '@projekt-manga');
 const stagedExtensions = path.join(serverScopeDir, 'extensions');
 {
@@ -463,20 +332,11 @@ const stagedExtensions = path.join(serverScopeDir, 'extensions');
   console.log(`[stage] server: extension sandbox (${modules.length} modules)`);
 }
 
-/**
- * Proves every bare import in the shipped server tree resolves *from inside it*.
- *
- * Resolution walks up from the importing file, and the staging directory sits inside the
- * monorepo, so a missing package can still resolve from the repo's hoisted node_modules.
- * Any hit outside the staged tree is therefore a failure, not a pass.
- */
+// Verify staged imports resolve inside serverOut rather than walking up to the repo's node_modules.
 function verifyStagedImports() {
   const missing = [];
   const roots = [
-    // The bundle carries plenty of require('…') text from the packages inside it; what it
-    // actually loads at run time is the external list esbuild reported.
     { dir: path.join(serverOut, 'dist'), specifiers: bundle.externals },
-    // The staged copy of every module the sandbox reaches.
     {
       dir: path.join(stagedExtensions, 'dist', 'sandbox'),
       specifiers: bareImports(
@@ -490,7 +350,7 @@ function verifyStagedImports() {
     const from = createRequire(path.join(dir, 'index.js'));
     for (const specifier of specifiers) {
       const pkg = packageOf(specifier);
-      // The root entry of extensions is loaded lazily and is meant to be absent here.
+      // Root entry of extensions is loaded lazily and intentionally omitted.
       if (pkg === '@projekt-manga/extensions' && specifier === pkg) continue;
       let resolved = null;
       try {
@@ -520,15 +380,8 @@ function verifyStagedImports() {
 }
 verifyStagedImports();
 
-// ------------------------------------------------------------ node runtime ----------
-// The API child must run on Node >= 25 for the extension sandbox to be enforceable at
-// all; Electron's own bundled Node is older. See stage-node-runtime.mjs.
 await stageNodeRuntime(STAGING, NODE_CACHE);
 
-// -------------------------------------------------------- runtime manifest ----------
-// Fingerprints the rarely-changing runtime layer (Electron, Node binary, native/runtime
-// node_modules, static OCR assets) so future releases with an unchanged runtime can ship
-// a small incremental app-code patch instead of forcing a full installer download.
 const runtimeManifest = computeRuntimeManifest({
   desktopDir: DESKTOP,
   stagingDir: STAGING,

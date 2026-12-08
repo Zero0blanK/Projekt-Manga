@@ -1,5 +1,3 @@
-/** Manages cookies and sessions, isolated per proxy. */
-
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -28,9 +26,8 @@ export interface Session {
   requestCount: number;
 }
 
-const DEFAULT_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+const DEFAULT_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000;
 
-/** A stored entry worth loading: the file is read back as data, not trusted as a Session. */
 function isStoredSession(value: unknown): value is { key: string; session: Session } {
   if (typeof value !== 'object' || value === null) return false;
   const { key, session } = value as { key?: unknown; session?: Partial<Session> | null };
@@ -44,7 +41,6 @@ function isStoredSession(value: unknown): value is { key: string; session: Sessi
   );
 }
 
-/** Host-vs-cookie-domain match, honouring the leading-dot subdomain convention. */
 export function domainMatches(host: string, cookieDomain: string): boolean {
   const normalized = cookieDomain.trim().replace(/^\./, '').toLowerCase();
   if (!normalized) {
@@ -54,21 +50,12 @@ export function domainMatches(host: string, cookieDomain: string): boolean {
   return target === normalized || target.endsWith(`.${normalized}`);
 }
 
-/**
- * Narrow a session's cookie jar to the ones in scope for `targetUrl`.
- *
- * Sessions are keyed by proxy, not by site, so a single jar can hold cookies belonging to
- * several unrelated sources. Anything about to hand cookies to a browser context or an
- * outbound request must filter first, or a cookie set while scraping one source gets
- * replayed against another — a correctness bug and a fingerprinting signal.
- */
+/** Scopes a proxy-keyed cookie jar to `targetUrl` so cookies don't leak across sources. */
 export function cookiesForUrl(cookies: Cookie[], targetUrl: string): Cookie[] {
   let host: string;
   try {
     host = new URL(targetUrl).hostname;
   } catch {
-    // An unparseable target tells us nothing about which cookies are in scope, so send
-    // none rather than guessing and handing over the whole jar.
     return [];
   }
   return cookies.filter((c) => domainMatches(host, c.domain));
@@ -90,12 +77,7 @@ export class SessionManager {
     }
   }
 
-  /**
-   * Periodically flush sessions/cookies to disk in addition to the shutdown save, so an
-   * ungraceful exit (crash, OOM-kill) loses at most one interval's worth of session state
-   * instead of everything since the last clean shutdown. No-ops when persistSessions is
-   * off. Safe to call more than once — later calls replace the previous interval.
-   */
+  /** Periodically flushes sessions to disk; no-ops when `persistSessions` is false. */
   startAutosave(intervalMs: number = DEFAULT_AUTOSAVE_INTERVAL_MS): void {
     this.stopAutosave();
 
@@ -124,13 +106,7 @@ export class SessionManager {
     }
   }
 
-  /**
-   * Generates the session key from the proxy URL.
-   *
-   * A proxy URL can carry credentials and these keys are written to disk, so it's hashed.
-   * The full SHA-256: a short hash could collide, making two proxies silently share cookies
-   * and fingerprint, which this map exists to prevent.
-   */
+  // Full SHA-256 avoids hash collisions that would silently share cookies across proxies.
   private getSessionKey(proxyUrl: string | null): string {
     if (!this.config.isolatePerProxy || !proxyUrl) {
       return 'direct';
@@ -167,7 +143,6 @@ export class SessionManager {
       return null;
     }
 
-    // Expired session.
     if (Date.now() - session.createdAt > this.config.maxSessionAge) {
       this.sessions.delete(key);
       return null;
@@ -212,15 +187,7 @@ export class SessionManager {
     }
   }
 
-  /**
-   * Get cookies for a session, optionally scoped to the host they're about to be sent to.
-   *
-   * A session is keyed by proxy, not by site, and collapses to the shared 'direct' key
-   * whenever no proxy is configured — so one session's cookie jar can hold cookies from
-   * several unrelated sources at once. Callers that are about to attach these to a
-   * request must pass `targetUrl` so a cookie set by one source can't be replayed against
-   * another; omitting it returns the whole jar and is only safe for inspection/persistence.
-   */
+  /** Returns unexpired cookies for `sessionId`, scoped to `targetUrl` when provided. */
   getCookies(sessionId: string, targetUrl?: string): Cookie[] {
     for (const [, session] of this.sessions) {
       if (session.id === sessionId) {
@@ -246,7 +213,6 @@ export class SessionManager {
     const key = this.getSessionKey(proxyUrl);
     const oldSession = this.sessions.get(key);
 
-    // Keep the old fingerprint when rotating, if there is one.
     const fingerprint = oldSession?.fingerprint || {
       userAgent: 'Mozilla/5.0',
       platform: 'Win32',
@@ -278,8 +244,7 @@ export class SessionManager {
       session: { ...session, proxyUrl: session.proxyUrl && redactProxyUrl(session.proxyUrl) },
     }));
 
-    // Cookies are credentials: readable by this user only, and swapped in whole so a crash
-    // can't leave half a file.
+    // Atomic write with 0600 permissions since cookies are credentials.
     const filePath = path.join(this.storagePath, 'sessions.json');
     const temporary = `${filePath}.${process.pid}.tmp`;
     await fs.promises.writeFile(temporary, JSON.stringify(sessionsArray, null, 2), { mode: 0o600 });

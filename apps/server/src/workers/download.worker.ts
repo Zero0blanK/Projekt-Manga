@@ -13,8 +13,6 @@ import path from 'path';
 import { promises as fsp } from 'fs';
 import { EventEmitter } from 'events';
 
-// ─── Types ───────────────────────────────────────────────────────────────────
-
 type DownloadRecord = download & { manga: manga; chapter: Chapter };
 
 interface DownloadProgress {
@@ -24,20 +22,9 @@ interface DownloadProgress {
   pagesDownloaded: number;
 }
 
-// ─── Rate Limiter ────────────────────────────────────────────────────────────
-
-/**
- * Spaces outbound source requests by at least `minInterval`, across all concurrent
- * downloads.
- *
- * The slot is reserved synchronously, before any await. Reading the timestamp, awaiting,
- * then writing it back would let concurrent callers compute the same delay and fire
- * together, defeating the spacing.
- */
+/** Spaces outbound source requests by at least `minInterval` across concurrent downloads. */
 export class RateLimiter {
-  /** When the next request is allowed to go out. Advanced synchronously as each caller
-   * claims its slot, so concurrent callers queue behind one another instead of all
-   * reading the same value. */
+  // Reserved synchronously before await so concurrent callers don't compute the same delay.
   private nextSlot = 0;
   private minInterval: number;
 
@@ -61,21 +48,15 @@ export class RateLimiter {
   }
 }
 
-// ─── Download Worker ─────────────────────────────────────────────────────────
-
-/** Exported for tests only — the app uses the singleton at the bottom of this file, because
- * the queue, the concurrency budget and the retry timers are process-wide state that two
- * instances would each keep their own copy of. */
+/** Exported for tests; runtime uses the default singleton for shared queue/concurrency state. */
 export class DownloadWorker extends EventEmitter {
   private static readonly PAGE_BATCH_SIZE = 5000;
   private static readonly MAX_QUEUE_SIZE = 100;
   private static readonly MAX_RETRIES = 3;
   private static readonly RETRY_BASE_DELAY_MS = 5_000;
-  private static readonly STALL_TIMEOUT_MS = 30 * 60_000; // 30 min
+  private static readonly STALL_TIMEOUT_MS = 30 * 60_000;
   private static readonly FALLBACK_INTERVAL_MS = 30_000;
   private static readonly PROGRESS_WRITE_INTERVAL_MS = 1_000;
-  /** Refuse to start a chapter with less than this much room left. Overridable via
-   * DOWNLOAD_MIN_FREE_BYTES. */
   private static readonly DEFAULT_MIN_FREE_BYTES = 500 * 1024 * 1024;
 
   private queue: string[] = [];
@@ -83,14 +64,9 @@ export class DownloadWorker extends EventEmitter {
   private activeDownloads = new Map<string, AbortController>();
   private downloadThreads = new Map<string, Promise<void>>();
   private retryCounts = new Map<string, number>();
-  /** Last time each download's page counter was persisted — see reportPageProgress. */
   private lastProgressWrite = new Map<string, number>();
-  /** Pending backoff timers, so pausing or cancelling can call one off instead of having
-   * it re-queue a download the reader has already stopped. */
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Abort-if-silent timers, re-armed as each page starts — see armStallTimer. */
   private stallTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /** Downloads the stall guard failed, whose aborted run must not overwrite that. */
   private stalledDownloads = new Set<string>();
   private maxConcurrent = 3;
   private rateLimiter = new RateLimiter(200);
@@ -104,8 +80,6 @@ export class DownloadWorker extends EventEmitter {
     this.registerShutdownHandlers();
     this.startFallbackTimer();
   }
-
-  // ─── Public API ──────────────────────────────────────────────────────────
 
   addToQueue(downloadId: string): boolean {
     if (this.isShuttingDown) return false;
@@ -159,8 +133,6 @@ export class DownloadWorker extends EventEmitter {
   async resumeDownload(downloadId: string): Promise<void> {
     this.pausedDownloads.delete(downloadId);
     this.retryCounts.delete(downloadId);
-    // A run that was paused is unwinding, not running: it left activeDownloads when it was
-    // aborted, though its thread is still settling. processQueue holds the id until then.
     if (!this.queue.includes(downloadId) && !this.activeDownloads.has(downloadId)) {
       this.queue.push(downloadId);
     }
@@ -205,15 +177,7 @@ export class DownloadWorker extends EventEmitter {
     }
   }
 
-  /**
-   * Returns downloads a previous run left unfinished to the queue.
-   *
-   * The queue, retry counts and abort controllers live in memory, so after a restart or
-   * crash a row left at IN_PROGRESS or waiting at PENDING would otherwise never advance,
-   * and a paused one couldn't be told from a queued one. Called once at startup, after
-   * sources are loaded. Pushed past MAX_QUEUE_SIZE on purpose: that cap turns away new
-   * requests, and these were already accepted.
-   */
+  /** Re-queues interrupted `IN_PROGRESS`/`PENDING` downloads and restores `PAUSED` state at startup. */
   async recoverInterruptedDownloads(): Promise<number> {
     try {
       const paused = await downloadRepository.getDownloadsByStatus('PAUSED');
@@ -240,8 +204,6 @@ export class DownloadWorker extends EventEmitter {
       }
       return ids.length;
     } catch {
-      // Never fatal to startup: downloads are a background feature, and failing to
-      // recover them must not stop the server coming up.
       recordDiagnosticEvent({
         level: 'error',
         area: 'download',
@@ -266,8 +228,6 @@ export class DownloadWorker extends EventEmitter {
     };
   }
 
-  // ─── Queue Processing ────────────────────────────────────────────────────
-
   private processQueue(): void {
     if (this.isShuttingDown) return;
 
@@ -276,26 +236,15 @@ export class DownloadWorker extends EventEmitter {
         const available = this.maxConcurrent - this.activeDownloads.size;
         if (available <= 0) return;
 
-        /**
-         * Counts *launches*, not loop iterations.
-         *
-         * Skipped entries must not consume a free slot. `addToQueue` does not filter paused
-         * ids, so skippable entries can sit at the head; if skips counted toward the bound,
-         * a pass could start nothing, and the only re-entry point (the `finally` of a
-         * launched download) would never fire, leaving real work stalled behind them.
-         */
+        // Count launches (not skips) so paused/unwinding entries don't starve active slots.
         let launched = 0;
-        // Entries that are still unwinding from a previous run. Collected rather than pushed
-        // back inside the loop: re-queueing mid-loop while the exit condition counts launches
-        // would keep handing the same id back to itself, which never terminates.
+        // Collect unwinding entries and unshift once outside the loop so it terminates.
         const stillFinishing: string[] = [];
 
         while (launched < available && this.queue.length > 0) {
           const downloadId = this.queue.shift();
           if (!downloadId) break;
 
-          // Dropped outright — a paused download is not waiting for a slot, and resume()
-          // re-queues it.
           if (this.pausedDownloads.has(downloadId)) continue;
           if (this.downloadThreads.has(downloadId)) {
             stillFinishing.push(downloadId);
@@ -306,8 +255,6 @@ export class DownloadWorker extends EventEmitter {
           launched++;
         }
 
-        // Back at the front, in their original order: they were ahead of whatever is left in
-        // the queue, and a download that is merely finishing should not lose its place.
         if (stillFinishing.length > 0) {
           this.queue.unshift(...stillFinishing);
         }
@@ -323,8 +270,6 @@ export class DownloadWorker extends EventEmitter {
         }),
       );
   }
-
-  // ─── Download Lifecycle ──────────────────────────────────────────────────
 
   private launchDownload(downloadId: string): void {
     if (this.pausedDownloads.has(downloadId)) return;
@@ -370,15 +315,7 @@ export class DownloadWorker extends EventEmitter {
     }
   }
 
-  /**
-   * Stall guard: fails a download that makes no progress for STALL_TIMEOUT_MS. Re-armed as
-   * each page starts, so a long chapter that keeps moving is left alone.
-   *
-   * Deliberately does NOT delete the downloadThreads entry — launchDownload treats that
-   * map as "is this id already running", so releasing it here while the promise was
-   * still unwinding let a re-queue start a second executeDownload for the same id, with
-   * two writers on one file_path. The entry is released when the promise has settled.
-   */
+  // Keep downloadThreads entry until the promise settles so re-queues cannot double-write.
   private armStallTimer(downloadId: string): void {
     this.clearStallTimer(downloadId);
     const timer = setTimeout(() => {
@@ -415,7 +352,6 @@ export class DownloadWorker extends EventEmitter {
   private async executeDownload(downloadId: string): Promise<void> {
     const download = await downloadRepository.getDownloadById(downloadId);
     if (!download) throw new NotFoundError('Download record not found');
-    // Resumed while it was finishing: the queued repeat finds the work already done.
     if (download.status === 'COMPLETED') return;
 
     const chapter = await chapterRepository.getChapterWithMangaById(download.chapter_id);
@@ -424,10 +360,7 @@ export class DownloadWorker extends EventEmitter {
     const sourceId = download.source_id;
     if (!sourceId) throw new ValidationError('Source ID not set');
 
-    // Resolved fresh rather than from a snapshot taken at server boot: an installed
-    // extension can be added, updated or removed at any time, and a download queued
-    // against one installed five minutes ago must see that change, not a stale reference
-    // to a process that may already have been torn down.
+    // Resolve fresh so extension updates/removals take effect immediately.
     const source = await verifiedSource.requireSource(sourceId);
     const sourceKind =
       (source as SourceInfo & { kind?: string }).kind ??
@@ -454,14 +387,6 @@ export class DownloadWorker extends EventEmitter {
     else await run();
   }
 
-  // ─── Core Download Logic ─────────────────────────────────────────────────
-
-  /**
-   * Persists how far a download has got, at most once every PROGRESS_WRITE_INTERVAL_MS.
-   *
-   * Throttled because the counter only drives a progress bar. The last page always writes
-   * so the finished state is exact.
-   */
   private async reportPageProgress(
     downloadId: string,
     currentPage: number,
@@ -483,15 +408,6 @@ export class DownloadWorker extends EventEmitter {
     });
   }
 
-  /**
-   * Refuses to start a chapter when the disk is nearly full.
-   *
-   * Without this, a full disk surfaces as per-page write failures and retries with partial
-   * files left behind. One check before the chapter turns that into a single clear failure.
-   *
-   * Deliberately not a quota on the library's own size; that is a reader policy decision,
-   * whereas "no room left on the device" is a fact worth acting on.
-   */
   private async assertDiskSpaceAvailable(): Promise<void> {
     const minFree =
       Number(process.env.DOWNLOAD_MIN_FREE_BYTES) || DownloadWorker.DEFAULT_MIN_FREE_BYTES;
@@ -504,8 +420,6 @@ export class DownloadWorker extends EventEmitter {
         );
       }
     } catch (error) {
-      // A platform or filesystem where statfs isn't supported must not block downloads —
-      // only a real shortage should.
       if (error instanceof ValidationError) throw error;
       recordDiagnosticEvent({
         level: 'warn',
@@ -516,13 +430,6 @@ export class DownloadWorker extends EventEmitter {
     }
   }
 
-  /**
-   * Records beside the pages which source, title and chapter they are, so the download can
-   * be restored if the database that knew is ever lost (utils/downloadIdentity.ts).
-   *
-   * The chapter is already downloaded and readable; failing to write these must not undo
-   * that, so a failure is noted and left.
-   */
   private async writeIdentityFiles(
     downloadId: string,
     chapterDir: string,
@@ -759,8 +666,6 @@ export class DownloadWorker extends EventEmitter {
     chapter: Chapter & { manga: manga },
     source: SourceInfo,
   ): Promise<void> {
-    // Before anything is written, so a full disk fails once and clearly rather than as
-    // a page-by-page write error with partial files left behind.
     await this.assertDiskSpaceAvailable();
 
     await downloadRepository.updateDownloadStatus(downloadId, 'IN_PROGRESS');
@@ -771,12 +676,9 @@ export class DownloadWorker extends EventEmitter {
     let validatedDownloadPath: string | null = null;
 
     try {
-      // ── Fetch page list from source ──
       await this.rateLimiter.wait();
 
       const result = await Promise.race([
-        // Through the same checks as the reader's page list: a source's output is not
-        // trusted here either, and a download that fails shows in the source's health.
         verifiedSource.getChapterPages(source.id, chapter.source_chapter_key, chapter.manga.slug, {
           limit: DownloadWorker.PAGE_BATCH_SIZE,
           offset: 0,
@@ -798,7 +700,6 @@ export class DownloadWorker extends EventEmitter {
         counts: { pages: pages.length },
       });
 
-      // ── Download each page ──
       let successCount = 0;
       let failureCount = 0;
 
@@ -847,7 +748,6 @@ export class DownloadWorker extends EventEmitter {
 
       if (successCount === 0) throw new UpstreamError('No pages downloaded');
 
-      // ── Finalize ──
       const downloadDir = downloadService.getDownloadDir();
       const downloadedPath = path.join(downloadDir, download.file_path);
       await downloadRepository.updateDownloadProgress(downloadId, {
@@ -873,8 +773,6 @@ export class DownloadWorker extends EventEmitter {
       const msg = (error as Error).message;
 
       if (msg === 'Cancelled') {
-        // The stall guard already recorded its outcome, and a paused download has to read
-        // as paused after a restart.
         if (this.stalledDownloads.has(downloadId)) return;
         const status = this.pausedDownloads.has(downloadId) ? 'PAUSED' : 'PENDING';
         await downloadRepository.updateDownloadStatus(downloadId, status).catch(() => {
@@ -890,9 +788,7 @@ export class DownloadWorker extends EventEmitter {
       }
 
       if (error instanceof ValidationError && msg.startsWith('Download storage limit reached')) {
-        // Keep the partial chapter intact and wait for the reader to free space, then use
-        // the existing Resume action. Retrying or cleaning it would waste source requests
-        // and discard data simply because the quota did its job.
+        // Keep partial chapter intact so the user can resume after freeing space.
         this.pausedDownloads.add(downloadId);
         await downloadRepository.updateDownloadStatus(downloadId, 'PAUSED').catch(() => {
           recordDiagnosticEvent({
@@ -939,7 +835,6 @@ export class DownloadWorker extends EventEmitter {
         }
       }
 
-      // Retry with exponential backoff
       const retries = (this.retryCounts.get(downloadId) ?? 0) + 1;
       this.retryCounts.set(downloadId, retries);
 
@@ -952,10 +847,7 @@ export class DownloadWorker extends EventEmitter {
           jobId: downloadId,
           counts: { attempt: retries, delayMs: delay },
         });
-        // Scheduled rather than awaited: awaiting kept this download's thread alive for
-        // the whole backoff (up to 20s at the third attempt), holding one of only
-        // maxConcurrent slots while doing nothing at all. Unref'd so a pending retry can
-        // never keep the process alive past shutdown.
+        // Schedule via unref'd timer rather than awaiting so we don't hold a concurrency slot during backoff.
         const retryTimer = setTimeout(() => {
           this.retryTimers.delete(downloadId);
           if (!this.pausedDownloads.has(downloadId) && !this.isShuttingDown) {
@@ -990,8 +882,6 @@ export class DownloadWorker extends EventEmitter {
     }
   }
 
-  // ─── URL & Headers ───────────────────────────────────────────────────────
-
   private normalizePageUrl(
     imageUrl?: string,
     baseUrl?: string,
@@ -1003,7 +893,7 @@ export class DownloadWorker extends EventEmitter {
     try {
       return new URL(raw).href;
     } catch {
-      /* fall through */
+      // Fall through to relative URL resolution.
     }
 
     for (const base of [chapterUrl, baseUrl]) {
@@ -1011,7 +901,7 @@ export class DownloadWorker extends EventEmitter {
       try {
         return new URL(raw, base).href;
       } catch {
-        /* try next */
+        // Try next base candidate.
       }
     }
     return null;
@@ -1031,7 +921,7 @@ export class DownloadWorker extends EventEmitter {
         headers.Referer = new URL(candidate, base).href;
         break;
       } catch {
-        /* try next */
+        // Try next candidate.
       }
     }
     headers.Referer ||= base;
@@ -1042,16 +932,13 @@ export class DownloadWorker extends EventEmitter {
       try {
         headers.Origin = new URL(pageUrl).origin;
       } catch {
-        /* ignore */
+        // Ignore invalid origin URL.
       }
     }
     return headers;
   }
 
-  // ─── Lifecycle ───────────────────────────────────────────────────────────
-
   private startFallbackTimer(): void {
-    // Safety net: periodically drain the queue in case an event is missed
     this.fallbackTimer = setInterval(() => {
       if (this.queue.length > 0 && !this.isShuttingDown) {
         this.processQueue();

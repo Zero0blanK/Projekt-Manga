@@ -2,23 +2,16 @@ import type { AxiosError } from 'axios';
 import type { SourceErrorCode } from '@projekt-manga/types';
 import { CLOUDFLARE_PATTERNS, CAPTCHA_PATTERNS } from './utils/detectionPatterns.js';
 
-/**
- * Thrown by a source instead of silently returning an empty result, so callers (and the
- * UI) can tell "this manga has no chapters" apart from "the source is unreachable,
- * blocking us, or changed its layout".
- */
+/** Classified error thrown by a source instead of silently returning empty results. */
 export class SourceError extends Error {
   code: SourceErrorCode;
   sourceId: string;
   statusCode?: number;
-  /** Short label for the *specific* failure within `code` — "Cloudflare challenge" rather
-   * than just "Blocked", "DNS lookup failed" rather than just "Network". Surfaced in the
-   * update log so a reader can tell two blocked-by-different-things failures apart. */
+  /** Specific failure label within `code` (e.g. "Cloudflare challenge"). */
   reason?: string;
-  /** The underlying technical message: the axios/network error, or the parser's
-   * complaint. Kept separate from `message`, which is written for the end user. */
+  /** Technical underlying error kept separate from the user-facing `message`. */
   detail?: string;
-  /** Request URL with the query string stripped — some sources put tokens there. */
+  /** Request URL with query string stripped to avoid leaking tokens. */
   url?: string;
 
   constructor(
@@ -53,8 +46,7 @@ function isAxiosErrorLike(error: unknown): error is AxiosError {
   );
 }
 
-/** Names the specific block using the shared patterns from utils/detectionPatterns.ts
- * (a dependency-free leaf module, so importing it adds no cycles). */
+// Dependency-free leaf module import avoids cycles.
 function describeBlock(body: string, status?: number): string {
   if (/ddos-guard/i.test(body)) {
     return 'DDoS-Guard challenge';
@@ -68,14 +60,12 @@ function describeBlock(body: string, status?: number): string {
   return status === 403 ? 'Forbidden (403)' : 'Service unavailable (503)';
 }
 
-/** Response bodies can be megabytes of HTML; only a slice is ever useful in a log. */
 function bodySnippet(data: unknown): string {
   if (typeof data !== 'string') return '';
   return data.slice(0, 4000);
 }
 
-/** Strips the query string — some sources carry API tokens there, and the path alone is
- * what's diagnostic. */
+// Strip query string: sources may carry API tokens there.
 function safeUrl(error: AxiosError): string | undefined {
   const raw = error.config?.url;
   if (!raw) return undefined;
@@ -90,7 +80,6 @@ function safeUrl(error: AxiosError): string | undefined {
   }
 }
 
-/** Human-readable labels for Node/undici network error codes. */
 const NETWORK_REASONS: Record<string, string> = {
   ENOTFOUND: 'Unable to resolve host',
   EAI_AGAIN: 'DNS lookup failed (temporary)',
@@ -105,10 +94,7 @@ const NETWORK_REASONS: Record<string, string> = {
   UNABLE_TO_VERIFY_LEAF_SIGNATURE: 'TLS certificate not trusted',
 };
 
-/**
- * Turns a raw axios/network error into a classified SourceError, so every source applies
- * the same classification rules.
- */
+/** Maps a raw axios or network error into a classified `SourceError`. */
 export function classifyRequestError(
   error: unknown,
   sourceId: string,
@@ -124,7 +110,6 @@ export function classifyRequestError(
     const url = safeUrl(error);
     const detail = error.message;
 
-    // No response at all: DNS failure, connection refused, or no network path.
     if (
       netCode === 'ENOTFOUND' ||
       netCode === 'ECONNREFUSED' ||
@@ -150,8 +135,7 @@ export function classifyRequestError(
       netCode === 'ETIMEDOUT' ||
       /timeout/i.test(error.message || '')
     ) {
-      // Axios reports its own timeout as ECONNABORTED, so NETWORK_REASONS' "Request
-      // aborted" would mislead; surface the configured limit instead.
+      // Axios reports its own timeout as ECONNABORTED; surface the configured limit instead.
       const limit = /timeout of (\d+)ms/i.exec(error.message || '')?.[1];
       return new SourceError(
         'TIMEOUT',
@@ -285,8 +269,6 @@ export function classifyRequestError(
     );
   }
 
-  // Not a network error: most likely a selector/JSON-shape assumption that no longer
-  // matches the source's response.
   const detail = error instanceof Error ? error.message : String(error);
   const reason = /json|unexpected token/i.test(detail)
     ? 'Malformed JSON response'

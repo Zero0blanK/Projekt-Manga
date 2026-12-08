@@ -77,8 +77,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const router = useRouter();
   const requestedChapter = parseChapterParam(searchParams.get('ch')) ?? manga.currentChapter ?? 1;
   const requestedPage = positiveIntParam(searchParams, 'page');
-  // A release is named by row id (`chapterId`), or by the source's key (`chapterKey`) when
-  // the link came from a source listing, which has no row ids.
   const requestedRowId = searchParams.get('chapterId');
   const requestedChapterKey = searchParams.get('chapterKey');
   const [queue, setQueue] = useReadingQueue();
@@ -134,8 +132,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const [chapter, setChapter] = useState(requestedChapter);
   const [page, setPage] = useState(requestedPage ?? 1);
   const { zoom, setZoom, zoomIn, zoomOut, zoomReset } = useReaderZoom();
-  // Tall strip pages spotted while reading page by page (this visit), or on an earlier
-  // visit to this title, so later chapters open straight into the long strip.
   const [webtoonSeen, setWebtoonSeen] = useState(false);
   const [webtoonRemembered, setWebtoonRemembered] = useProfilePreference(
     `webtoon-detected:${manga.source}:${manga.id}`,
@@ -149,7 +145,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     titleLayout: titlePageLayout,
   });
   const autoLongStrip = effectiveLayout === 'Long strip' && configuredLayout !== 'Long strip';
-  // The reader's current values, kept in a per-title override saved from here.
   const overrideBase = {
     zoomBehavior,
     brightness,
@@ -167,16 +162,12 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     readingDirection,
     base: overrideBase,
   });
-  // Seeded from the setting, then toggled for the session by the "F" key. The initial
-  // useState value is the *pre-hydration* default (the store only reads localStorage in an
-  // effect), so it has to be re-synced once the real setting arrives — otherwise turning
-  // immersive mode off in Settings would have no effect on a fresh load.
+  // Re-sync immersive when localStorage settings hydrate after initial render.
   const [immersive, setImmersive] = useState(immersiveSetting);
   const longStrip = effectiveLayout === 'Long strip';
   const longStripRef = useRef(longStrip);
   longStripRef.current = longStrip;
   const [autoScrolling, setAutoScrolling] = useState(autoScrollOnOpen && longStrip);
-  // Follows the setting, and stops as soon as the layout stops being one that scrolls.
   useEffect(() => {
     setAutoScrolling(autoScrollOnOpen && longStrip);
   }, [autoScrollOnOpen, longStrip]);
@@ -206,9 +197,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     preferredGroup,
     requestedChapterId,
   });
-  // A chapter number the title doesn't have (a stale or mistyped link): nothing to retry.
   const missingChapter = chaptersLoaded && chapters.length > 0 && !chapterByNumber.has(chapter);
-  // The closest chapter it does have, to offer instead.
   const nearestChapter = missingChapter
     ? sortedChapterNumbers.reduce((best, n) =>
         Math.abs(n - chapter) < Math.abs(best - chapter) ? n : best,
@@ -224,13 +213,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     if (record) markPageLoaded(record.id, pageNumber);
   };
 
-  /**
-   * Downloaded pages first, live source second: a downloaded chapter is served from disk, so
-   * it reads without touching the source at all, which is the whole point of downloading it.
-   * The download list says which those are. If it can't be read, the lookup is tried anyway:
-   * it answers 404 for a chapter that was never downloaded, and falling through to the
-   * source is the handling for that.
-   */
   const fetchReleasePages = async (record: MangaChapterRecord): Promise<string[]> => {
     const downloads = await fetchDownloads().catch(() => null);
     const maybeOffline =
@@ -246,7 +228,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             .map((p) => buildDownloadedPageUrl(record.id, p.index));
         }
       } catch {
-        // Not downloaded, or the stored files went missing — read it from the source.
+        // Fall through to live source if offline files are absent or unreadable.
       }
     }
 
@@ -279,11 +261,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     return record ? pagesFor(record) : Promise.resolve([]);
   };
   const title = currentRecord?.name ?? `Chapter ${chapter}`;
-  // The chapter's real page total, or 0 while still unknown. Sources vary: some report a
-  // count on the chapter list (usable immediately), others report 0 and only reveal the
-  // real number once the pages themselves are fetched — which in webtoon mode happens
-  // inside LongStripViewer, so it reports back up here. 0 means "don't guess yet", and
-  // callers that need a number for layout fall back to 1 explicitly.
   const [observedTotal, setObservedTotal] = useState<{ chapter: number; total: number } | null>(
     null,
   );
@@ -293,8 +270,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     currentRecord?.page_count ||
     0;
   const totalPages = knownTotal || 1;
-  // A link past the end (a stale `page=`, or a chapter re-uploaded with fewer pages) opens
-  // on the last page rather than on a page that doesn't exist.
   useEffect(() => {
     if (knownTotal > 0 && page > knownTotal) setPage(knownTotal);
   }, [knownTotal, page]);
@@ -313,8 +288,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
           setChaptersLoaded(true);
         }
       })
-      // Next/previous chapter and the chapter panel all read from this; failing quietly
-      // leaves them inert with no explanation.
       .catch((error) => {
         if (!controller.signal.aborted) {
           setChaptersError(true);
@@ -342,8 +315,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     toggle: toggleChrome,
   } = useReaderChrome({ immersive, longStrip, hideChromeOnScroll });
 
-  /* ----------------------------------------------------- progress persistence */
-
   const progressRecord = chapterByNumber.get(chapter);
   const canSave = !incognito && !!progressRecord && knownTotal > 0 && !!imageReady;
   const { flushProgress } = useReaderProgress(
@@ -362,10 +333,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       : null,
   );
 
-  // Follows the URL: the chapter list, a Link, browser back/forward, or our own
-  // router.replace calls below, all of which encode the target page too, so this never
-  // clobbers a page an internal navigation just set. Applied once per address, so a change
-  // to the chapter list can't throw the reader back to the page the address started on.
+  // Apply URL params once per address so chapter list updates don't reset the reader's page.
   const appliedAddress = useRef<string | null>(null);
   const addressState = useRef({ chapter, flushProgress });
   addressState.current = { chapter, flushProgress };
@@ -382,8 +350,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     setPage(requestedPage ?? 1);
   }, [requestedTarget, requestedChapterId, requestedPage]);
 
-  // Settings > Downloads > Download ahead: keep the next chapters downloaded while
-  // reading. Once per chapter opened, and never in incognito.
   const downloadAheadFor = useRef<number | null>(null);
   const downloadAheadRef = useRef(() => {});
   downloadAheadRef.current = () => {
@@ -397,7 +363,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     downloadAheadRef.current();
   }, [chapter, chapters.length, incognito]);
 
-  // Finishing the last page marks the chapter read.
   const finishedRecord =
     canSave && !invalidChapterId && page >= knownTotal && !progressRecord.is_read
       ? progressRecord
@@ -409,13 +374,10 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       source: manga.source,
     }).then(() => {
       invalidateSavedReadingProgress();
-      // Reflect it locally so the header/chapter list update without a refetch.
       setChapters((prev) => prev.map((c) => (c.id === record.id ? { ...c, is_read: true } : c)));
-      // Settings > Downloads > Delete after reading. Best effort, never blocks reading.
       void afterChapterRead(manga, record.chapter_number, sortedChapterNumbers, (number) =>
         chapterByNumber.get(number),
       ).catch(() => undefined);
-      // Settings > Reader > Mark duplicates read. Best effort, like the line above.
       void markDuplicatesRead(manga, chapters, record.chapter_number, record.id)
         .then((marked) => {
           if (marked.length === 0) return;
@@ -428,9 +390,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
 
   const goToPage = (p: number) => setPage(Math.max(1, Math.min(totalPages, p)));
 
-  /** Moves to another chapter, keeping the URL (chapter + page) in sync without a full
-   * route reload — the page is encoded too so the URL-driven effect above lands on the
-   * same page we set directly, instead of resetting it back to 1. */
   const goToChapter = (target: number, atPage: number, releaseId?: string) => {
     if (!Number.isFinite(target) || target < 0 || !chapterByNumber.has(target)) return;
     flushProgress();
@@ -447,9 +406,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const pagesPerView = effectiveLayout === 'Single page' ? 1 : 2;
   const hasNextChapter = nextChapter !== null;
   const hasPrevChapter = prevChapter !== null;
-  // Opening a library title that sits on no shelf files it under Reading, so the library
-  // header's "in progress" count matches the Continue reading card. A shelf the reader
-  // chose themselves is never changed.
   const { shelf, loading: shelfLoading } = useLibraryState();
   const inLibrary = library.some((item) => item.id === manga.id);
   const filedAsReading = useRef(false);
@@ -472,8 +428,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     },
   );
 
-  /** Reaching the end/start of the chapter's own page strip only ever surfaces an
-   * explicit "continue" panel (see PagedViewer) — it never jumps chapters on its own. */
   const requestNextChapter = () => {
     if (nextChapter !== null) goToChapter(nextChapter, 1, nextRelease?.id);
   };
@@ -486,7 +440,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     );
   };
 
-  /** The chapter list's bookmark, kept by the source's key, so both show the same. */
   const toggleCurrentBookmark = () => {
     if (!currentRecord) return;
     const key = currentRecord.source_chapter_key;
@@ -495,15 +448,11 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     toast({ description: next ? `Bookmarked ${title}` : `Removed the bookmark from ${title}` });
   };
 
-  // Settings › Reader › Keyboard. Page turning belongs to the viewers, which own the
-  // scroll position; the chapter list to the header.
   useReaderInput({
     zoomIn,
     zoomOut,
     zoomReset,
     toggleControls: () => setImmersive((v) => !v),
-    // Only where there is something to scroll — in a paged layout the key would toggle
-    // a control the reader cannot see.
     autoScroll: () => {
       if (!longStripRef.current) return false;
       setAutoScrolling((v) => !v);
@@ -522,8 +471,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     },
   });
 
-  // Long strip streams chapter-to-chapter itself; only sync the URL when the chapter
-  // it's currently showing actually changes, so page-only scroll doesn't spam history.
   const handleStripRelease = (index: number, streamPage: number, streamTotal: number) => {
     const record = stripStop(index);
     if (!record) return;
@@ -540,18 +487,13 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const handleStreamPosition = (streamChapter: number, streamPage: number, streamTotal: number) => {
     if (streamChapter !== chapter) {
       setChapter(streamChapter);
-      // Carry the page too: without it the URL-driven effect would reset position to
-      // page 1 of the chapter the reader just scrolled into.
+      // Encode page in URL so the URL-sync effect doesn't reset the newly entered chapter to page 1.
       router.replace(`/reader/${manga.id}?ch=${streamChapter}&page=${streamPage}`);
     }
     setPage(streamPage);
-    // Webtoon mode fetches pages itself, so this is where the parent learns the real
-    // total — needed for progress ("10 / 22") and the auto-mark-read check.
     if (streamTotal > 0) setObservedTotal({ chapter: streamChapter, total: streamTotal });
   };
 
-  // Faded-out chrome must also leave the tab order and accessibility tree; a keydown
-  // (see the immersive effect) brings it back.
   const chromeHidden = immersive && !chromeShown;
   const chromeWrap = immersive
     ? `fixed inset-x-0 z-30 transition-opacity duration-300 ${chromeShown ? 'opacity-100' : 'pointer-events-none opacity-0'}`
@@ -624,9 +566,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     <ReaderColorFilterContext.Provider value={colorFilter}>
       <div className="fixed inset-0 z-50 flex flex-col" style={{ background }}>
         <TranslationModelPrompt />
-        {/* Settings > Reader > Brightness. Sits above the pages at z-20; the header,
-          progress bar, page counter and paging arrows are all z-30, so the controls stay
-          legible however far the brightness is turned down. */}
         {brightness < 100 && (
           <div
             aria-hidden
@@ -636,7 +575,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
         )}
         <ReaderTintOverlay tint={tint} strength={tintStrength} />
         <ReaderShortcuts />
-        {/* Linked sources: this chapter won't load, or the title has no next chapter here. */}
         <LinkedSourceFallback
           mangaId={manga.id}
           chapterNumber={chapter}
@@ -656,7 +594,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
           readingDirection={readingDirection}
           base={overrideBase}
         />
-        {/* Always present for screen readers, even while the reader chrome is hidden. */}
         <h1 className="sr-only">
           {manga.title}, Chapter {chapter}
         </h1>
@@ -702,8 +639,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
                 type="button"
                 onClick={() => setAutoScrolling((v) => !v)}
                 aria-pressed={autoScrolling}
-                // The label says what pressing it does, which is what a screen reader reads
-                // out; aria-pressed carries the current state separately.
                 aria-label={autoScrolling ? 'Stop auto-scrolling' : 'Start auto-scrolling'}
                 title="Auto-scroll (A)"
                 className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
@@ -716,8 +651,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
                 Auto-scroll
               </button>
             )}
-            {/* Only while it is running: a speed control for something that is not moving
-              has nothing to show for being dragged. */}
             {longStrip && autoScrolling && (
               <ReaderSpeedSlider
                 label="Speed"

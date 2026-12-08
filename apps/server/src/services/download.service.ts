@@ -40,9 +40,6 @@ import { isRestorableChapterFolder, sanitizePathSegment } from '../utils/downloa
 import type { DownloadedEpisodeMedia } from '@projekt-manga/types';
 import { isSafeMediaFilename, readEpisodeMediaManifest } from './episodeDownload.service.js';
 
-/** HTTP status off an axios-shaped rejection, or undefined for anything else (a DNS
- * failure, an abort, a non-axios throw). Replaces an `as any` reach into `.response` —
- * the shape isn't guaranteed, so it's narrowed rather than asserted. */
 function responseStatusOf(error: unknown): number | undefined {
   if (typeof error !== 'object' || error === null || !('response' in error)) return undefined;
   const { response } = error as { response?: unknown };
@@ -66,13 +63,9 @@ const pageExtensionByType: Record<string, string> = {
 const pageFilename = (page: number, ext: string) => `page_${String(page).padStart(3, '0')}.${ext}`;
 
 class DownloadService {
-  /** A conservative default for a self-hosted reader. It protects storage without ever
-   * deleting completed chapters behind the reader's back. */
   private static readonly DEFAULT_DOWNLOAD_STORAGE_BYTES = 10 * 1024 * 1024 * 1024;
   private storageLimitBytes = DownloadService.DEFAULT_DOWNLOAD_STORAGE_BYTES;
   private readonly storageConfigPath: string;
-  /** The download folder chosen in Settings. Without it the choice lasted only until the
-   * server restarted, and new downloads quietly went back to the default folder. */
   private readonly folderConfigPath: string;
   private static readonly MAX_PAGE_BYTES = 50 * 1024 * 1024;
   private downloadDir: string =
@@ -81,26 +74,18 @@ class DownloadService {
   private storageWriteLock: Promise<void> = Promise.resolve();
   private folderMaintenanceLock: Promise<void> = Promise.resolve();
   private pathPolicy!: DownloadPathPolicy;
-  /** A reader asks for a chapter's pages one at a time, and every request needs the sorted
-   * list. A finished chapter's folder doesn't change, so it is listed once per reading burst
-   * rather than once per page. Short-lived so a folder removed by hand is noticed. */
   private pageListCache = new Map<
     string,
     { downloadPath: string; files: string[]; expiresAt: number }
   >();
   private static readonly PAGE_LIST_TTL_MS = 60_000;
   private static readonly PAGE_LIST_CACHE_SIZE = 64;
-  /** Folders checked complete recently, by download id, so listing downloads doesn't re-read
-   * every chapter folder on each call. */
   private verifiedFolders = new Map<string, number>();
   private static readonly VERIFIED_FOLDER_TTL_MS = 5 * 60_000;
   private static readonly FOLDER_CHECK_CONCURRENCY = 8;
 
   private static resolveDefaultDownloadDir(): string {
-    // Tests never use the real Downloads folder: a test run would create it, and the
-    // restore scan, which looks in every folder downloads were saved to, found the
-    // developer's own downloads there and counted them with the test's (it failed on any
-    // machine that has some). Each test process gets a folder of its own instead.
+    // Isolate test downloads from the user's real Downloads folder.
     if (process.env.NODE_ENV === 'test')
       return path.join(os.tmpdir(), `projektmanga-test-downloads-${process.pid}`);
     return path.join(os.homedir(), 'Downloads', 'ProjektManga');
@@ -134,13 +119,9 @@ class DownloadService {
       }
     }
     this.pathPolicy = new DownloadPathPolicy(
-      // Tests never save this list, and they don't load the developer's either: it names the
-      // folders their own server saved downloads to, which a test must not scan.
       process.env.NODE_ENV === 'test'
         ? path.join(os.tmpdir(), `projektmanga-test-download-roots-${process.pid}.json`)
         : path.join(path.dirname(databaseFile), 'download-roots.json'),
-      // The default folder only when it is there: approving a missing folder throws, and a
-      // download folder set elsewhere (DOWNLOAD_DIR) leaves the default unused and absent.
       [this.downloadDir, DownloadService.resolveDefaultDownloadDir()].filter((dir) =>
         fs.existsSync(dir),
       ),
@@ -154,13 +135,6 @@ class DownloadService {
     }
   }
 
-  /**
-   * Uses the folder saved by `setDownloadDir`, when it is still there.
-   *
-   * A folder on a drive that is no longer attached is not created again somewhere it
-   * doesn't belong, and must not stop the server starting: downloads go to the usual folder
-   * until the drive is back, and the saved choice is kept for then.
-   */
   private loadSavedDownloadDir() {
     try {
       const saved: unknown = JSON.parse(fs.readFileSync(this.folderConfigPath, 'utf8'));
@@ -199,10 +173,7 @@ class DownloadService {
     return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
   }
 
-  /**
-   * Resolves a path that must land inside the active download directory. Throws if it
-   * doesn't — the last line of defense against a path-traversal write/read.
-   */
+  // Guard against path traversal outside the active download directory.
   private resolveWithinDownloadDir(...segments: string[]): string {
     const root = path.resolve(this.downloadDir);
     const resolved = path.resolve(root, ...segments);
@@ -234,12 +205,12 @@ class DownloadService {
     return this.downloadDir;
   }
 
-  /** Every folder downloads have been saved to, the current one included. */
+  /** Returns all approved download root directories (including the active one). */
   getKnownDownloadRoots(): string[] {
     return this.pathPolicy.getApprovedRoots();
   }
 
-  /** Lets the app read from a folder found to hold earlier downloads. */
+  /** Approves an existing folder so the app can read earlier downloads from it. */
   approveDownloadRoot(dir: string): string {
     return this.pathPolicy.approve(path.resolve(dir));
   }
@@ -272,7 +243,7 @@ class DownloadService {
     });
   }
 
-  /** A cancellation removes files outside the page writer, so discard the cached total. */
+  /** Discards the cached storage usage total (call after external deletions/cancellations). */
   invalidateDownloadStorageUsage(): void {
     this.storageUsageBytes = null;
   }
@@ -311,11 +282,7 @@ class DownloadService {
     }
   }
 
-  /**
-   * Writes under a serialized byte budget. The lock covers the capacity check *and* the
-   * write, so concurrent downloads cannot both observe the same remaining space and
-   * exceed the cap together.
-   */
+  // Hold storageWriteLock across capacity check + write so concurrent downloads cannot exceed cap.
   private async writeDownloadedPage(
     filePathDir: string,
     pageNumber: number,
@@ -397,9 +364,6 @@ class DownloadService {
         throw new MangaNotFoundError('Manga not found');
       }
 
-      // `chapterId` is the source's key, as in every chapter a client sends. The title's
-      // manga row exists (checked above), so a new or placeholder row gets linked to it,
-      // which `download.manga_id` requires.
       const chapter = await chapterRepository.resolveChapter(
         { source: manga.source, manga_slug: manga.slug, source_chapter_key: data.chapterId },
         { name: data.chapterTitle, chapter_number: data.chapterNumber },
@@ -437,14 +401,6 @@ class DownloadService {
     }
   }
 
-  /**
-   * Chapter folders no download row refers to, that can only be deleted.
-   *
-   * A complete chapter that can be identified is left out: after a reinstall with fresh app
-   * data, every download is such a folder, and offering to delete them all would be the
-   * worst possible answer. The Downloads page offers those for restoring instead
-   * (services/downloadRestore.service.ts).
-   */
   private async listDeletableOrphans() {
     const references = await this.getReferencedDownloadPaths();
     const candidates = await listOrphanedDownloadFolders(
@@ -487,7 +443,7 @@ class DownloadService {
     });
   }
 
-  /** Folders download rows point at, as written and as their real paths. */
+  /** Returns all paths (raw and realpath-resolved) referenced by existing download rows. */
   async getReferencedDownloadPaths(): Promise<Set<string>> {
     const roots = this.pathPolicy.getApprovedRoots();
     const downloads = await downloadRepository.getAllDownloads();
@@ -522,8 +478,6 @@ class DownloadService {
     }
   }
 
-  /** A page on the connected Suwayomi server, which is reached through its own pinned
-   * client rather than the public-address guard. */
   private async downloadSuwayomiPage(
     pageUrl: string,
     pageNumber: number,
@@ -595,8 +549,7 @@ class DownloadService {
             signal,
             timeout: 30000,
             headers: requestHeaders,
-            // Validates the address every hop actually connects to, which beforeRedirect
-            // (hostname only) and a pre-flight DNS check (TOCTOU) both miss.
+            // Validate every hop's resolved IP (SSRF guard).
             proxy: false,
             httpAgent: guardedHttpAgent,
             httpsAgent: guardedHttpsAgent,
@@ -650,8 +603,7 @@ class DownloadService {
           if (signal.aborted) {
             throw new ValidationError('Download cancelled');
           }
-          // A quota rejection is deterministic until files are removed. Retrying the same
-          // page three times only wastes source requests and hides the actionable cause.
+          // Do not retry deterministic validation/quota errors.
           if (error instanceof ValidationError) throw error;
 
           const isNotFound = responseStatusOf(error) === 404;
@@ -685,9 +637,7 @@ class DownloadService {
   private buildDownloadUrlCandidates(pageUrl: string): string[] {
     const candidates = [pageUrl];
 
-    // MangaDex's at-home URLs put full-quality pages under /data/ and a compressed
-    // fallback under /data-saver/ — some chapters only have the data-saver copy, so this
-    // gives a second URL to retry with. A no-op for every other source's URLs.
+    // MangaDex fallback: try /data-saver/ when /data/ returns 404.
     if (pageUrl.includes('/data/')) {
       candidates.push(pageUrl.replace('/data/', '/data-saver/'));
     }
@@ -695,15 +645,6 @@ class DownloadService {
     return Array.from(new Set(candidates));
   }
 
-  /**
-   * Folder for one downloaded chapter, relative to the download root.
-   *
-   * Title and number alone were not unique: sources list the same chapter number from
-   * different scanlation groups (MangaDex has two "Chapter 82"s for many titles), and two
-   * sources can carry the same title, so a second download silently overwrote the first.
-   * The source and the chapter's own id make every folder distinct while staying readable.
-   * Existing downloads keep the folder recorded in their row.
-   */
   private generateFilePath(
     mangaTitle: string,
     chapterNumber: number,
@@ -744,7 +685,6 @@ class DownloadService {
         throw new ValidationError(`Cannot resume download with status ${download.status}`);
       }
 
-      // A failed download's partial files are gone, so it starts over.
       if (download.status === 'FAILED') {
         await downloadRepository.updateDownloadProgress(downloadId, {
           current_page: 0,
@@ -752,7 +692,6 @@ class DownloadService {
         });
       }
 
-      // Reset to PENDING and re-queue
       if (download.status !== 'PENDING') {
         await downloadRepository.updateDownloadStatus(downloadId, 'PENDING');
       }
@@ -769,8 +708,6 @@ class DownloadService {
 
       const download = await downloadRepository.getDownloadById(downloadId);
       if (download) {
-        // Completed records retain their absolute approved folder, which may belong to
-        // a previously selected download root. In-progress rows use the active root.
         const recordedPath = download.downloaded_path
           ? path.isAbsolute(download.downloaded_path)
             ? download.downloaded_path
@@ -822,8 +759,7 @@ class DownloadService {
             ? d.downloaded_path
             : path.resolve(this.downloadDir, d.downloaded_path)
           : path.resolve(this.downloadDir, d.file_path);
-        // Do not expose filesystem paths from untrusted/corrupt DB rows to the renderer.
-        // The UI can only reveal folders that resolve inside an explicitly approved root.
+        // Never expose unapproved/arbitrary DB paths to the renderer.
         let safeDownloadPath = this.pathPolicy.resolveAllowedExistingPath(recordedPath) ?? '';
         if (
           safeDownloadPath &&
@@ -863,7 +799,6 @@ class DownloadService {
     }
   }
 
-  /** Only a pass is remembered: a folder found incomplete is checked again next time. */
   private async folderLooksComplete(
     downloadId: string,
     directory: string,
@@ -889,7 +824,7 @@ class DownloadService {
       const pageNumbers = new Set<number>();
       for (const entry of entries) {
         const match = /^page_(\d+)\.(?:jpg|png|gif|webp|avif)$/i.exec(entry.name);
-        // isFile() is false for a symlink, so nothing counted here can point elsewhere.
+        // entry.isFile() is false for symlinks, preventing directory escape.
         if (!match || !entry.isFile()) continue;
         pageNumbers.add(Number(match[1]));
       }
@@ -904,13 +839,6 @@ class DownloadService {
     }
   }
 
-  /**
-   * Resolve a completed download's page files, in page order.
-   *
-   * The directory comes from the download row rather than anything the caller sent, and
-   * the filenames come from `readdir` — so no part of the returned path is client-supplied.
-   * That's what makes indexing into this list safe to expose over HTTP.
-   */
   private async listDownloadedPageFiles(
     chapterId: string,
   ): Promise<{ downloadPath: string; files: string[] }> {
@@ -932,7 +860,7 @@ class DownloadService {
     const entries = await fsp.readdir(downloadPath, { withFileTypes: true }).catch(() => {
       throw new NotFoundError('Downloaded chapter files not found');
     });
-    // isFile() is false for a symlink, so a listed page can't point out of the folder.
+    // entry.isFile() is false for symlinks, preventing directory escape.
     const files = entries
       .filter((entry) => entry.isFile() && /^page_\d+\.(?:jpg|png|gif|webp|avif)$/.test(entry.name))
       .map((entry) => entry.name);
@@ -958,8 +886,7 @@ class DownloadService {
     try {
       const { files } = await this.listDownloadedPageFiles(chapterId);
 
-      // Indexes only: pages are streamed by index (getDownloadedPageFile), and absolute
-      // disk paths would tell any API client the user's folder layout and account name.
+      // Return 0-based indexes rather than disk paths.
       const pages = files.map((_filename, index) => ({ index, retryable: true }));
 
       return pages;
@@ -968,14 +895,7 @@ class DownloadService {
     }
   }
 
-  /**
-   * Resolve one downloaded page to an absolute file path, for streaming to a reader.
-   *
-   * `index` is a position in the sorted page list, never a filename — a caller can't name
-   * a file to read. The containment check below is belt-and-braces for that: the download
-   * directory is user-configurable, so an unexpected `downloaded_path` should fail closed
-   * rather than serve something outside it.
-   */
+  /** Resolves a downloaded page index to a verified, symlink-safe absolute file path. */
   async getDownloadedPageFile(chapterId: string, index: number): Promise<string> {
     try {
       const { downloadPath, files } = await this.listDownloadedPageFiles(chapterId);
@@ -1003,11 +923,7 @@ class DownloadService {
     }
   }
 
-  /**
-   * A completed download as CBZ entries, in reading order, plus a file name for it. Built
-   * from the same validated page list the reader streams from, so the export can't reach
-   * a file the reader couldn't.
-   */
+  /** Returns validated CBZ archive entries and filename for a downloaded chapter. */
   async getDownloadedChapterArchive(
     chapterId: string,
   ): Promise<{ fileName: string; entries: Array<{ name: string; path: string }> }> {
@@ -1161,7 +1077,6 @@ class DownloadService {
       const inProgress = downloads.filter((d) => d.status === 'IN_PROGRESS');
       const failed = downloads.filter((d) => d.status === 'FAILED');
 
-      // The running total the storage limit keeps, so this doesn't walk the disk per call.
       const totalSize = await this.getDownloadStorageUsage();
 
       let freeBytes: number | null = null;
@@ -1186,10 +1101,6 @@ class DownloadService {
     }
   }
 
-  /**
-   * Recursive directory size, computed asynchronously so a large download library does
-   * not block the event loop.
-   */
   private async getDirectorySize(dirPath: string): Promise<number> {
     let size = 0;
     let entries;

@@ -6,15 +6,6 @@ import type { manga_override } from '@prisma/client';
 import { DuplicateResourceError } from '../utils/customErrors.js';
 import mangaOverrideRepository from './mangaOverride.repository.js';
 
-/** Extensions report status as a plain string; this is the one place that maps it onto
- * the stored vocabulary, falling back to UNKNOWN for anything unrecognized instead of
- * letting a bad value hit the database.
- *
- * Matched case-insensitively: sources aren't required to use the exact casing (MangaDex
- * reports lowercase "ongoing").
- *
- * The column is a plain String under SQLite, so there is no runtime enum object; the value
- * set lives in packages/types and is checked with `isMangaStatus`. */
 const toMangaStatus = (status: string): MangaStatus => {
   const normalized = (status ?? '').trim().toUpperCase();
   return isMangaStatus(normalized) ? normalized : 'UNKNOWN';
@@ -22,7 +13,7 @@ const toMangaStatus = (status: string): MangaStatus => {
 
 const SORT_FIELD_MAP: Record<string, string> = {
   title: 'title',
-  // `model manga` has no `last_read_at` column; `updated_at` avoids a PrismaClientValidationError.
+  // `manga` has no `last_read_at` column; map to `updated_at` to avoid Prisma validation errors.
   recentlyRead: 'updated_at',
   dateAdded: 'created_at',
 };
@@ -40,7 +31,6 @@ type MangaWithChapterCount = {
   chapter: { release_date: Date | null }[];
 };
 
-/** Attaches chapter_count/latest_chapter_date/unread_count to a manga listing query result. */
 const withListingCounts = async <T extends MangaWithChapterCount>(mangaList: T[]) => {
   const mangaIds = mangaList.map((m) => m.id);
   const unreadAgg =
@@ -62,9 +52,7 @@ const withListingCounts = async <T extends MangaWithChapterCount>(mangaList: T[]
   }));
 };
 
-/** What a reader changed about a title, sent alongside the merged values so an edit form
- * can tell an edited field from the source's own value. `original` is the catalog value
- * underneath, which a backup export keeps in place of the edited one. */
+/** User metadata overrides overlaid on catalog values; `original` preserves the underlying catalog fields. */
 export type MangaOverrideView = {
   title: string | null;
   author: string | null;
@@ -83,9 +71,6 @@ type OverlayTarget = {
   manga_detail?: { description?: string; status?: string } | null;
 };
 
-/** Lays one identity's override over a catalog row: set fields win, null ones fall through.
- * Library updates and details refreshes write the catalog only, so this is the one place an
- * edit becomes visible. */
 const applyOverride = <T extends OverlayTarget>(row: T, override: manga_override | undefined) => {
   if (!override) return { ...row, override: null as MangaOverrideView | null };
   const detail = row.manga_detail;
@@ -138,9 +123,8 @@ const pageOf = ({ limit, offset }: GetMangaOptions) => ({
 
 const getManga = async (options: GetMangaOptions) => {
   const manga = await prisma.manga.findMany({
-    // Rows created purely to back a preview read or download aren't library entries.
     where: { in_library: true },
-    // The id settles ties, so a row can't appear on two pages or neither.
+    // Tie-break on id for deterministic pagination.
     orderBy: [resolveOrderBy(options), { id: 'asc' }],
     ...pageOf(options),
     include: {
@@ -153,8 +137,6 @@ const getManga = async (options: GetMangaOptions) => {
         orderBy: { release_date: 'desc' },
       },
       manga_detail: {
-        // artist and rating are included: the library listing feeds the detail header for
-        // a title reached from Discover.
         select: { status: true, genres: true, description: true, artist: true, rating: true },
       },
       cache: { select: { sha256_url: true } },
@@ -164,9 +146,7 @@ const getManga = async (options: GetMangaOptions) => {
   return withOverrides(await withListingCounts(manga), null);
 };
 
-/** Per-account equivalent of getManga: membership comes from user_library instead of
- * manga.in_library, and unread_count is computed from user_chapter_state instead of the
- * shared chapter.is_read column. Returns the same shape as withListingCounts. */
+/** Per-account equivalent of `getManga` using `user_library` and `user_chapter_state`. */
 const getMangaForUser = async (
   user_id: string,
   options: GetMangaOptions & { categoryId?: string },
@@ -270,8 +250,6 @@ const getMangaForUser = async (
   );
 };
 
-/** Per-account equivalent of getMangaByCategoryId: resolves manga ids via the private
- * user_manga_category join directly in SQLite so filtering and pagination stay native. */
 const getMangaByCategoryIdForUser = async (
   user_id: string,
   category_id: string,
@@ -280,9 +258,7 @@ const getMangaByCategoryIdForUser = async (
   return getMangaForUser(user_id, { ...options, categoryId: category_id });
 };
 
-/** Per-account equivalent of getMangaDetailsById: overlays is_read/is_bookmark/
- * last_page_read from user_chapter_state onto the shared chapter catalog, defaulting a
- * chapter this account has never touched to unread/page 0. */
+/** Per-account equivalent of `getMangaDetailsById`, overlaying `user_chapter_state`. */
 const getMangaDetailsByIdForUser = async (user_id: string, manga_id: string) => {
   const manga = await prisma.manga.findUnique({
     where: { id: manga_id },
@@ -339,7 +315,6 @@ const getMangaDetailsById = async (manga_id: string) => {
   return withOverride(manga, null);
 };
 
-/** When this title's stored details were last written, or null without a details row. */
 const getDetailsUpdatedAt = async (manga_id: string) => {
   const row = await prisma.manga_detail.findUnique({
     where: { manga_id },
@@ -353,8 +328,7 @@ const getDetailsUpdatedAt = async (manga_id: string) => {
     : null;
 };
 
-/** Rewrites a library title's descriptive fields from a fresh source read. Title, slug and
- * reading state are left alone: only what the source describes is replaced. */
+/** Replaces descriptive metadata for a manga without altering its title, slug, or reading state. */
 const refreshDetails = async (
   manga_id: string,
   details: {
@@ -393,7 +367,6 @@ const refreshDetails = async (
   ]);
 };
 
-/** Which of these ids are real titles, for bulk writes that skip the unknown ones. */
 const filterExistingIds = async (manga_ids: string[]) => {
   const found = new Set<string>();
   for (let start = 0; start < manga_ids.length; start += USER_LIBRARY_QUERY_BATCH_SIZE) {
@@ -406,7 +379,6 @@ const filterExistingIds = async (manga_ids: string[]) => {
   return found;
 };
 
-/** Each existing title's media kind, for bulk category writes that skip unknown or mismatched titles. */
 const getKindsByIds = async (manga_ids: string[]): Promise<Map<string, ContentKind>> => {
   const kinds = new Map<string, ContentKind>();
   for (let start = 0; start < manga_ids.length; start += USER_LIBRARY_QUERY_BATCH_SIZE) {
@@ -421,8 +393,7 @@ const getKindsByIds = async (manga_ids: string[]): Promise<Map<string, ContentKi
   return kinds;
 };
 
-/** getMangaDetailsById for many titles in a few queries, for a backup. In input order;
- * a title that no longer exists is left out. */
+/** Batch-fetches manga details in input order, omitting missing IDs. */
 const getMangaDetailsByIds = async (manga_ids: string[], user_id?: string) => {
   const rows = [];
   for (let start = 0; start < manga_ids.length; start += USER_LIBRARY_QUERY_BATCH_SIZE) {
@@ -506,19 +477,7 @@ const addManga = async (
   kind: ContentKind = 'manga',
 ) => {
   return await prisma.$transaction(async (prisma) => {
-    /**
-     * Scoped to the source on purpose — "already have this" only means anything within one
-     * source.
-     *
-     * Two sources carrying the same series are a **cross-source duplicate**, which is a
-     * decision for the reader, not this function: the Discover flow detects them
-     * client-side and offers "show entry", "add to library anyway" and "migrate"
-     * (lib/duplicate-detection.ts, discover/duplicate-manga-dialog.tsx). Matching across
-     * sources here would answer 409 to "add to library anyway".
-     *
-     * Slugs are source-native IDs; the database and this lookup both scope them to a
-     * source so two sources can use the same numeric or short string ID independently.
-     */
+    // Scoped per-source so cross-source duplicates remain a client-side decision.
     const existingManga = await prisma.manga.findFirst({
       where: {
         source: manga_data.source,
@@ -531,9 +490,6 @@ const addManga = async (
     const attachChapters = async (mangaId: string) => {
       if (!manga_data.chapters?.length) return;
 
-      // Chapters are keyed by the source's id within this title — the stored row's
-      // source and slug, which an existing row matched by title may not share with the
-      // payload.
       const owner = await prisma.manga.findUniqueOrThrow({
         where: { id: mangaId },
         select: { source: true, slug: true },
@@ -558,8 +514,6 @@ const addManga = async (
           page_count: chapter.page_count || 0,
         };
       });
-      // Placeholders a preview read, history or a download stood up before the title was
-      // stored hold the same keys; they become this title's rows.
       const existingChapters = await prisma.chapter.findMany({
         where: {
           source: owner.source,
@@ -626,14 +580,10 @@ const addManga = async (
     };
 
     if (existingManga) {
-      // in_library:false means "make sure a row exists" (reading/downloading from a
-      // source), not "add" — so it's idempotent and never demotes a title the user has
-      // actually added.
       if (!wantsLibrary) {
         await attachChapters(existingManga.id);
         return existingManga;
       }
-      // The shared flag does not describe any one account's library membership.
       if (user_id) {
         const membership = await prisma.user_library.findUnique({
           where: { user_id_manga_id: { user_id, manga_id: existingManga.id } },
@@ -645,9 +595,7 @@ const addManga = async (
         await attachChapters(existingManga.id);
         return existingManga;
       }
-      // A row may already exist only because the title was previewed/downloaded from a
-      // source. Adding it to the library then isn't a duplicate — it's adopting that
-      // shadow row, so flip the flag and hand it back instead of failing.
+      // Adopt shadow row created by a prior preview read or download.
       if (!existingManga.in_library) {
         const promoted = await prisma.manga.update({
           where: { id: existingManga.id },
@@ -699,15 +647,12 @@ const deleteManga = async (manga_id: string) => {
       },
     });
 
-    // Without this guard, an unmatched manga_id would leave every `manga_id: manga?.id`
-    // filter below as `manga_id: undefined` — which Prisma treats as "no filter" and
-    // would delete/detach every manga's chapters, history, categories, and details.
+    // Guard against undefined manga_id matching all rows in Prisma deleteMany.
     if (!manga) {
       return { count: 0 };
     }
 
-    // Never hard-delete a shared catalog row if any signed-in account or download still
-    // references it; instead remove it from the anonymous library and anonymous categories.
+    // Keep shared catalog row if any account, tracker, or download still references it.
     const [userLib, userState, userOverride, userLink, trackerLink, dl] = await Promise.all([
       prisma.user_library.findFirst({
         where: { manga_id: manga.id, deleted_at: null },
@@ -789,8 +734,7 @@ const deleteManga = async (manga_id: string) => {
   });
 };
 
-/** Adds or removes a manga from the library without touching the row itself — its
- * chapters, downloads and read progress all survive being removed. */
+/** Toggles `in_library` without deleting chapters, downloads, or reading progress. */
 const setInLibrary = async (manga_id: string, in_library: boolean) => {
   return await prisma.manga.update({
     where: { id: manga_id },
@@ -840,24 +784,12 @@ const getMangaByCategoryId = async (category_id: string, options: GetMangaOption
   return withOverrides(await withListingCounts(manga), null);
 };
 
-/** Used only by auth.service's "first account claims existing anonymous data" — every
- * manga currently in the shared anonymous library. */
 const listLibraryMangaIds = async () => {
   const rows = await prisma.manga.findMany({ where: { in_library: true }, select: { id: true } });
   return rows.map((r) => r.id);
 };
 
-/**
- * Every manga anyone actually has in a library, for the update sweep.
- *
- * Deliberately not every `manga` row: a row can exist with `in_library = false` — a
- * shadow row created when a download or a bookmark needed a manga_id. Sweeping those
- * would scrape sources for titles nobody added.
- *
- * Membership lives in two places — the shared `in_library`
- * flag for anonymous use, and a `user_library` row per account — so this unions both
- * rather than picking one and silently missing the other's titles.
- */
+/** Lists all titles in either the anonymous library or any user's library (excluding shadow rows). */
 const listLibraryBasic = async () => {
   return await prisma.manga.findMany({
     where: {
@@ -867,11 +799,6 @@ const listLibraryBasic = async () => {
   });
 };
 
-/**
- * Each library title's chapter dates, for release estimates. Membership follows the same
- * rule as getManga / getMangaForUser: the shared `in_library` flag without an account,
- * the account's own user_library rows with one.
- */
 const listLibraryChapterDates = async (user_id: string | null) => {
   return await prisma.manga.findMany({
     where: user_id
@@ -879,8 +806,6 @@ const listLibraryChapterDates = async (user_id: string | null) => {
       : { in_library: true },
     select: {
       id: true,
-      // The estimate reads only the last few releases. The newest chapter numbers are
-      // enough, with room for several groups releasing each one.
       chapter: {
         select: { chapter_number: true, release_date: true, created_at: true },
         orderBy: { chapter_number: 'desc' },
