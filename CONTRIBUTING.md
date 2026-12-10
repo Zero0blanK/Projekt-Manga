@@ -116,7 +116,9 @@ npm run format:check
 ```
 
 `npm run typecheck` and `npm test` from the root run every workspace. For an end-to-end
-pass, `npm run smoke -- browser` drives the web app against a fixture API.
+pass, `npm run smoke -- browser` drives the web app against a fixture API. It runs every
+stage and lists all failures at the end; add `--only=reader` to run just the stages with
+"reader" in their name.
 
 ### Migration tests
 

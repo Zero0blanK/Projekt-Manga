@@ -350,6 +350,14 @@ jobs:
       - name: Smoke — browser
         run: npm run smoke -- browser
 
+      - name: Keep the failed stages' screenshots and traces
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-evidence
+          path: build/v2-browser
+          if-no-files-found: ignore
+
   # The desktop app ships for Windows, and some failures only exist there (file locks held
   # by an open database, path separators, drive letters).
   windows:

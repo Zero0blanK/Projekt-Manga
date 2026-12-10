@@ -40,6 +40,8 @@ function apiIsLocalAddress(): boolean {
 const STANDALONE = process.env.PROJEKT_MANGA_STANDALONE === '1';
 
 const nextConfig: NextConfig = {
+  // Set by scripts/smoke.mjs, so it can run beside an open dev server.
+  ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   ...(STANDALONE
     ? {
         output: 'standalone' as const,
