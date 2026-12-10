@@ -141,6 +141,18 @@ describe('interface style', () => {
     expect(root.dataset.ui).toBe('classic');
     expect(root.style.getPropertyValue('--primary')).toBe('#c07fff');
   });
+
+  it("opens in the app icon's colours until a theme or accent is picked", () => {
+    runInitScript({});
+    expect(root.dataset.theme).toBe('aya');
+    expect(root.classList.contains('dark')).toBe(true);
+    expect(root.style.getPropertyValue('--primary')).toBe(DEFAULT_ACCENT);
+    expect(DEFAULT_ACCENT).toBe('#23a7e0');
+    // A theme picked before stays, and so does its accent.
+    runInitScript({ theme: 'dark', accent: '#7fb1ff' });
+    expect(root.dataset.theme).toBe('dark');
+    expect(root.style.getPropertyValue('--primary')).toBe('#7fb1ff');
+  });
 });
 
 describe('appearance options on <html>', () => {

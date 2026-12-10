@@ -1,7 +1,7 @@
 /** Must match `app-store` storage key; read by the inline `<head>` script before hydration. */
 export const APP_STATE_STORAGE_KEY = 'projekt-manga:state:v1';
 
-export type ThemeId = 'dark' | 'dim' | 'midnight' | 'light' | 'paper' | 'auto';
+export type ThemeId = 'aya' | 'dark' | 'dim' | 'midnight' | 'light' | 'paper' | 'auto';
 
 export type ThemeOption = {
   id: ThemeId;
@@ -11,6 +11,12 @@ export type ThemeOption = {
 };
 
 export const THEMES: ThemeOption[] = [
+  {
+    id: 'aya',
+    label: 'Aya',
+    hint: 'Navy and cyan, from the app icon',
+    preview: { background: '#131720', surface: '#1c2230', foreground: '#eef2f8' },
+  },
   {
     id: 'dark',
     label: 'Dark',
@@ -45,16 +51,18 @@ export const THEMES: ThemeOption[] = [
     id: 'auto',
     label: 'Auto',
     hint: 'Follows your system',
-    preview: { background: '#16130f', surface: '#faf8f5', foreground: '#8a8378' },
+    preview: { background: '#131720', surface: '#faf8f5', foreground: '#8a8378' },
   },
 ];
 
 export const LIGHT_THEMES: string[] = ['light', 'paper'];
 
-export const DEFAULT_THEME: ThemeId = 'dark';
-export const DEFAULT_ACCENT = '#7fb1ff';
+// The app icon's colours: Aya's navy page and her cyan frame.
+export const DEFAULT_THEME: ThemeId = 'aya';
+export const DEFAULT_ACCENT = '#23a7e0';
 
 export const ACCENTS: Array<{ value: string; label: string }> = [
+  { value: '#23a7e0', label: 'Aya' },
   { value: '#e9a25a', label: 'Amber' },
   { value: '#f2795b', label: 'Coral' },
   { value: '#ff7f9f', label: 'Rose' },
@@ -69,7 +77,7 @@ export const ACCENTS: Array<{ value: string; label: string }> = [
 export type UiStyle = 'classic' | 'frost' | 'ink';
 
 export const UI_STYLES: Array<{ id: UiStyle; label: string; hint: string }> = [
-  { id: 'classic', label: 'Classic', hint: 'The look you know: rounded, warm, roomy' },
+  { id: 'classic', label: 'Classic', hint: 'The look you know: rounded and roomy' },
   { id: 'frost', label: 'Frost', hint: 'Frosted glass, compact and quiet' },
   { id: 'ink', label: 'Ink', hint: 'Bold outlines and hard shadows, like a comic panel' },
 ];
@@ -269,7 +277,7 @@ export function resolveTheme(theme: string): Exclude<ThemeId, 'auto'> {
   if (id === 'auto') {
     return typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'dark'
+      ? 'aya'
       : 'light';
   }
   return (THEMES.some((t) => t.id === id) ? id : DEFAULT_THEME) as Exclude<ThemeId, 'auto'>;
@@ -363,7 +371,7 @@ export const THEME_INIT_SCRIPT = `(function(){try{
 var s=(JSON.parse(localStorage.getItem(${JSON.stringify(APP_STATE_STORAGE_KEY)})||"{}")||{}).settings||{};
 var L=${JSON.stringify(LIGHT_THEMES)},r=document.documentElement;
 var t=String(s.theme||${JSON.stringify(DEFAULT_THEME)}).toLowerCase();
-if(t==="auto"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}
+if(t==="auto"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"aya":"light";}
 var u=s.uiStyle==="frost"||s.uiStyle==="ink"?s.uiStyle:"classic";
 if(u==="frost"){
 var M=${JSON.stringify(FROST_THEMES.map((theme) => theme.id))};

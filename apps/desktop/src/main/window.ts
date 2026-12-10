@@ -26,17 +26,17 @@ function connectingHtml(webUrl: string, giveUp: boolean, managed: boolean): stri
     : `Make sure the web app is running at <code>${escaped}</code> (<code>npm run dev:web</code>), then retry.`;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Projekt Manga</title>
 <style>
-  html,body{height:100%;margin:0;background:#16130f;color:#f4f0ea;
+  html,body{height:100%;margin:0;background:#131720;color:#eef2f8;
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;}
   body{display:flex;align-items:center;justify-content:center;}
   .card{text-align:center;max-width:26rem;padding:2rem;}
   h1{font-size:1.05rem;font-weight:600;margin:0 0 .5rem;}
-  p{color:#a39c8f;margin:0;}
-  code{background:#221e19;padding:.15rem .4rem;border-radius:.3rem;font-size:.85em;}
+  p{color:#9aa6b8;margin:0;}
+  code{background:#1c2230;padding:.15rem .4rem;border-radius:.3rem;font-size:.85em;}
   .spin{width:1.5rem;height:1.5rem;margin:0 auto 1rem;border-radius:50%;
-    border:2px solid #35302a;border-top-color:#7fb1ff;animation:s 0.8s linear infinite;}
+    border:2px solid #2a3142;border-top-color:#23a7e0;animation:s 0.8s linear infinite;}
   @keyframes s{to{transform:rotate(360deg)}}
-  button{margin-top:1.25rem;background:#7fb1ff;color:#18130f;border:0;
+  button{margin-top:1.25rem;background:#23a7e0;color:#0b1220;border:0;
     padding:.5rem 1.1rem;border-radius:999px;font-weight:600;font-size:.8rem;cursor:pointer;}
 </style></head>
 <body><div class="card">
@@ -182,7 +182,7 @@ function openTrackerSignIn(main: BrowserWindow, url: string, appOrigin: string):
     width: 560,
     height: 780,
     title: 'Connect a tracker',
-    backgroundColor: '#16130f',
+    backgroundColor: '#131720',
     autoHideMenuBar: true,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
@@ -245,7 +245,7 @@ function appWindowOptions(): Electron.BrowserWindowConstructorOptions {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     title: 'Projekt Manga',
-    backgroundColor: '#16130f',
+    backgroundColor: '#131720',
     icon: DEV_ICON_PATH,
     autoHideMenuBar: true,
     show: false,

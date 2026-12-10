@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { Library, Compass, Clock3, Search, UserCog } from 'lucide-react';
+import { Library, Compass, Clock3, Search } from 'lucide-react';
 import { installedExtensionsByKey, isContentKind, type ContentKind } from '@projekt-manga/types';
 import { KIND_META, kindOf, titleHref } from '@/lib/content-kinds';
 import { authorLine } from '@/lib/manga-data';
@@ -27,7 +27,24 @@ const leftItems: NavItem[] = [
 
 // Bookmarks isn't here: the Library page's "N bookmarked" count already links to it, and
 // `g b` still jumps there — see the shortcut map in app-shell.
-const rightItems: NavItem[] = [{ label: 'Settings', to: '/settings', icon: UserCog }];
+/** The profile picture: Aya, the app's mascot, cropped from the app icon. */
+function AyaAvatar({ size = 20, className }: { size?: number; className?: string }) {
+  const box = size + 6;
+  return (
+    // A tiny static asset; next/image would add nothing here.
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src="/assets/aya-avatar.png"
+      alt=""
+      width={box}
+      height={box}
+      draggable={false}
+      className={cn('rounded-full object-cover ring-1 ring-border', className)}
+    />
+  );
+}
+
+const rightItems: NavItem[] = [{ label: 'Settings', to: '/settings', icon: AyaAvatar }];
 
 type Panel = 'search' | 'bell' | null;
 

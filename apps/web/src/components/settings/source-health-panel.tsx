@@ -7,9 +7,11 @@ import { Activity } from 'lucide-react';
 import {
   getScraperHealth,
   getSourceHealth,
+  getSources,
   listInstalledExtensions,
   type InstalledExtension,
   type SourceHealth,
+  type SourceSummary,
 } from '@projekt-manga/api-client';
 import { SUPPORTED_EXTENSION_API_VERSION } from '@projekt-manga/schemas';
 import { summarizeSourceHealth, type SourceHealthStatus } from '@/lib/source-health-status';
@@ -71,17 +73,89 @@ const VERDICT_DOT: Record<Verdict, string> = {
   ok: 'bg-emerald-500',
 };
 
-function isCompatible(extension: InstalledExtension): boolean {
-  return extension.api_version <= SUPPORTED_EXTENSION_API_VERSION;
+/** A source of any kind; only the app's own extensions carry versions. */
+type HealthSource = {
+  id: string;
+  name: string;
+  baseUrl: string;
+  enabled: boolean;
+  detail: string;
+  provider: NonNullable<SourceSummary['provider']>;
+  apiVersion?: number;
+};
+
+const PROVIDER_LABEL: Record<HealthSource['provider'], string> = {
+  extension: 'Extension',
+  suwayomi: 'Suwayomi extension',
+  'anime-engine': 'Anime extension',
+  torrent: 'Torrent source',
+};
+
+/** The app's own extensions, then every other source the server lists. The server leaves out
+ * extensions that are off or can't run, so those come from the installed list. */
+function healthSources(
+  installed: InstalledExtension[] = [],
+  listed: SourceSummary[] = [],
+): HealthSource[] {
+  const own = new Set(installed.map((extension) => extension.source_key));
+  return [
+    ...installed.map((extension) => ({
+      id: extension.source_key,
+      name: extension.name,
+      baseUrl: extension.base_url,
+      enabled: extension.enabled,
+      detail: `${extension.source_key} · v${extension.version} · API v${extension.api_version}`,
+      provider: 'extension' as const,
+      apiVersion: extension.api_version,
+    })),
+    ...listed
+      .filter((source) => !own.has(source.id))
+      .map((source) => {
+        const provider = source.provider ?? 'extension';
+        return {
+          id: source.id,
+          name: source.name,
+          baseUrl: source.base_url,
+          enabled: true,
+          detail: [PROVIDER_LABEL[provider], source.lang].filter(Boolean).join(' · '),
+          provider,
+        };
+      }),
+  ];
+}
+
+/** Both lists behind the rows. One failing still leaves the other's sources to show. */
+function useHealthSources(enabled = true) {
+  const installed = useQuery({
+    queryKey: queryKeys.installedExtensions,
+    queryFn: ({ signal }) => listInstalledExtensions(signal),
+    enabled,
+  });
+  const listed = useQuery({
+    queryKey: queryKeys.sources,
+    queryFn: ({ signal }) => getSources(signal),
+    enabled,
+  });
+  return {
+    sources: healthSources(installed.data, listed.data),
+    loading: installed.isPending || listed.isPending,
+    failed: installed.isError && listed.isError,
+    incomplete: installed.isError || listed.isError,
+    refetch: () => {
+      void installed.refetch();
+      void listed.refetch();
+    },
+  };
 }
 
 function verdictFor(
-  extension: InstalledExtension,
+  source: HealthSource,
   entry: SourceHealth | undefined,
   breaker: Breakers[number] | undefined,
   observationsUnavailable: boolean,
 ): Verdict {
-  if (!isCompatible(extension)) return 'unsupported';
+  if (source.apiVersion !== undefined && source.apiVersion > SUPPORTED_EXTENSION_API_VERSION)
+    return 'unsupported';
   if (observationsUnavailable) return 'unavailable';
   if (breaker?.isOpen) return 'cooling-down';
   const status: SourceHealthStatus = summarizeSourceHealth(entry);
@@ -139,21 +213,25 @@ function operationRow(
 }
 
 function SourceHealthRow({
-  extension,
+  source,
   entry,
   breaker,
   observationsUnavailable,
   breakersUnavailable,
   breakersRequireSignIn,
 }: {
-  extension: InstalledExtension;
+  source: HealthSource;
   entry: SourceHealth | undefined;
   breaker: Breakers[number] | undefined;
   observationsUnavailable: boolean;
   breakersUnavailable: boolean;
   breakersRequireSignIn: boolean;
 }) {
-  const verdict = verdictFor(extension, entry, breaker, observationsUnavailable);
+  const verdict = verdictFor(source, entry, breaker, observationsUnavailable);
+  const own = source.provider === 'extension';
+  // Each lookup is a request, and Suwayomi can list hundreds of sources: ask only about the
+  // ones that have been used. Anime and torrent sources have no saved site sessions.
+  const mayHaveSession = own || (source.provider === 'suwayomi' && entry !== undefined);
   const retryAfter = [entry?.browse, entry?.update]
     .map((operation) => operation?.retryAfterAt)
     .find((value) => value && Date.parse(value) > Date.now());
@@ -166,16 +244,14 @@ function SourceHealthRow({
             {/* aria-hidden: the dot is a duplicate of the verdict text beside it, so
                 announcing it would just repeat the status. */}
             <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${VERDICT_DOT[verdict]}`} />
-            <span className="truncate text-sm font-medium text-foreground">{extension.name}</span>
-            {!extension.enabled && (
+            <span className="truncate text-sm font-medium text-foreground">{source.name}</span>
+            {!source.enabled && (
               <span className="shrink-0 rounded-full border border-border/60 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                 Off
               </span>
             )}
           </div>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            {extension.source_key} · v{extension.version} · API v{extension.api_version}
-          </p>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{source.detail}</p>
         </div>
         <span
           className={`shrink-0 text-xs font-medium ${
@@ -195,24 +271,22 @@ function SourceHealthRow({
       {[entry?.browse, entry?.update].some(
         (operation) => operation?.lastErrorCode === CHALLENGE_REQUIRED,
       ) ? (
-        <SourceChallengeNotice
-          sourceId={extension.source_key}
-          sourceName={extension.name}
-          compact
-        />
+        <SourceChallengeNotice sourceId={source.id} sourceName={source.name} compact />
       ) : (
         // A session saved earlier stays visible, to edit or delete, once the check passes.
-        <SourceSessionManager
-          sourceId={extension.source_key}
-          sourceName={extension.name}
-          siteUrl={extension.base_url}
-          hideWhenEmpty
-        />
+        mayHaveSession && (
+          <SourceSessionManager
+            sourceId={source.id}
+            sourceName={source.name}
+            siteUrl={source.baseUrl}
+            hideWhenEmpty
+          />
+        )
       )}
 
       {verdict === 'unsupported' && (
         <p className="mt-2 text-xs text-destructive">
-          This adapter targets API v{extension.api_version}, newer than the v
+          This adapter targets API v{source.apiVersion}, newer than the v
           {SUPPORTED_EXTENSION_API_VERSION} this build runs. Update the app, or the source, before
           it will load.
         </p>
@@ -228,21 +302,24 @@ function SourceHealthRow({
             title={absoluteTime(retryAfter)}
           />
         )}
-        <Observation
-          label="Scraper circuit"
-          value={
-            breakersRequireSignIn
-              ? 'Sign in to inspect'
-              : breakersUnavailable
-                ? 'Not available in this build'
-                : breaker
-                  ? breaker.isOpen
-                    ? `Open · retries in ${countdown(breaker.openRemainingMs)}`
-                    : `Closed · ${breaker.consecutiveFailures} consecutive failure(s)`
-                  : 'No failures recorded'
-          }
-          muted={breakersRequireSignIn || breakersUnavailable || !breaker}
-        />
+        {/* The scraper only runs the app's own extensions; engines make their own requests. */}
+        {own && (
+          <Observation
+            label="Scraper circuit"
+            value={
+              breakersRequireSignIn
+                ? 'Sign in to inspect'
+                : breakersUnavailable
+                  ? 'Not available in this build'
+                  : breaker
+                    ? breaker.isOpen
+                      ? `Open · retries in ${countdown(breaker.openRemainingMs)}`
+                      : `Closed · ${breaker.consecutiveFailures} consecutive failure(s)`
+                    : 'No failures recorded'
+            }
+            muted={breakersRequireSignIn || breakersUnavailable || !breaker}
+          />
+        )}
       </dl>
     </li>
   );
@@ -257,11 +334,7 @@ function SourceHealthRow({
 function useSourceHealthDetail(open: boolean) {
   const sessionData = queryClient.getQueryData<unknown>(queryKeys.session);
   const knownSignedOut = sessionData === null;
-  const installed = useQuery({
-    queryKey: ['installed-extensions'],
-    queryFn: ({ signal }) => listInstalledExtensions(signal),
-    enabled: open,
-  });
+  const list = useHealthSources(open);
   const observations = useQuery({
     queryKey: ['source-health'],
     queryFn: ({ signal }) => getSourceHealth(signal),
@@ -292,12 +365,9 @@ function useSourceHealthDetail(open: boolean) {
         : null;
 
   return {
-    installed: installed.data ?? [],
-    // Only the installed list is load-bearing: without it there is nothing to list at all,
+    // Only the source lists are load-bearing: without them there is nothing to show at all,
     // while a missing observation or breaker is reported per row as unavailable.
-    loading: installed.isPending,
-    failed: installed.isError,
-    refetch: () => void installed.refetch(),
+    ...list,
     observations: observations.data ?? [],
     observationsUnavailable: observations.isError,
     breakers,
@@ -327,7 +397,7 @@ function SourceHealthDetail({ open }: { open: boolean }) {
     );
   }
 
-  if (!detail.installed.length) {
+  if (!detail.sources.length && !detail.incomplete) {
     return (
       <div className="py-6 text-center">
         <p className="text-sm text-foreground">No sources installed yet</p>
@@ -339,22 +409,22 @@ function SourceHealthDetail({ open }: { open: boolean }) {
   }
 
   const byKey = new Map(detail.observations.map((health) => [health.sourceId, health]));
-  const rows = detail.installed
-    .map((extension) => {
-      const entry = byKey.get(extension.source_key);
-      const breaker = detail.breakers?.find((item) => item.source === extension.source_key);
+  const rows = detail.sources
+    .map((source) => {
+      const entry = byKey.get(source.id);
+      const breaker = detail.breakers?.find((item) => item.source === source.id);
       return {
-        extension,
+        source,
         entry,
         breaker,
-        verdict: verdictFor(extension, entry, breaker, detail.observationsUnavailable),
+        verdict: verdictFor(source, entry, breaker, detail.observationsUnavailable),
       };
     })
     // Problems first, so the rows worth reading are easiest to find.
     .sort(
       (a, b) =>
         VERDICT_ORDER[a.verdict] - VERDICT_ORDER[b.verdict] ||
-        a.extension.name.localeCompare(b.extension.name),
+        a.source.name.localeCompare(b.source.name),
     );
 
   const attention = rows.filter(
@@ -375,11 +445,19 @@ function SourceHealthDetail({ open }: { open: boolean }) {
             ? `All ${rows.length} sources are working`
             : `${rows.length} sources · nothing reporting problems`}
       </p>
+      {detail.incomplete && (
+        <p role="alert" className="text-xs text-destructive">
+          Some sources couldn’t be listed.
+          <button type="button" onClick={detail.refetch} className="ml-2 underline">
+            Try again
+          </button>
+        </p>
+      )}
       <ul className="grid gap-2">
         {rows.map((row) => (
           <SourceHealthRow
-            key={row.extension.id}
-            extension={row.extension}
+            key={row.source.id}
+            source={row.source}
             entry={row.entry}
             breaker={row.breaker}
             observationsUnavailable={detail.observationsUnavailable}
@@ -405,10 +483,7 @@ export function SourceHealthPanel() {
 
   // Not gated on `open`: this is the summary the collapsed row reports. It shares
   // Discover's query keys, so on a warm cache it costs nothing.
-  const installed = useQuery({
-    queryKey: ['installed-extensions'],
-    queryFn: ({ signal }) => listInstalledExtensions(signal),
-  });
+  const list = useHealthSources();
   const observations = useQuery({
     queryKey: ['source-health'],
     queryFn: ({ signal }) => getSourceHealth(signal),
@@ -416,31 +491,32 @@ export function SourceHealthPanel() {
     retry: false,
   });
 
-  const attention = (installed.data ?? []).filter((extension) => {
+  const attention = list.sources.filter((source) => {
     const verdict = verdictFor(
-      extension,
-      observations.data?.find((entry) => entry.sourceId === extension.source_key),
+      source,
+      observations.data?.find((entry) => entry.sourceId === source.id),
       undefined,
       observations.isError,
     );
     return VERDICT_ORDER[verdict] <= VERDICT_ORDER['cooling-down'];
   }).length;
 
-  const count = installed.data?.length ?? 0;
-  const summary = installed.isError
-    ? 'Installed source health is unavailable'
-    : installed.isPending
-      ? 'Checking installed sources…'
-      : count === 0
-        ? 'No repository-installed sources'
-        : attention > 0
-          ? `${attention} of ${count} need attention`
-          : `${count} installed · nothing reporting problems`;
+  const count = list.sources.length;
+  const summary =
+    list.failed || (count === 0 && list.incomplete)
+      ? 'Installed source health is unavailable'
+      : list.loading
+        ? 'Checking installed sources…'
+        : count === 0
+          ? 'No sources installed'
+          : attention > 0
+            ? `${attention} of ${count} need attention`
+            : `${count} installed · nothing reporting problems`;
 
   return (
     <Panel
       title="Source health"
-      subtitle="Installed adapter compatibility and recent request results"
+      subtitle="Recent request results for every installed source, whichever extension it comes from"
     >
       <Field label="Installed sources" hint={summary}>
         <button

@@ -13,7 +13,7 @@ export const READER_ZONE_LAYOUT = 'readerZoneLayout';
 export const ZONE_LAYOUT_HINTS: Record<ZoneLayout, string> = {
   Thirds: 'Three columns',
   'L-shape': 'Top and left go one way, bottom and right the other',
-  Kindle: 'The top strip shows controls, the left third goes back',
+  Kindle: 'The top strip shows controls, the left third turns one way and the rest the other',
   Edges: 'Narrow strips at each side turn pages, the rest shows controls',
   Off: 'Clicking the page does nothing; use the keyboard or the arrows',
 };

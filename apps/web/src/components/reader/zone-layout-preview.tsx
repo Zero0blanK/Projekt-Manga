@@ -1,11 +1,30 @@
 import { zoneGrid, type Zone } from '@/lib/click-zones';
 import { cn } from '@/lib/utils';
 
-const ZONE_TINT: Record<Zone, string> = {
+export const ZONE_TINT: Record<Zone, string> = {
   left: 'bg-sky-400/35',
   center: 'bg-white/10',
   right: 'bg-amber-400/35',
 };
+
+/** A layout's zones as a small shaded page, with no legend. */
+export function ZoneThumb({ layout, className }: { layout: string; className?: string }) {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        'grid aspect-[3/4] grid-cols-6 overflow-hidden rounded-[3px] border border-foreground/20 bg-background/60',
+        className,
+      )}
+    >
+      {zoneGrid(layout)
+        .flat()
+        .map((zone, index) => (
+          <div key={index} className={zone ? ZONE_TINT[zone] : undefined} />
+        ))}
+    </div>
+  );
+}
 
 /** What a click-zone action does, in the reader's own direction. */
 export function describeZoneAction(action: string, rtl: boolean): string {

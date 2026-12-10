@@ -196,14 +196,14 @@ function lockPage(): string {
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
 <title>Projekt Manga is locked</title>
 <style>
-  html,body{height:100%;margin:0;background:#16130f;color:#f4f0ea;
+  html,body{height:100%;margin:0;background:#131720;color:#eef2f8;
     font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;}
   body{display:flex;align-items:center;justify-content:center;}
   form{display:flex;flex-direction:column;gap:.75rem;width:16rem;text-align:center;}
   h1{font-size:1.05rem;font-weight:600;margin:0;}
-  input{background:#221e19;border:1px solid #35302a;color:inherit;border-radius:.5rem;
+  input{background:#1c2230;border:1px solid #2a3142;color:inherit;border-radius:.5rem;
     padding:.6rem .8rem;font-size:1rem;text-align:center;}
-  button{background:#7fb1ff;color:#18130f;border:0;padding:.55rem;border-radius:999px;
+  button{background:#23a7e0;color:#0b1220;border:0;padding:.55rem;border-radius:999px;
     font-weight:600;cursor:pointer;}
   p{color:#e88;min-height:1.5em;margin:0;font-size:.85rem;}
 </style></head><body>
@@ -235,7 +235,7 @@ function showLockWindow(): void {
     minimizable: true,
     maximizable: false,
     title: 'Projekt Manga is locked',
-    backgroundColor: '#16130f',
+    backgroundColor: '#131720',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {

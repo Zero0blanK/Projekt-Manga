@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   getScraperHealth: vi.fn(),
   getSourceHealth: vi.fn(),
+  getSources: vi.fn(),
+  getSourceBrowserSession: vi.fn(),
   listInstalledExtensions: vi.fn(),
 }));
 vi.mock('@projekt-manga/api-client', () => mocks);
@@ -45,7 +47,61 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.listInstalledExtensions.mockResolvedValue([extension()]);
   mocks.getSourceHealth.mockResolvedValue([]);
+  mocks.getSources.mockResolvedValue([]);
+  mocks.getSourceBrowserSession.mockResolvedValue(null);
   mocks.getScraperHealth.mockResolvedValue({ available: true, circuitBreakers: [] });
+});
+
+describe('Sources from other extensions', () => {
+  const listed = [
+    { id: 'source', name: 'Fixture source', lang: 'en', base_url: '', provider: 'extension' },
+    {
+      id: 'suwayomi-1',
+      name: 'Engine source',
+      lang: 'ja',
+      base_url: 'https://engine.example',
+      provider: 'suwayomi',
+    },
+    { id: 'suwayomi-2', name: 'Unused source', lang: 'en', base_url: '', provider: 'suwayomi' },
+  ];
+
+  it('lists them beside the app’s own, problems first, and each source once', async () => {
+    mocks.getSources.mockResolvedValue(listed);
+    mocks.getSourceHealth.mockResolvedValue([
+      {
+        sourceId: 'suwayomi-1',
+        browse: {
+          lastAttemptAt: new Date().toISOString(),
+          lastSuccessAt: null,
+          lastErrorCode: 'TIMEOUT',
+          retryAfterAt: null,
+        },
+      },
+    ]);
+    renderPanel();
+    expect(await screen.findByText('1 of 3 need attention')).toBeInTheDocument();
+
+    const dialog = await openDialog();
+    expect(await screen.findByText('1 of 3 sources need attention')).toBeInTheDocument();
+    const rows = Array.from(dialog.querySelectorAll('li')).map((row) => row.textContent ?? '');
+    expect(rows).toHaveLength(3);
+    expect(rows[0]).toContain('Engine source');
+    expect(rows[0]).toContain('Suwayomi extension · ja');
+    expect(rows[0]).toContain('Failing');
+    // Engines don't go through the app's scraper, so only its own extension shows a circuit.
+    expect(screen.getAllByText('Scraper circuit')).toHaveLength(1);
+    // A saved session is looked up only for sources that were used.
+    const asked = mocks.getSourceBrowserSession.mock.calls.map(([id]) => id);
+    expect(asked).not.toContain('suwayomi-2');
+  });
+
+  it('still lists the app’s own when the others cannot be loaded, and says so', async () => {
+    mocks.getSources.mockRejectedValue(new Error('engine down'));
+    renderPanel();
+    await openDialog();
+    expect(await screen.findByText('Fixture source')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('Some sources couldn’t be listed.');
+  });
 });
 
 describe('Honest source health evidence', () => {

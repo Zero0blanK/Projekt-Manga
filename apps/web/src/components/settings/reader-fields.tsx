@@ -65,11 +65,19 @@ import { SKIP_DUPLICATE_CHAPTERS, SKIP_READ_CHAPTERS } from '@/lib/chapter-skip'
 import { SKIP_FILTERED_CHAPTERS } from '@/lib/chapter-filter';
 import { READER_GUIDED_VIEW } from '@/lib/panel-detect';
 import { READER_ENHANCE } from '@/lib/enhance';
-import { ZoneLayoutPreview, describeZoneAction } from '@/components/reader/zone-layout-preview';
+import {
+  ZONE_TINT,
+  ZoneLayoutPreview,
+  ZoneThumb,
+  describeZoneAction,
+} from '@/components/reader/zone-layout-preview';
+import { SelectMenu } from '@/components/ui/select-menu';
+import { cn } from '@/lib/utils';
 import {
   READER_ZONE_LAYOUT,
   ZONE_LAYOUTS,
   ZONE_LAYOUT_HINTS,
+  zoneGrid,
   type ZoneLayout,
 } from '@/lib/click-zones';
 
@@ -266,36 +274,86 @@ export function ClickZoneFields() {
         </div>
       </>
     );
+  const off = zoneLayout === 'Off';
+  const zones = [
+    { zone: 'left', name: 'Left', key: 'readerTapLeft', value: String(leftTap) },
+    { zone: 'center', name: 'Center', key: 'readerTapCenter', value: String(centerTap) },
+    { zone: 'right', name: 'Right', key: 'readerTapRight', value: String(rightTap) },
+  ] as const;
+  const shownZones = zones.filter(({ zone }) =>
+    zoneGrid(String(zoneLayout)).some((row) => row.includes(zone)),
+  );
+  const actionOptions = TAP_ACTIONS.map((action) => ({
+    value: action,
+    label:
+      action === 'Direction' || action === 'Opposite'
+        ? `${action} (${describeZoneAction(action, rtl).toLowerCase()})`
+        : action === 'Controls'
+          ? 'Show controls'
+          : action === 'None'
+            ? 'Nothing'
+            : describeZoneAction(action, rtl),
+  }));
   return (
-    <>
-      <Field
-        label="Layout"
-        hint={ZONE_LAYOUT_HINTS[zoneLayout as ZoneLayout] ?? ZONE_LAYOUT_HINTS.Thirds}
-      >
-        <Select settingKey={READER_ZONE_LAYOUT} options={[...ZONE_LAYOUTS]} defaultValue="Thirds" />
-      </Field>
-      <Field label="Left zone" disabled={zoneLayout === 'Off'}>
-        <Select settingKey="readerTapLeft" options={[...TAP_ACTIONS]} defaultValue="Direction" />
-      </Field>
-      <Field label="Center zone" disabled={zoneLayout === 'Off'}>
-        <Select settingKey="readerTapCenter" options={[...TAP_ACTIONS]} defaultValue="Controls" />
-      </Field>
-      <Field label="Right zone" disabled={zoneLayout === 'Off'}>
-        <Select settingKey="readerTapRight" options={[...TAP_ACTIONS]} defaultValue="Opposite" />
-      </Field>
-      {zoneLayout !== 'Off' && (
-        <div
-          aria-label="Click zone preview"
-          className="border-t border-border/50 pt-4 text-muted-foreground"
-        >
-          <ZoneLayoutPreview layout={zoneLayout} className="mx-auto w-40" labels={labels} />
+    <div className="space-y-5">
+      <div role="radiogroup" aria-label="Click zone layout" className="flex flex-wrap gap-2">
+        {ZONE_LAYOUTS.map((layout) => {
+          const chosen = layout === zoneLayout;
+          return (
+            <button
+              key={layout}
+              type="button"
+              role="radio"
+              aria-checked={chosen}
+              onClick={() => actions.setSetting(READER_ZONE_LAYOUT, layout)}
+              className={cn(
+                'flex w-[4.75rem] flex-col items-center gap-1.5 rounded-lg border px-2 pt-2.5 pb-2 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+                chosen
+                  ? 'border-primary bg-primary/10 text-foreground'
+                  : 'border-border/60 text-muted-foreground hover:border-border hover:text-foreground',
+              )}
+            >
+              <ZoneThumb layout={layout} className="w-8" />
+              {layout}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {ZONE_LAYOUT_HINTS[zoneLayout as ZoneLayout] ?? ZONE_LAYOUT_HINTS.Thirds}
+      </p>
+
+      {!off && (
+        <div className="grid gap-5 border-t border-border/50 pt-5 sm:grid-cols-[9rem_minmax(0,1fr)] sm:items-start">
+          <div aria-label="Click zone preview" className="relative mx-auto w-36 sm:mx-0">
+            <ZoneThumb layout={String(zoneLayout)} className="w-full rounded-md" />
+            <span className="sr-only">{shownZones.map(({ zone }) => labels[zone]).join('. ')}</span>
+          </div>
+          <ul className="space-y-3">
+            {shownZones.map(({ zone, name, key, value }) => (
+              <li key={zone} className="flex items-center justify-between gap-4">
+                <span className="flex min-w-0 items-center gap-2.5 text-sm font-medium text-foreground">
+                  <span className={cn('h-3.5 w-3.5 shrink-0 rounded-sm', ZONE_TINT[zone])} />
+                  {name} zone
+                </span>
+                <SelectMenu
+                  label={`${name} zone`}
+                  value={value}
+                  options={actionOptions}
+                  onChange={(next) => actions.setSetting(key, next)}
+                  className="w-56 max-w-[60vw]"
+                />
+              </li>
+            ))}
+          </ul>
         </div>
       )}
-      <p className="text-xs text-muted-foreground">{ZONE_ACTIONS_HINT}</p>
-      <div>
+
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/50 pt-4">
+        <p className="max-w-md text-xs text-muted-foreground">{ZONE_ACTIONS_HINT}</p>
         <ActionButton onClick={reset}>Reset click zones</ActionButton>
       </div>
-    </>
+    </div>
   );
 }
 
