@@ -160,7 +160,8 @@ describe('backup files', () => {
     const file = await request(app).get(`/api/backup/files/${mine.name}`);
     expect(file.body.data).toEqual({ version: 2, mine: true });
 
-    for (const name of ['..%2Fuser-1%2Fx.json', 'config.json', '..%5Cconfig.json']) {
+    const missing = 'projektmanga-2020-01-01T00-00-00-000Z.json';
+    for (const name of ['..%2Fuser-1%2Fx.json', 'config.json', '..%5Cconfig.json', missing]) {
       const refused = await request(app).get(`/api/backup/files/${name}`);
       expect(refused.status).toBe(404);
     }

@@ -2056,7 +2056,7 @@ try {
     await page.getByRole('button', { name: 'Profile', exact: true }).click();
     await page.getByRole('tab', { name: 'Sign in' }).click();
     await page.getByLabel('Email').fill('smoke-reader@example.test');
-    await page.getByLabel('Password').fill('fixture-password');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
@@ -2064,6 +2064,7 @@ try {
     try {
       await page
         .getByText('smoke-reader@example.test', { exact: true })
+        .first()
         .waitFor({ timeout: 8_000 });
     } catch (error) {
       throw new Error(
@@ -2175,12 +2176,12 @@ try {
     await page.getByRole('tab', { name: 'Sign in' }).waitFor();
     await page.getByRole('tab', { name: 'Sign in' }).click();
     await page.getByLabel('Email').fill('second-reader@example.test');
-    await page.getByLabel('Password').fill('fixture-password');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
-    await page.getByText('second-reader@example.test', { exact: true }).waitFor();
+    await page.getByText('second-reader@example.test', { exact: true }).first().waitFor();
     const accountTwoBeforeWrite = await page.evaluate(() =>
       window.desktop.data.invoke('history', 'list'),
     );
@@ -2232,12 +2233,12 @@ try {
     await page.getByRole('tab', { name: 'Sign in' }).waitFor();
     await page.getByRole('tab', { name: 'Sign in' }).click();
     await page.getByLabel('Email').fill('smoke-reader@example.test');
-    await page.getByLabel('Password').fill('fixture-password');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
     ]);
-    await page.getByText('smoke-reader@example.test', { exact: true }).waitFor();
+    await page.getByText('smoke-reader@example.test', { exact: true }).first().waitFor();
     const accountOneHistory = await page.evaluate(() =>
       window.desktop.data.invoke('history', 'list'),
     );
@@ -2334,7 +2335,7 @@ try {
     await page.getByRole('button', { name: 'Profile', exact: true }).click();
     await page.getByRole('tab', { name: 'Sign in' }).click({ timeout: 15_000 });
     await page.getByLabel('Email').fill('smoke-reader@example.test');
-    await page.getByLabel('Password').fill('fixture-password');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
     await Promise.all([
       page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
       page.getByRole('button', { name: 'Sign in', exact: true }).click(),
