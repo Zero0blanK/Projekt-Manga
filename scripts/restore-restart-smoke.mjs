@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
@@ -20,6 +21,8 @@ const { chromium } = requireFromExtensions('playwright');
 const electronExecutable = requireFromExtensions('electron');
 const nextCli = requireFromWeb.resolve('next/dist/bin/next');
 const { RESTORE_UPLOAD_LIMIT_BYTES } = requireFromWeb('@projekt-manga/schemas');
+// Shared by the API and web servers, as the desktop app does (apps/desktop/src/main/servers.ts).
+const adminToken = randomBytes(32).toString('hex');
 const childEnvironment = {
   ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
   ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
@@ -27,6 +30,7 @@ const childEnvironment = {
   ...(process.env.TEMP ? { TEMP: process.env.TEMP } : {}),
   ...(process.env.TMP ? { TMP: process.env.TMP } : {}),
   NODE_ENV: 'test',
+  ADMIN_TOKEN: adminToken,
   SERVER_HOST: '127.0.0.1',
   CLIENT_URL: 'http://127.0.0.1:3000',
   PROJEKT_MANGA_AUTO_MIGRATE: '1',
@@ -79,6 +83,7 @@ function startWeb(cwd, port, apiPort) {
         NODE_ENV: 'development',
         NEXT_PUBLIC_API_URL: '/api',
         PROJEKT_MANGA_API_PORT: String(apiPort),
+        PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN: adminToken,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
