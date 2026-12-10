@@ -4,19 +4,55 @@
     {
       "version": "2.0.0",
       "date": "2026-12-10",
-      "summary": "Anime arrives: discover, watch, download and track anime beside your manga. Also a Linux app, a reader settings panel, translations that are saved and run faster, and more appearance options.",
+      "summary": "Anime arrives: discover, watch, download and track anime beside your manga. Also a Linux app, a reader settings panel, saved page translations, smaller signed updates, and a long list of fixes.",
       "changes": [
         {
           "type": "added",
-          "text": "Anime: Discover anime, title previews, an anime library tab and a watch page with episode progress, seek previews, audio track recovery and episode downloads"
+          "text": "Anime: Discover anime with Popular, Latest and search, title previews, an Anime library tab, and title pages that list episodes with where you left off"
         },
         {
           "type": "added",
-          "text": "Aniyomi anime extensions install from Discover anime. The app installs, starts and updates the anime engine itself, and torrent sources stream through TorrServer once it is set up"
+          "text": "An episode player: quality and server picker, subtitles, resume where you stopped (not in the credits), Previous and Next, an Up next card that plays the next episode after 5 seconds, theatre mode, and an episode rail with progress bars and watched marks"
         },
         {
           "type": "added",
-          "text": "Anime tracking and Year in anime; Kitsu fills in anime and MangaUpdates fills in manga when AniList has no match, and Bangumi and Shikimori can be set up"
+          "text": "Hover the player's seek bar to see a preview frame of that moment"
+        },
+        {
+          "type": "added",
+          "text": "Settings › Player: autoplay, autoplay next episode, automatic stream fallback, default speed, intro skip length, video aspect and subtitle size"
+        },
+        {
+          "type": "added",
+          "text": "Episode downloads, and recovery for streams whose audio won't play in the app (it is converted on the fly)"
+        },
+        {
+          "type": "added",
+          "text": "Aniyomi anime extensions, installed from Discover anime › Extensions with update badges, language filters and content privacy respected. The app downloads, starts and updates the anime engine itself"
+        },
+        {
+          "type": "added",
+          "text": "Torrent sources: Settings › Extensions › Torrent sources connects a TorrServer for streaming and adds your own Torznab or RSS indexers; Nyaa-style anime extensions stream through it"
+        },
+        {
+          "type": "added",
+          "text": "One extension repository list for the app's own, Mihon and Aniyomi indexes; Mihon repositories can be added before the engine is installed"
+        },
+        {
+          "type": "added",
+          "text": "Extension engine: an optional Cloudflare bypass (FlareSolverr) that is downloaded, checked, updated, turned off or uninstalled on its own"
+        },
+        {
+          "type": "added",
+          "text": "Title details: AniList matching in Edit details, with MangaUpdates (manga) and Kitsu (anime) filling in when AniList has no match, and a link to where each detail came from"
+        },
+        {
+          "type": "added",
+          "text": "Anime tracking, Bangumi and Shikimori setup, and Year in anime; the desktop app reads tracker sign-in keys from tracker-keys.env in its data folder"
+        },
+        {
+          "type": "added",
+          "text": "Year in manga: covers on the story slides, the summary and the saved card, and a reading calendar of the year"
         },
         {
           "type": "added",
@@ -24,11 +60,15 @@
         },
         {
           "type": "added",
-          "text": "Reader settings in a side panel: layout, display, controls, translation and chapter tools in one place. Open it with the gear, the S key or a right-click on a page. Settings apply to this title by default, or to every title"
+          "text": "Smaller updates: when only the app's code changed, the update downloads a signed patch instead of the whole installer, and the app falls back to the installed version if a patch fails to start"
         },
         {
           "type": "added",
-          "text": "Page translations are saved, so a translated chapter shows translated again after a reload or restart; This chapter › Clear saved translations removes them"
+          "text": "Reader settings in a side panel: layout, display, controls, translation and chapter tools in one place. Open it with the gear, the S key or a right-click on a page. It changes this title's settings by default, or every title's"
+        },
+        {
+          "type": "added",
+          "text": "Page translations are saved: a translated chapter shows translated again after a reload or restart, the same comic imported twice shares them, and This chapter › Clear saved translations removes them"
         },
         {
           "type": "added",
@@ -36,11 +76,19 @@
         },
         {
           "type": "added",
-          "text": "Extension engine: an optional Cloudflare bypass (FlareSolverr) that can be turned off, updated or uninstalled on its own"
+          "text": "Settings › Appearance: corners, heading and body fonts, accent on hover only, labels in the navigation bar, the bar at the top or bottom on phones, and hiding the library's Continue reading card and counts"
         },
         {
           "type": "added",
-          "text": "Settings › Appearance: corners, heading and body fonts, accent on hover only, labels in the navigation bar, the bar at the top or bottom on phones, and hiding the library's Continue reading card and counts"
+          "text": "Built-in shelves can be renamed"
+        },
+        {
+          "type": "improved",
+          "text": "Translations read the whole page for context, follow each speech bubble's columns in reading order (right to left for vertical Japanese), and fit the text inside the bubble"
+        },
+        {
+          "type": "improved",
+          "text": "The title page is redesigned for manga and anime alike: cover with stat tiles, a details panel, tracker artwork, and a chapter list with search and status filters"
         },
         {
           "type": "improved",
@@ -56,7 +104,15 @@
         },
         {
           "type": "improved",
-          "text": "Opening the app with a large library is much faster: titles whose listing hasn't changed are not copied again"
+          "text": "Episodes start sooner: the first working server plays at once while the rest are found in the background"
+        },
+        {
+          "type": "improved",
+          "text": "The desktop app opens much faster with a large library: titles whose listing hasn't changed aren't copied again, and the window no longer freezes while the library loads"
+        },
+        {
+          "type": "improved",
+          "text": "History loads in batches, so it stays quick with thousands of entries"
         },
         {
           "type": "improved",
@@ -64,11 +120,27 @@
         },
         {
           "type": "improved",
-          "text": "Automatic updates for both engines, and installs retry files that Windows briefly locks"
+          "text": "Both engines update automatically when a newer version is found (on by default), GitHub's rate limit is reported as such, and installs retry files that Windows briefly locks"
+        },
+        {
+          "type": "improved",
+          "text": "An extension installed from two repositories shows two cards, each with its repository's author; repositories without a name are named after their address instead of showing a raw URL"
+        },
+        {
+          "type": "improved",
+          "text": "Shikimori tracking uses its current API"
+        },
+        {
+          "type": "improved",
+          "text": "Security: admin requests that arrive through a proxy must use the admin token, source requests never follow redirects to private addresses, and stricter policies from the server are kept"
         },
         {
           "type": "changed",
-          "text": "Scroll speed and auto-scroll moved from the bar under the reader's header into the reader settings panel; the translation group is picked from the chapter list. A still toggles auto-scroll"
+          "text": "Scroll speed and auto-scroll moved from the bar under the reader's header into the reader settings panel, and the translation group is picked from the chapter list. A still toggles auto-scroll"
+        },
+        {
+          "type": "changed",
+          "text": "The manga library shows manga only; anime has its own tab. Engine settings share one layout, and Remove is now Uninstall"
         },
         {
           "type": "changed",
@@ -88,7 +160,51 @@
         },
         {
           "type": "fixed",
-          "text": "Light and Paper themes, read chapter rows and filter counts meet text contrast guidelines, and toasts no longer cover a page's action bar"
+          "text": "The tap that closes the tap zones hint no longer turns the page as well"
+        },
+        {
+          "type": "fixed",
+          "text": "The automatic library update could check only the first 60 titles when the library was still loading"
+        },
+        {
+          "type": "fixed",
+          "text": "Engine sources behind Cloudflare failed with \"Suwayomi: HTTP error 500\" while the first check was being solved"
+        },
+        {
+          "type": "fixed",
+          "text": "After an engine update, the update could stay unconfirmed and the old version kept"
+        },
+        {
+          "type": "fixed",
+          "text": "A source that ran out of results showed \"Couldn't reach this source\" instead of just stopping"
+        },
+        {
+          "type": "fixed",
+          "text": "An episode with no working servers says so plainly instead of showing a raw error, and a torrent with no video file reports that"
+        },
+        {
+          "type": "fixed",
+          "text": "Torrent episodes with long magnet links now keep their watch progress, sync and backups"
+        },
+        {
+          "type": "fixed",
+          "text": "Opening an episode no longer resets its saved position to the start while it loads"
+        },
+        {
+          "type": "fixed",
+          "text": "The episode rail no longer scrolls the whole page to the playing episode"
+        },
+        {
+          "type": "fixed",
+          "text": "Sync could skip some changes from another device"
+        },
+        {
+          "type": "fixed",
+          "text": "Downloads whose files were deleted from disk show as missing instead of complete"
+        },
+        {
+          "type": "fixed",
+          "text": "Light and Paper themes, read chapter rows, Unknown group and filter counts now meet text contrast guidelines, and toasts no longer cover a page's action bar"
         }
       ]
     },
