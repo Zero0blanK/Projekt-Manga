@@ -275,7 +275,7 @@ export function MangaPage({
               shouldEnhance(
                 img.naturalWidth,
                 img.naturalHeight,
-                img.parentElement?.getBoundingClientRect().width ?? 0,
+                wrapper.current?.getBoundingClientRect().width ?? 0,
                 window.devicePixelRatio || 1,
               )
             ) {

@@ -45,8 +45,18 @@ export function proxy(request: NextRequest) {
     `http://127.0.0.1:${apiPort ?? '4000'}`,
   );
 
-  return NextResponse.rewrite(target);
+  // Set only by the desktop app, whose web server listens on loopback alone. The Host check
+  // keeps a site that points its own name at 127.0.0.1 from borrowing the token.
+  const adminToken = process.env.PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN;
+  const host = (request.headers.get('host') ?? '').replace(/:\d+$/, '');
+  if (!adminToken || !DESKTOP_HOSTS.has(host)) return NextResponse.rewrite(target);
+
+  const headers = new Headers(request.headers);
+  headers.set('x-admin-token', adminToken);
+  return NextResponse.rewrite(target, { request: { headers } });
 }
+
+const DESKTOP_HOSTS = new Set(['projektmanga.localhost', 'localhost', '127.0.0.1']);
 
 export const config = {
   matcher: '/api/:path*',

@@ -1,4 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -249,6 +250,9 @@ export async function startServers(
   const webPort = await findFreePort(PREFERRED_WEB_PORT);
   let apiPort = await findFreePort();
   if (apiPort === webPort) apiPort = await findFreePort();
+  // The window reaches the API through the web server, and the API refuses host-only actions
+  // (download folder, engines) to proxied requests without this. New on every launch.
+  const adminToken = process.env.ADMIN_TOKEN?.trim() || randomBytes(32).toString('hex');
 
   apiProcess = spawnNode(
     paths.apiEntry,
@@ -258,6 +262,7 @@ export async function startServers(
       SERVER_PORT: String(apiPort),
       SERVER_HOST: BIND_HOST,
       NODE_ENV: 'production',
+      ADMIN_TOKEN: adminToken,
       DATABASE_URL: `file:${databaseFile}`,
       EXTENSION_BUNDLES_DIR: extensionBundlesDir,
       PROJEKT_MANGA_AUTO_MIGRATE: '1',
@@ -279,6 +284,7 @@ export async function startServers(
     paths.webDir,
     {
       PROJEKT_MANGA_API_PORT: String(apiPort),
+      PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN: adminToken,
       // next start re-evaluates next.config.ts at boot, so NEXT_PUBLIC_API_URL must be set at runtime.
       NEXT_PUBLIC_API_URL: LOCAL_API_BASE_URL,
       NODE_ENV: 'production',

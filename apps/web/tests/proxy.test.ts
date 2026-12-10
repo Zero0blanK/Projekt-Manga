@@ -28,4 +28,16 @@ describe('proxy', () => {
     const dev = call('http://localhost:3000/api/trackers/shikimori/callback');
     expect(dev.headers.get('location')).toBeNull();
   });
+
+  it("vouches for the desktop app's own window, and for no other host", () => {
+    const sent = (host: string) =>
+      proxy(
+        new NextRequest(`http://${host}/api/downloads/directory`, { headers: { host } }),
+      ).headers.get('x-middleware-request-x-admin-token');
+
+    expect(sent('projektmanga.localhost:47811')).toBeNull();
+    vi.stubEnv('PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN', 'launch-token');
+    expect(sent('projektmanga.localhost:47811')).toBe('launch-token');
+    expect(sent('rebound.example:47811')).toBeNull();
+  });
 });
