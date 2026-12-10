@@ -27,8 +27,10 @@ export function TranslationModelPrompt() {
           <AlertDialogDescription>
             Page translation reads Japanese best with its own models, which download once
             {prompt ? ` (about ${Math.round(prompt.size / 1_000_000)} MB)` : ''} and then run on
-            this computer. Until they are in, pages are read on this device instead. You can also
-            download or remove them in Settings › Reader › Page translation.
+            this computer.
+            {prompt?.model ? ` ${prompt.model.name} suits this computer best.` : ''} Until they are
+            in, pages are read on this device instead. You can also download or remove them in
+            Settings › Reader › Page translation.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

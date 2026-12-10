@@ -194,8 +194,13 @@ run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], serverOut);
 // Prune unused platform binaries from onnxruntime-node and drop onnxruntime-web.
 {
   const modules = path.join(serverOut, 'node_modules');
-  const bins = path.join(modules, 'onnxruntime-node', 'bin', 'napi-v6');
-  if (fs.existsSync(bins)) {
+  // transformers can carry its own copy of onnxruntime-node next to the top-level one.
+  for (const owner of [
+    modules,
+    path.join(modules, '@huggingface', 'transformers', 'node_modules'),
+  ]) {
+    const bins = path.join(owner, 'onnxruntime-node', 'bin', 'napi-v6');
+    if (!fs.existsSync(bins)) continue;
     for (const platform of fs.readdirSync(bins)) {
       const platformDir = path.join(bins, platform);
       if (platform !== process.platform) {
@@ -205,11 +210,17 @@ run(npm, ['install', '--omit=dev', '--no-audit', '--no-fund'], serverOut);
       for (const arch of fs.readdirSync(platformDir))
         if (arch !== process.arch) removeWithRetry(path.join(platformDir, arch));
     }
-    if (!fs.existsSync(path.join(bins, process.platform, process.arch))) {
+    const kept = path.join(bins, process.platform, process.arch);
+    if (!fs.existsSync(kept)) {
       throw new Error(
         `[stage] server: onnxruntime-node has no binary for ${process.platform}/${process.arch}`,
       );
     }
+    // Inference runs on the CPU; these GPU providers (~270 MB on Linux) load only when asked
+    // for, and need a CUDA install the app doesn't ship.
+    for (const file of fs.readdirSync(kept))
+      if (/^libonnxruntime_providers_(cuda|tensorrt)\./.test(file))
+        removeWithRetry(path.join(kept, file));
   }
   for (const unused of [
     path.join(modules, 'onnxruntime-web'),

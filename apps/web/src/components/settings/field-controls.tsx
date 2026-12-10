@@ -5,9 +5,39 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from 'react';
-import { actions, useSetting, useNumberSetting } from '@/lib/app-store';
+import { actions, useSetting } from '@/lib/app-store';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { Skeleton } from '@/components/ui/skeleton';
+
+/**
+ * Where fields read and write their settings: the app's own, unless a provider stands in
+ * for some keys (the reader side panel's "This title" scope). `read` returns undefined and
+ * `write` false for a key it leaves to the app's settings.
+ */
+export interface SettingScope {
+  read(key: string): unknown;
+  write(key: string, value: unknown): boolean;
+}
+export const SettingScopeContext = createContext<SettingScope | null>(null);
+
+/** A setting's value and setter, through the surrounding scope. */
+export function useFieldSetting<T>(key: string, fallback: T): [T, (next: T) => void] {
+  const scope = useContext(SettingScopeContext);
+  const global = useSetting(key, fallback as never) as T;
+  const scoped = scope?.read(key) as T | undefined;
+  return [
+    scoped ?? global,
+    (next) => {
+      if (!scope?.write(key, next)) actions.setSetting(key, next as never);
+    },
+  ];
+}
+
+function useNumberField(key: string, fallback: number): [number, (next: number) => void] {
+  const [raw, set] = useFieldSetting<unknown>(key, fallback);
+  const n = typeof raw === 'number' ? raw : Number(raw);
+  return [Number.isFinite(n) ? n : fallback, set];
+}
 
 /** Settings > Appearance > Interface density — spacing scale for Panel/Field. */
 const DENSITY_CLASSES: Record<string, { panel: string; stack: string; field: string }> = {
@@ -41,6 +71,8 @@ export function Panel({
 
 /** A labelled break inside a panel, for grouping a long list of fields. */
 export function Group({ label }: { label: string }) {
+  if (useContext(CompactFieldsContext))
+    return <h3 className="pb-1 pt-5 text-xs font-medium text-muted-foreground">{label}</h3>;
   return (
     <div className="border-t border-border/50 pt-5 first:border-0 first:pt-0">
       <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
@@ -52,6 +84,10 @@ export function Group({ label }: { label: string }) {
 
 /** Lets a control inside a `Field` name itself after the field's visible label. */
 const FieldLabelContext = createContext<string | undefined>(undefined);
+
+/** Set by narrow hosts (the reader's side panel): fields keep their label and control on one
+ * line and cut their hint to two lines beneath, the full text in its tooltip. */
+export const CompactFieldsContext = createContext(false);
 
 /** The id of the enclosing `Field`'s label, for `aria-labelledby`. */
 function useFieldLabelId(): string | undefined {
@@ -79,6 +115,27 @@ export function Field({
   const d = DENSITY_CLASSES[density] ?? DENSITY_CLASSES.Comfortable;
   const labelId = useId();
   const spacing = nested ? 'mt-3 border-0 pt-0 pl-4' : `border-t border-border/50 ${d.field}`;
+  const compact = useContext(CompactFieldsContext);
+  // A narrow host shows only what applies now, one line each; the hint is the label's
+  // tooltip and is still read out after it.
+  if (compact) {
+    if (disabled) return null;
+    return (
+      <div className={`flex min-h-10 items-center justify-between gap-3 ${nested ? 'pl-4' : ''}`}>
+        <div
+          id={labelId}
+          title={hint}
+          className={`min-w-0 ${nested ? 'text-[13px] text-muted-foreground' : 'text-sm text-foreground'}`}
+        >
+          {label}
+        </div>
+        {hint && <span className="sr-only">{hint}</span>}
+        <div className="shrink-0">
+          <FieldLabelContext.Provider value={labelId}>{children}</FieldLabelContext.Provider>
+        </div>
+      </div>
+    );
+  }
   return (
     // Stacked on a phone: the row never wraps and the label alone may reach `max-w-sm`
     // (384px), so label + control cannot fit side by side below `sm`.
@@ -178,10 +235,8 @@ export function Toggle({
   defaultOn?: boolean;
   label?: string;
 }) {
-  const on = useSetting(settingKey, defaultOn) as boolean;
-  return (
-    <ToggleSwitch on={on} onToggle={() => actions.setSetting(settingKey, !on)} label={label} />
-  );
+  const [on, setOn] = useFieldSetting(settingKey, defaultOn);
+  return <ToggleSwitch on={on} onToggle={() => setOn(!on)} label={label} />;
 }
 
 /** A single-choice setting, persisted to the app store under `settingKey`. */
@@ -194,12 +249,12 @@ export function Select({
   options: string[];
   defaultValue?: string;
 }) {
-  const value = useSetting(settingKey, defaultValue ?? options[0]) as string;
+  const [value, setValue] = useFieldSetting(settingKey, defaultValue ?? options[0]);
   return (
     <SelectMenu
       value={value}
       options={options.map((option) => ({ value: option, label: option }))}
-      onChange={(next) => actions.setSetting(settingKey, next)}
+      onChange={setValue}
       placeholder={value}
     />
   );
@@ -216,15 +271,9 @@ export function OptionSelect({
   options: Array<{ value: string; label: string }>;
   defaultValue: string;
 }) {
-  const stored = String(useSetting(settingKey, defaultValue));
-  const current = options.find((o) => o.value === stored) ?? options[0];
-  return (
-    <SelectMenu
-      value={current.value}
-      options={options}
-      onChange={(next) => actions.setSetting(settingKey, next)}
-    />
-  );
+  const [raw, setValue] = useFieldSetting<unknown>(settingKey, defaultValue);
+  const current = options.find((o) => o.value === String(raw)) ?? options[0];
+  return <SelectMenu value={current.value} options={options} onChange={setValue} />;
 }
 
 /** A numeric single-choice setting — stored as a number so consumers don't re-parse. */
@@ -239,12 +288,12 @@ export function NumberSelect({
   defaultValue: number;
   format?: (n: number) => string;
 }) {
-  const value = useNumberSetting(settingKey, defaultValue);
+  const [value, setValue] = useNumberField(settingKey, defaultValue);
   return (
     <SelectMenu
       value={String(value)}
       options={options.map((option) => ({ value: String(option), label: format(option) }))}
-      onChange={(next) => actions.setSetting(settingKey, Number(next))}
+      onChange={(next) => setValue(Number(next))}
       placeholder={format(value)}
     />
   );
@@ -266,7 +315,7 @@ export function Range({
   defaultValue: number;
   format?: (n: number) => string;
 }) {
-  const value = useNumberSetting(settingKey, defaultValue);
+  const [value, setValue] = useNumberField(settingKey, defaultValue);
   return (
     <div className="flex items-center gap-3">
       <input
@@ -275,7 +324,7 @@ export function Range({
         max={max}
         step={step}
         value={value}
-        onChange={(e) => actions.setSetting(settingKey, Number(e.target.value))}
+        onChange={(e) => setValue(Number(e.target.value))}
         aria-label={settingKey}
         className="h-1.5 w-40 cursor-pointer appearance-none rounded-full bg-muted ring-1 ring-border/60 accent-primary"
       />
@@ -300,13 +349,13 @@ export function TextInput({
   ariaLabel?: string;
   className?: string;
 }) {
-  const value = useSetting(settingKey, defaultValue) as string;
+  const [value, setValue] = useFieldSetting(settingKey, defaultValue);
   return (
     <input
       value={value}
       placeholder={placeholder}
       aria-label={ariaLabel}
-      onChange={(e) => actions.setSetting(settingKey, e.target.value)}
+      onChange={(e) => setValue(e.target.value)}
       className={`${className} rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60`}
     />
   );

@@ -32,6 +32,7 @@ import {
   killAnimeEngineNow,
   stopAnimeEngine,
 } from './services/animeEngine/managed.js';
+import { stopOrphanedLlama } from './services/llamaRuntime.service.js';
 
 const env = loadEnv();
 
@@ -146,6 +147,8 @@ async function main() {
   // Recover interrupted IN_PROGRESS jobs before accepting requests.
   await timed('download recovery', () => downloadWorker.recoverInterruptedDownloads());
   await timed('restore recovery', recoverRestoreJobs);
+  // A translation model left running by a crash of this server holds GPU memory.
+  void stopOrphanedLlama().catch(() => undefined);
   void cacheService.pruneOrphanedThumbnails().catch((error) => {
     console.error('Failed to prune orphaned thumbnails', error);
   });

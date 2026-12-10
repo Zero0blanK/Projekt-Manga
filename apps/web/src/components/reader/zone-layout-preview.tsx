@@ -25,17 +25,20 @@ export function ZoneLayoutPreview({
   layout,
   labels,
   className,
+  /** A thumbnail with the legend beside it, for narrow places (the reader's side panel). */
+  compact = false,
 }: {
   layout: string;
   labels: Record<Zone, string>;
   className?: string;
+  compact?: boolean;
 }) {
   const grid = zoneGrid(layout);
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
+    <div className={cn(compact ? 'flex items-center gap-4' : 'flex flex-col gap-2', className)}>
       <div
         aria-hidden
-        className="grid aspect-[3/4] w-full grid-cols-6 overflow-hidden rounded-md border border-white/20"
+        className={`grid aspect-[3/4] ${compact ? 'w-14 shrink-0' : 'w-full'} grid-cols-6 overflow-hidden rounded-md border border-white/20`}
       >
         {grid.flat().map((zone, index) => (
           <div key={index} className={zone ? ZONE_TINT[zone] : 'bg-transparent'} />

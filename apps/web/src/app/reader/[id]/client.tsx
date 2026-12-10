@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { SelectMenu } from '@/components/ui/select-menu';
 import { Button } from '@/components/ui/button';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -14,15 +13,7 @@ import {
   type MangaChapterRecord,
 } from '@projekt-manga/api-client';
 import type { Manga } from '@/lib/manga-data';
-import {
-  useReaderSettings,
-  ReaderColorFilterContext,
-  SCROLL_SPEED_MIN,
-  SCROLL_SPEED_MAX,
-  SCROLL_SPEED_STEP,
-  AUTO_SCROLL_PIXELS_PER_SECOND,
-  formatScrollSpeed,
-} from '@/lib/reader-settings';
+import { useReaderSettings, ReaderColorFilterContext } from '@/lib/reader-settings';
 import { useWakeLock } from '@/lib/use-wake-lock';
 import { ReaderHeader } from '@/components/reader/reader-header';
 import { PagedViewer } from '@/components/reader/paged-viewer';
@@ -35,8 +26,6 @@ import { reportError } from '@/lib/report-error';
 import { fetchDownloads } from '@/lib/shared-queries';
 import { invalidateSavedReadingProgress } from '@/lib/query-client';
 import { useProfilePreference, useReadingQueue } from '@/lib/profile-preferences';
-import { Pause, Play } from 'lucide-react';
-import { ReaderSpeedSlider } from '@/components/reader/reader-speed-slider';
 import { libraryActions, useLibraryState, useMangaLibrary } from '@/lib/library-store';
 import {
   parseChapterParam,
@@ -44,7 +33,7 @@ import {
   selectChapterRelease,
 } from '@/lib/reader-preferences';
 import { useTitleLayoutChoice } from '@/components/reader/use-title-layout-choice';
-import { ReaderPersonalTools } from '@/components/reader/reader-personal-tools';
+import { ReaderSidePanel, useReaderPanelInset } from '@/components/reader/reader-side-panel';
 import { ReaderTintOverlay } from '@/components/reader/reader-tint';
 import { afterChapterRead, downloadAhead } from '@/lib/auto-downloads';
 import { markDuplicatesRead } from '@/lib/chapter-gaps';
@@ -110,12 +99,12 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     hideChromeOnScroll,
     scrollSpeed,
     autoScroll: autoScrollOnOpen,
-    autoScrollSpeed,
     autoScrollPixelsPerSecond,
     colorFilter,
     tint,
     tintStrength,
   } = useReaderSettings(manga.source, manga.id);
+  const panelInset = useReaderPanelInset();
 
   useWakeLock(keepScreenAwake);
 
@@ -517,6 +506,11 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       </div>
     );
 
+  // Saved page translations are kept per chapter of a source's title: the same online,
+  // downloaded or after the app's port changes (lib/page-translation.ts).
+  const translationScopeOf = (record?: { source_chapter_key: string } | null) =>
+    record ? `ch:${manga.source}:${manga.slug}:${record.source_chapter_key}` : undefined;
+
   const completionActions = (
     <>
       {effectiveLayout === 'Long strip' && (
@@ -564,8 +558,17 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
 
   return (
     <ReaderColorFilterContext.Provider value={colorFilter}>
-      <div className="fixed inset-0 z-50 flex flex-col" style={{ background }}>
+      <div className="fixed inset-0 z-50 flex flex-col" style={{ background, right: panelInset }}>
         <TranslationModelPrompt />
+        <ReaderSidePanel
+          source={manga.source}
+          mangaId={manga.id}
+          chapterId={currentRecord?.id}
+          page={page}
+          translationScope={translationScopeOf(currentRecord)}
+          currentLayout={effectiveLayout}
+          onChooseLayout={chooseTitleLayout}
+        />
         {brightness < 100 && (
           <div
             aria-hidden
@@ -609,8 +612,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             chapter={chapter}
             chapterId={currentRecord?.id}
             title={incognito ? `Incognito · ${title}` : title}
-            currentLayout={effectiveLayout}
-            onChooseLayout={chooseTitleLayout}
             zoom={zoom}
             zoomMin={ZOOM_MIN}
             zoomMax={ZOOM_MAX}
@@ -621,88 +622,23 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             pageImageUrl={pageUrls[page - 1]}
             bookmarked={currentRecord ? isBookmarked(currentRecord.source_chapter_key) : false}
             onToggleBookmark={currentRecord ? toggleCurrentBookmark : undefined}
+            onPickRelease={(record) => {
+              // Picking one group's release among several makes it the preferred group, as
+              // choosing it anywhere else does; a chapter with one release says nothing.
+              const releases = chapters.filter(
+                (item) => item.chapter_number === record.chapter_number,
+              );
+              if (releases.length > 1) setPreferredGroup(record.scanlator ?? '');
+              flushProgress();
+            }}
           />
-          <div className="flex flex-wrap items-center justify-center gap-2 bg-black/80 px-3 py-1 text-xs text-white">
-            {longStrip && (
-              <ReaderSpeedSlider
-                label="Scroll"
-                settingKey="readerScrollSpeed"
-                value={scrollSpeed}
-                min={SCROLL_SPEED_MIN}
-                max={SCROLL_SPEED_MAX}
-                step={SCROLL_SPEED_STEP}
-                format={formatScrollSpeed}
-              />
-            )}
-            {longStrip && (
-              <button
-                type="button"
-                onClick={() => setAutoScrolling((v) => !v)}
-                aria-pressed={autoScrolling}
-                aria-label={autoScrolling ? 'Stop auto-scrolling' : 'Start auto-scrolling'}
-                title="Auto-scroll (A)"
-                className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 transition ${
-                  autoScrolling
-                    ? 'border-primary/60 bg-primary/20 text-primary'
-                    : 'border-white/20 text-white/70 hover:border-white/40 hover:text-white'
-                }`}
-              >
-                {autoScrolling ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
-                Auto-scroll
-              </button>
-            )}
-            {longStrip && autoScrolling && (
-              <ReaderSpeedSlider
-                label="Speed"
-                settingKey="readerAutoScrollSpeed"
-                value={autoScrollSpeed}
-                min={1}
-                max={AUTO_SCROLL_PIXELS_PER_SECOND.length}
-                step={1}
-                format={(value) => `${value}×`}
-              />
-            )}
-            <div className="flex items-center gap-2">
-              Translation group
-              <SelectMenu
-                label="Translation group"
-                value={currentRecord?.id ?? ''}
-                onChange={(id) => {
-                  const record = chapters.find((item) => item.id === id);
-                  if (!record) return;
-                  flushProgress();
-                  setPreferredGroup(record.scanlator ?? '');
-                  router.replace(
-                    `/reader/${manga.id}?ch=${record.chapter_number}&page=1&chapterId=${encodeURIComponent(record.id)}`,
-                  );
-                }}
-                options={chapters
-                  .filter((record) => record.chapter_number === chapter)
-                  .map((record) => ({
-                    value: record.id,
-                    label: record.scanlator || 'Unknown group',
-                  }))}
-              />
-            </div>
-            {preferredGroup && currentRecord && currentRecord.scanlator !== preferredGroup && (
-              <span role="status">
-                {preferredGroup} has no release here; using{' '}
-                {currentRecord.scanlator || 'an available group'}.
-              </span>
-            )}
-            <ReaderPersonalTools
-              source={manga.source}
-              mangaId={manga.id}
-              chapterId={currentRecord?.id}
-              page={page}
-            />
-          </div>
         </div>
 
         <ReaderContextMenu
           pageUrls={pageUrls}
           page={page}
           mangaTitle={manga.title}
+          translationScope={translationScopeOf(currentRecord)}
           chapter={chapter}
           loadPageUrls={() => fetchPages(chapter)}
           onSetCover={(url) => void setPageAsCover(manga.id, url)}
@@ -735,6 +671,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
                       if (stop) onPageReady(stop.chapter_number, p);
                     },
                     getChapterIdentity: (i: number) => stripStop(i)?.id ?? '',
+                    getTranslationScope: (i: number) => translationScopeOf(stripStop(i)),
                   }
                 : {
                     startChapter: chapter,
@@ -745,6 +682,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
                     onPositionChange: handleStreamPosition,
                     onPageReady,
                     getChapterIdentity: (n: number) => chapterByNumber.get(n)?.id ?? '',
+                    getTranslationScope: (n: number) => translationScopeOf(chapterByNumber.get(n)),
                   })}
               zoom={zoom}
               pageGap={stripGap}
@@ -762,6 +700,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
               page={page}
               totalPages={totalPages}
               pageUrls={pageUrls}
+              translationScope={translationScopeOf(currentRecord)}
               pagesPerView={pagesPerView}
               readingDirection={readingDirection}
               onPositionChange={setPage}

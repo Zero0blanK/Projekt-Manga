@@ -2,6 +2,97 @@
   "$comment": "Release notes for Settings > Changelog. Newest first — the first entry's version and date are also what the About panel reports. IMPORTANT: the first entry's version must match `version` in apps/desktop/package.json, which is what app.getVersion() returns and what the updater compares against a GitHub release; if the two drift, the About panel reports one version while the update check reasons about another (tests/changelog.test.ts guards this). Each entry: version (semver), date (YYYY-MM-DD), and changes grouped by type. Types: added | improved | changed | fixed | removed. Add the next entry above this one when a version is actually published — not while it is still being built.",
   "releases": [
     {
+      "version": "2.0.0",
+      "date": "2026-12-10",
+      "summary": "Anime arrives: discover, watch, download and track anime beside your manga. Also a Linux app, a reader settings panel, translations that are saved and run faster, and more appearance options.",
+      "changes": [
+        {
+          "type": "added",
+          "text": "Anime: Discover anime, title previews, an anime library tab and a watch page with episode progress, seek previews, audio track recovery and episode downloads"
+        },
+        {
+          "type": "added",
+          "text": "Aniyomi anime extensions install from Discover anime. The app installs, starts and updates the anime engine itself, and torrent sources stream through TorrServer once it is set up"
+        },
+        {
+          "type": "added",
+          "text": "Anime tracking and Year in anime; Kitsu fills in anime and MangaUpdates fills in manga when AniList has no match, and Bangumi and Shikimori can be set up"
+        },
+        {
+          "type": "added",
+          "text": "A Linux app (AppImage) beside the Windows one, with updates"
+        },
+        {
+          "type": "added",
+          "text": "Reader settings in a side panel: layout, display, controls, translation and chapter tools in one place. Open it with the gear, the S key or a right-click on a page. Settings apply to this title by default, or to every title"
+        },
+        {
+          "type": "added",
+          "text": "Page translations are saved, so a translated chapter shows translated again after a reload or restart; This chapter › Clear saved translations removes them"
+        },
+        {
+          "type": "added",
+          "text": "New translation models: PLaMo 3 Translate and Hunyuan-MT 3 (1.8B and 7B), run on the GPU when they fit, with a choice of GPU, CPU or automatic"
+        },
+        {
+          "type": "added",
+          "text": "Extension engine: an optional Cloudflare bypass (FlareSolverr) that can be turned off, updated or uninstalled on its own"
+        },
+        {
+          "type": "added",
+          "text": "Settings › Appearance: corners, heading and body fonts, accent on hover only, labels in the navigation bar, the bar at the top or bottom on phones, and hiding the library's Continue reading card and counts"
+        },
+        {
+          "type": "improved",
+          "text": "The library's list view lays titles out in columns on wide screens: title, progress with unread count, last update, shelf and Read"
+        },
+        {
+          "type": "improved",
+          "text": "The reader's footer is a page scrubber: hover to see the page under the pointer, drag or click to go there, or click the page number to type one"
+        },
+        {
+          "type": "improved",
+          "text": "The reader's chapter list shows each release's translation group, and picking one makes it the preferred group"
+        },
+        {
+          "type": "improved",
+          "text": "Opening the app with a large library is much faster: titles whose listing hasn't changed are not copied again"
+        },
+        {
+          "type": "improved",
+          "text": "Library and download updates reconnect by themselves after the server restarts or the connection drops"
+        },
+        {
+          "type": "improved",
+          "text": "Automatic updates for both engines, and installs retry files that Windows briefly locks"
+        },
+        {
+          "type": "changed",
+          "text": "Scroll speed and auto-scroll moved from the bar under the reader's header into the reader settings panel; the translation group is picked from the chapter list. A still toggles auto-scroll"
+        },
+        {
+          "type": "changed",
+          "text": "A new app icon"
+        },
+        {
+          "type": "fixed",
+          "text": "Going to a page in a two-page spread lands on that page instead of the spread's other page"
+        },
+        {
+          "type": "fixed",
+          "text": "Crop borders no longer stretches pages in a two-page spread"
+        },
+        {
+          "type": "fixed",
+          "text": "After picking Two-page spread, the other page layouts could not be chosen again"
+        },
+        {
+          "type": "fixed",
+          "text": "Light and Paper themes, read chapter rows and filter counts meet text contrast guidelines, and toasts no longer cover a page's action bar"
+        }
+      ]
+    },
+    {
       "version": "1.4.1",
       "date": "2026-11-22",
       "summary": "Updates download in the background and reopen the app once installed.",

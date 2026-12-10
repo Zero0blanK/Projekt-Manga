@@ -209,6 +209,13 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE category_new RENAME TO category;
     `,
   },
+  {
+    version: 8,
+    name: 'manga_server_version',
+    // What the server's library list said about the title when it was last copied here,
+    // so the launch seed can skip titles that haven't changed (see seedFromServer).
+    sql: 'ALTER TABLE manga ADD COLUMN server_version TEXT;',
+  },
 ];
 
 function ensureMigrationsTable(db: DatabaseSync): void {

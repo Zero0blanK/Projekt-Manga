@@ -59,6 +59,7 @@ export interface PrismaMock {
   manga_link: ModelMock;
   source_browser_session: ModelMock;
   translation_setting: ModelMock;
+  page_translation: ModelMock;
   $transaction: ReturnType<typeof vi.fn>;
   /** Used by the readiness probe's `SELECT 1`, and by the startup pragmas. */
   $queryRawUnsafe: ReturnType<typeof vi.fn>;
@@ -92,6 +93,7 @@ export function createPrismaMock(): PrismaMock {
     manga_link: createModelMock(),
     source_browser_session: createModelMock(),
     translation_setting: createModelMock(),
+    page_translation: createModelMock(),
   } as PrismaMock;
 
   for (const key of Object.keys(mock) as (keyof PrismaMock)[]) {

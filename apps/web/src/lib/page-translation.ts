@@ -1,14 +1,20 @@
 import { useSyncExternalStore } from 'react';
 import {
   ApiError,
+  configureLocalTranslation,
   downloadLocalTranslation,
   getLocalTranslationStatus,
+  getSavedTranslations,
   getTranslateStatus,
   readBubbleTexts,
   readPageRegions,
+  savePageTranslation,
+  setSavedTranslationVisibility,
   translateTexts,
+  type SavedPageTranslation,
 } from '@projekt-manga/api-client';
-import type { TranslateTarget } from '@projekt-manga/schemas';
+import type { TranslateTarget, TranslationModelId } from '@projekt-manga/schemas';
+import { isAppIncognito } from '@/lib/incognito';
 import {
   readPageText,
   readPageTextOnServer,
@@ -37,9 +43,144 @@ export const translateTargetFor = (name: string): TranslateTarget =>
 export type PageTranslation =
   | { status: 'working' }
   | { status: 'error'; message: string }
-  | { status: 'done'; regions: TextRegion[]; target: TranslateTarget; shown: boolean };
+  | {
+      status: 'done';
+      regions: TextRegion[];
+      target: TranslateTarget;
+      shown: boolean;
+      /** What translated it: local:<model id>, deepl or libretranslate; unknown on older saves. */
+      model?: string;
+    };
 
 const pages = new Map<string, PageTranslation>();
+
+/**
+ * Where a page sits, for saving its translation: its chapter ("ch:<source>:<manga>:<chapter
+ * key>" or "local:<archive>") and its number. A page's URL changes between launches, and
+ * between reading online and downloaded, so saved translations are keyed by this instead.
+ */
+export interface PageRef {
+  scope: string;
+  page: number;
+}
+const refs = new Map<string, PageRef>();
+/** Saved translations by `scope|page|target`, and each page's Japanese by `scope|page`. */
+const saved = new Map<string, SavedPageTranslation>();
+const sources = new Map<string, string[]>();
+const hydrated = new Map<string, Promise<void>>();
+const pageKey = (ref: PageRef) => `${ref.scope}|${ref.page}`;
+
+/** Loads a chapter's saved translations for `target`, once. Nothing is kept in incognito. */
+function hydrate(scope: string, target: TranslateTarget): Promise<void> {
+  if (isAppIncognito()) return Promise.resolve();
+  const key = `${scope}|${target}`;
+  let loading = hydrated.get(key);
+  if (!loading) {
+    loading = getSavedTranslations({ scope, target })
+      .then(({ pages: found }) => {
+        for (const entry of found) {
+          const ref = { scope, page: Number(entry.page.slice(1)) };
+          saved.set(`${pageKey(ref)}|${target}`, entry);
+          sources.set(pageKey(ref), entry.sourceTexts);
+        }
+      })
+      .catch(() => {
+        // An older server, or offline: translated afresh this time, tried again next time.
+        hydrated.delete(key);
+      });
+    hydrated.set(key, loading);
+  }
+  return loading;
+}
+
+/** Shows a page's saved translation, unless it is already shown or being made. */
+function applySaved(url: string, target: TranslateTarget): void {
+  const ref = refs.get(url);
+  const entry = ref && saved.get(`${pageKey(ref)}|${target}`);
+  const known = pages.get(url);
+  if (!entry || known?.status === 'working') return;
+  if (known?.status === 'done' && known.target === target) return;
+  set(url, {
+    status: 'done',
+    target,
+    shown: entry.shown,
+    model: entry.model,
+    regions: entry.regions.filter((region) => region.text.trim()),
+  });
+}
+
+/**
+ * Tells the store where the page at `url` sits, and shows its saved translation for
+ * `target` if it has one: on opening a chapter, whether or not pages translate by
+ * themselves.
+ */
+export function bindPage(url: string, ref: PageRef, target: TranslateTarget): Promise<void> {
+  refs.set(url, ref);
+  return hydrate(ref.scope, target).then(() => applySaved(url, target));
+}
+
+/** The model a saved page was translated by, for "Retranslate (saved: FuguMT)". */
+export function savedModelOf(url: string): string | undefined {
+  const known = pages.get(url);
+  return known?.status === 'done' ? known.model : undefined;
+}
+
+let modelLabel: Promise<string> | null = null;
+/** What translates pages now, as saved with them. */
+function currentModel(): Promise<string> {
+  modelLabel ??= getTranslateStatus()
+    .then(async (current) => {
+      if (current.provider !== 'local') return current.provider ?? 'unknown';
+      const local = await getLocalTranslationStatus().catch(() => null);
+      return `local:${(local?.enabled && local.activeModel) || 'fugumt'}`;
+    })
+    .catch(() => {
+      modelLabel = null;
+      return 'unknown';
+    });
+  return modelLabel;
+}
+
+function persist(
+  url: string,
+  value: Extract<PageTranslation, { status: 'done' }>,
+  texts: string[],
+) {
+  const ref = refs.get(url);
+  if (!ref || isAppIncognito()) return;
+  const entry: SavedPageTranslation = {
+    page: `p${ref.page}`,
+    target: value.target,
+    model: value.model ?? 'unknown',
+    regions: value.regions.map(({ text, x, y, w, h }) => ({ text, x, y, w, h })),
+    sourceTexts: texts,
+    shown: value.shown,
+    updatedAt: new Date().toISOString(),
+  };
+  saved.set(`${pageKey(ref)}|${value.target}`, entry);
+  void savePageTranslation({
+    scope: ref.scope,
+    page: entry.page,
+    target: value.target,
+    model: entry.model,
+    regions: entry.regions,
+    sourceTexts: texts,
+    shown: value.shown,
+  }).catch(() => undefined);
+}
+
+function persistShown(url: string, target: TranslateTarget, shown: boolean) {
+  const ref = refs.get(url);
+  if (!ref || isAppIncognito()) return;
+  const entry = saved.get(`${pageKey(ref)}|${target}`);
+  if (entry) entry.shown = shown;
+  void setSavedTranslationVisibility({
+    scope: ref.scope,
+    page: `p${ref.page}`,
+    target,
+    shown,
+  }).catch(() => undefined);
+}
 const listeners = new Set<() => void>();
 const CACHE_LIMIT = 100;
 
@@ -71,6 +212,7 @@ let status: Promise<boolean> | null = null;
 
 export function forgetTranslationStatus(): void {
   status = null;
+  modelLabel = null;
 }
 
 export function translationAvailable(): Promise<boolean> {
@@ -88,10 +230,13 @@ let serverFindsText = true;
 
 export function forgetLocalModels(): void {
   serverReads = false;
+  modelLabel = null;
 }
 
 export interface ModelPrompt {
   size: number;
+  /** The model that suits this computer, offered instead of the active one (newer servers). */
+  model?: { id: TranslationModelId; name: string };
 }
 let modelPrompt: ModelPrompt | null = null;
 let answerPrompt: ((download: boolean) => void) | null = null;
@@ -121,8 +266,13 @@ export function useModelPrompt(): ModelPrompt | null {
 
 export function answerModelPrompt(download: boolean): void {
   if (!answerPrompt) return;
-  if (download) void downloadLocalTranslation().catch(() => undefined);
-  else declined = true;
+  const model = modelPrompt?.model?.id;
+  if (download) {
+    void (model ? configureLocalTranslation({ model }) : Promise.resolve())
+      .then(() => downloadLocalTranslation(model))
+      .catch(() => undefined);
+    modelLabel = null;
+  } else declined = true;
   modelPrompt = null;
   answerPrompt?.(download);
   answerPrompt = null;
@@ -130,11 +280,11 @@ export function answerModelPrompt(download: boolean): void {
   announcePrompt();
 }
 
-function askToDownloadModels(size: number): Promise<boolean> {
+function askToDownloadModels(prompt: ModelPrompt): Promise<boolean> {
   if (declined || promptHosts === 0) return Promise.resolve(false);
   pendingAnswer ??= new Promise<boolean>((resolve) => {
     answerPrompt = resolve;
-    modelPrompt = { size };
+    modelPrompt = prompt;
     announcePrompt();
   });
   return pendingAnswer;
@@ -145,7 +295,15 @@ async function readPage(url: string): Promise<TextRegion[]> {
     const local = await getLocalTranslationStatus().catch(() => null);
     if (local?.enabled && local.state === 'ready') serverReads = true;
     else if (local?.enabled && (local.state === 'missing' || local.state === 'error')) {
-      await askToDownloadModels(local.size);
+      // First time: the model that suits this computer, unless one is already on disk.
+      const recommended = local.models?.some((model) => model.installed)
+        ? undefined
+        : local.models?.find((model) => model.recommended);
+      await askToDownloadModels(
+        recommended
+          ? { size: recommended.size, model: { id: recommended.id, name: recommended.name } }
+          : { size: local.size },
+      );
     }
   }
   if (serverReads && serverFindsText) {
@@ -178,34 +336,54 @@ async function readPage(url: string): Promise<TextRegion[]> {
 const messageOf = (error: unknown) =>
   error instanceof Error && error.message ? error.message : "The page couldn't be translated";
 
-/** OCRs and translates a page, or re-shows an existing translation for `target`. */
-export async function translatePage(url: string, target: TranslateTarget): Promise<void> {
+/**
+ * OCRs and translates a page, or re-shows an existing (or saved) translation for `target`.
+ * `force` translates it again, after a model change. The page before it, when known, is
+ * sent along as context, and the result is saved under the page's chapter and number.
+ */
+export async function translatePage(
+  url: string,
+  target: TranslateTarget,
+  { force = false }: { force?: boolean } = {},
+): Promise<void> {
+  const ref = refs.get(url);
+  if (ref && !force) {
+    await hydrate(ref.scope, target);
+    applySaved(url, target);
+  }
   const known = pages.get(url);
   if (known?.status === 'working') return;
-  if (known?.status === 'done' && known.target === target) {
+  if (known?.status === 'done' && known.target === target && !force) {
+    if (!known.shown) persistShown(url, target, true);
     set(url, { ...known, shown: true });
     return;
   }
   set(url, { status: 'working' });
   try {
-    const regions = await readPage(url);
+    const regions = (await readPage(url)).slice(0, 60);
     if (regions.length === 0) {
       set(url, { status: 'error', message: 'No Japanese text was found on this page' });
       return;
     }
-    const { translations } = await translateTexts({
-      texts: regions.map((region) => region.text.slice(0, 2000)).slice(0, 60),
-      target,
-    });
-    set(url, {
-      status: 'done',
+    const texts = regions.map((region) => region.text.slice(0, 2000));
+    if (ref) sources.set(pageKey(ref), texts);
+    const before = ref && sources.get(pageKey({ scope: ref.scope, page: ref.page - 1 }));
+    const context = before?.filter((line) => line.trim()).slice(-4);
+    const [{ translations }, model] = await Promise.all([
+      translateTexts({ texts, target, ...(context?.length ? { context } : {}) }),
+      currentModel(),
+    ]);
+    const done = {
+      status: 'done' as const,
       target,
       shown: true,
+      model,
       regions: regions
-        .slice(0, 60)
         .map((region, index) => ({ ...region, text: translations[index] ?? '' }))
         .filter((region) => region.text.trim()),
-    });
+    };
+    set(url, done);
+    persist(url, done, texts);
   } catch (error) {
     set(url, { status: 'error', message: messageOf(error) });
   }
@@ -236,16 +414,24 @@ export function useTranslateAll(): TranslateAllState {
   );
 }
 
-/** Translates `urls` sequentially; a new call supersedes any active run. */
-export async function translateAll(urls: readonly string[], target: TranslateTarget) {
+/**
+ * Translates `urls` sequentially; a new call supersedes any active run. With the chapter's
+ * `scope`, pages already saved are shown, not translated again (unless `force`).
+ */
+export async function translateAll(
+  urls: readonly string[],
+  target: TranslateTarget,
+  { scope, force = false }: { scope?: string; force?: boolean } = {},
+) {
   const run = ++allRun;
   const total = urls.length;
   let translated = 0;
   let failed = 0;
   setAll({ status: 'running', done: 0, total });
+  if (scope) urls.forEach((url, index) => refs.set(url, { scope, page: index + 1 }));
   for (const [index, url] of urls.entries()) {
     if (run !== allRun) return;
-    await translatePage(url, target);
+    await translatePage(url, target, { force });
     const result = pages.get(url);
     if (result?.status === 'done') translated++;
     else failed++;
@@ -260,10 +446,13 @@ export function stopTranslateAll() {
   setAll({ status: 'idle' });
 }
 
+/** Shows the art as drawn; a saved page stays that way when it is opened again. */
 export function showOriginal(url: string) {
   const known = pages.get(url);
-  if (known?.status === 'done') set(url, { ...known, shown: false });
-  else if (known) set(url, null);
+  if (known?.status === 'done') {
+    set(url, { ...known, shown: false });
+    persistShown(url, known.target, false);
+  } else if (known) set(url, null);
 }
 
 /** Computes a font size (as a fraction of page width) to fit `text` in a normalized `w` x `h` box. */
@@ -286,6 +475,11 @@ export function resetPageTranslations() {
   answerPrompt = null;
   pendingAnswer = null;
   declined = false;
+  modelLabel = null;
+  refs.clear();
+  saved.clear();
+  sources.clear();
+  hydrated.clear();
   listeners.forEach((listener) => listener());
 }
 
@@ -300,6 +494,12 @@ export function autoTranslatePage(url: string, target: TranslateTarget): void {
   autoQueued.add(url);
   autoQueue = autoQueue
     .then(async () => {
+      // A saved translation (or Show original) wins over translating the page again.
+      const ref = refs.get(url);
+      if (ref) {
+        await hydrate(ref.scope, target);
+        applySaved(url, target);
+      }
       if (pages.has(url)) return;
       if (!(await translationAvailable())) return;
       await translatePage(url, target);

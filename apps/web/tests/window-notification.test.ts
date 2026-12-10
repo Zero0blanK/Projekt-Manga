@@ -37,7 +37,7 @@ describe('window notifications', () => {
       'New chapters available',
       expect.objectContaining({
         body: '2 new chapters',
-        icon: `${window.location.origin}/brand/ProjektManga.logo.png`,
+        icon: `${window.location.origin}/assets/ProjektManga.icon.png`,
         tag: 'projekt-manga:library-update',
         lang: 'en',
       }),

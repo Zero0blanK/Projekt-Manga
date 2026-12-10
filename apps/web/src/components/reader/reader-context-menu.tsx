@@ -1,23 +1,40 @@
 'use client';
 
 import { useState, type ReactNode } from 'react';
-import { Copy, Download, Expand, ImageUp, Keyboard, Languages, Share2 } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Expand,
+  ImageUp,
+  Keyboard,
+  Languages,
+  Settings2,
+  Share2,
+} from 'lucide-react';
 import {
   ContextMenu,
   ContextMenuCheckboxItem,
   ContextMenuContent,
   ContextMenuItem,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { usePageImageActions } from '@/components/reader/page-image-actions';
 import { openReaderShortcuts, toggleFullscreen } from '@/components/reader/reader-shortcuts';
+import { getReaderPanelOpen, setReaderPanelOpen } from '@/components/reader/reader-side-panel';
 import { useAlwaysOnTop } from '@/lib/desktop-window';
-import { useSetting } from '@/lib/app-store';
+import { actions as appActions, useSetting } from '@/lib/app-store';
 import { toast } from '@/hooks/use-toast';
 import {
   READER_TRANSLATE_TARGET,
+  TRANSLATE_LANGUAGES,
   pageTranslation,
+  savedModelOf,
   showOriginal,
   stopTranslateAll,
   translateAll,
@@ -41,6 +58,7 @@ export function ReaderContextMenu({
   chapter,
   onSetCover,
   loadPageUrls,
+  translationScope,
 }: {
   children: ReactNode;
   pageUrls: readonly string[];
@@ -53,6 +71,8 @@ export function ReaderContextMenu({
   /** The chapter's page URLs when `pageUrls` is empty: the long strip loads its pages
    * itself, chapter by chapter. */
   loadPageUrls?: () => Promise<string[]>;
+  /** Where this chapter's translations are saved (lib/page-translation.ts). */
+  translationScope?: string;
 }) {
   // The page under the cursor, by its own image URL: the long strip also shows pages of
   // the chapters around this one, which `pageUrls` doesn't cover.
@@ -62,7 +82,7 @@ export function ReaderContextMenu({
   const actions = usePageImageActions({ imageUrl, mangaTitle, chapter, page: target.page });
   const translation = usePageTranslation(imageUrl);
   const targetLanguage = useSetting(READER_TRANSLATE_TARGET, 'English') as string;
-  const translate = async () => {
+  const translate = async (force = false) => {
     if (!imageUrl) return;
     if (!(await translationAvailable())) {
       toast({
@@ -71,12 +91,12 @@ export function ReaderContextMenu({
       });
       return;
     }
-    await translatePage(imageUrl, translateTargetFor(targetLanguage));
+    await translatePage(imageUrl, translateTargetFor(targetLanguage), { force });
     const result = pageTranslation(imageUrl);
     if (result?.status === 'error') toast({ variant: 'destructive', description: result.message });
   };
   const all = useTranslateAll();
-  const translateEveryPage = async () => {
+  const translateEveryPage = async (force = false) => {
     const urls = (pageUrls.length > 0 ? pageUrls : ((await loadPageUrls?.()) ?? [])).filter(
       Boolean,
     );
@@ -88,7 +108,10 @@ export function ReaderContextMenu({
       });
       return;
     }
-    await translateAll(urls, translateTargetFor(targetLanguage));
+    await translateAll(urls, translateTargetFor(targetLanguage), {
+      scope: translationScope,
+      force,
+    });
   };
   return (
     <>
@@ -116,7 +139,13 @@ export function ReaderContextMenu({
             {children}
           </div>
         </ContextMenuTrigger>
-        <ContextMenuContent className="w-52">
+        <ContextMenuContent
+          className="w-52"
+          // Left where it is when the reader settings panel took focus on opening.
+          onCloseAutoFocus={(event) => {
+            if (getReaderPanelOpen()) event.preventDefault();
+          }}
+        >
           <ContextMenuItem disabled={!imageUrl} onSelect={() => void actions.save()}>
             <Download className="mr-2 h-4 w-4" /> Save page {target.page}
           </ContextMenuItem>
@@ -162,6 +191,37 @@ export function ReaderContextMenu({
               <Languages className="mr-2 h-4 w-4" /> Translate all pages
             </ContextMenuItem>
           )}
+          <ContextMenuSub>
+            <ContextMenuSubTrigger>
+              <Languages className="mr-2 h-4 w-4" /> Translate into
+            </ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              <ContextMenuRadioGroup
+                value={targetLanguage}
+                onValueChange={(name) => appActions.setSetting(READER_TRANSLATE_TARGET, name)}
+              >
+                {TRANSLATE_LANGUAGES.map(([name]) => (
+                  <ContextMenuRadioItem key={name} value={name}>
+                    {name}
+                  </ContextMenuRadioItem>
+                ))}
+              </ContextMenuRadioGroup>
+              <ContextMenuSeparator />
+              <ContextMenuItem
+                disabled={!imageUrl || translation?.status === 'working'}
+                onSelect={() => void translate(true)}
+              >
+                Retranslate page
+                {imageUrl && savedModelOf(imageUrl) ? ` (was ${savedModelOf(imageUrl)})` : ''}
+              </ContextMenuItem>
+              <ContextMenuItem
+                disabled={all.status === 'running' || (pageUrls.length === 0 && !loadPageUrls)}
+                onSelect={() => void translateEveryPage(true)}
+              >
+                Retranslate all pages
+              </ContextMenuItem>
+            </ContextMenuSubContent>
+          </ContextMenuSub>
           {translation?.status === 'error' && (
             <p role="status" className="px-2 pb-1 text-xs text-muted-foreground">
               {translation.message}
@@ -176,6 +236,9 @@ export function ReaderContextMenu({
               Keep window on top
             </ContextMenuCheckboxItem>
           )}
+          <ContextMenuItem onSelect={() => setReaderPanelOpen(true)}>
+            <Settings2 className="mr-2 h-4 w-4" /> Reader settings
+          </ContextMenuItem>
           <ContextMenuItem onSelect={openReaderShortcuts}>
             <Keyboard className="mr-2 h-4 w-4" /> Keyboard shortcuts
           </ContextMenuItem>

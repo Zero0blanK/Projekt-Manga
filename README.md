@@ -1,6 +1,6 @@
 <div align="center">
 
-![ProjektManga logo](./apps/web/public/brand/ProjektManga.banner.png 'ProjektManga')
+![ProjektManga logo](./apps/web/public/assets/ProjektManga.banner.png 'ProjektManga')
 
 # Projekt Manga
 

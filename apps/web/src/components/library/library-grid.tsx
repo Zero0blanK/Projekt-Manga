@@ -2,7 +2,7 @@
 import type { ContentKind } from '@projekt-manga/types';
 import { MangaCard } from '@/components/manga-card';
 import { MangaGrid } from '@/components/manga-grid';
-import { LibraryListRow } from '@/components/library/library-list-row';
+import { LibraryListHeader, LibraryListRow } from '@/components/library/library-list-row';
 import { EmptyState, RowList } from '@/components/page-shell';
 import type { Manga } from '@/lib/manga-data';
 import { useEffect, useRef, useState } from 'react';
@@ -99,11 +99,14 @@ export function LibraryGrid({
             ))}
           </MangaGrid>
         ) : (
-          <RowList>
-            {manga.slice(0, revealed).map((item) => (
-              <LibraryListRow key={item.id} manga={item} {...selection(item)} />
-            ))}
-          </RowList>
+          <>
+            <LibraryListHeader />
+            <RowList>
+              {manga.slice(0, revealed).map((item) => (
+                <LibraryListRow key={item.id} manga={item} {...selection(item)} />
+              ))}
+            </RowList>
+          </>
         )}
         {more && <div ref={sentinel} aria-hidden="true" />}
       </div>

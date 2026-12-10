@@ -54,6 +54,7 @@ export function PagedViewer({
   autoAdvanceSecondsLeft = null,
   onCancelAutoAdvance,
   onLooksLikeWebtoon,
+  translationScope,
 }: {
   manga: Manga;
   totalPages: number;
@@ -80,6 +81,8 @@ export function PagedViewer({
   autoAdvanceSecondsLeft?: number | null;
   onCancelAutoAdvance?: () => void;
   onLooksLikeWebtoon?: () => void;
+  /** This chapter, for saved page translations. */
+  translationScope?: string;
 }) {
   const globalZoomBehavior = useSetting('zoomBehavior', 'Smart') as string;
   const zoomBehavior = fitOverride ?? globalZoomBehavior;
@@ -127,7 +130,7 @@ export function PagedViewer({
     rtl,
   });
   const units = readerUnits.map((unit) => unit.pages);
-  const layout = useLatest({ readerUnits, units, onVisiblePage, onPositionChange });
+  const layout = useLatest({ readerUnits, units, onVisiblePage, onPositionChange, page });
   const atLastSpread = units.length === 0 || units[units.length - 1].includes(page);
 
   // Mute observer reports until the initial resume jump lands so page 1 isn't written over it.
@@ -169,19 +172,24 @@ export function PagedViewer({
         if (!mostVisible) return;
         if (pendingInitialJump.current) return;
         const idx = Number((mostVisible.target as HTMLElement).dataset.unit);
-        const { units, readerUnits, onVisiblePage, onPositionChange } = layout.current;
+        const { units, readerUnits, onVisiblePage, onPositionChange, page } = layout.current;
         const unit = units[idx];
         visibleUnit.current = idx;
         if (unit) {
-          visibleHalf.current = { page: unit[0], half: readerUnits[idx]?.half };
-          lastJump.current = { page: unit[0], totalPages, unitCount: units.length };
-          onVisiblePage?.(unit[0]);
+          // A page chosen inside the spread on screen stays the current page: going to
+          // page 5 shows 4 and 5, and the reader then says 5, not 4.
+          const shown = unit.includes(page) ? page : unit[0];
+          visibleHalf.current = { page: shown, half: readerUnits[idx]?.half };
+          lastJump.current = { page: shown, totalPages, unitCount: units.length };
+          onVisiblePage?.(shown);
           if (
             unit.every(
               (p) => Boolean(pageUrls[p - 1]) && readyPages.current.get(p) === pageUrls[p - 1],
             )
           )
-            onPositionChange(unit[unit.length - 1]);
+            // The chosen page, not the spread's last one: picking page 5 shouldn't read as
+            // 6. The last spread still reports the last page, which finishes the chapter.
+            onPositionChange(idx === units.length - 1 ? unit[unit.length - 1] : shown);
         }
       },
       { root, threshold: [0.6] },
@@ -478,6 +486,7 @@ export function PagedViewer({
                   pageNumber={p}
                   totalPages={totalPages}
                   imageUrl={pageUrls[p - 1]}
+                  translationScope={translationScope}
                   className={sizeClass}
                   fit={fit}
                   half={half}

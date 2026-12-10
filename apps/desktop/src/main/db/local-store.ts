@@ -1,4 +1,5 @@
 import { getDb } from './connection';
+import { cachedStatement } from './statement-cache';
 import {
   adoptPulledChapterState,
   foldChapterState,
@@ -126,11 +127,10 @@ function upsertManga(input: LocalMangaInput, membership: LibraryMembership = 'if
 
 function upsertChapter(input: LocalChapterInput): void {
   const db = getDb();
-  const stub = db
-    .prepare(
-      `SELECT id FROM chapter WHERE source = ? AND manga_slug = ? AND source_chapter_key = ? AND id <> ?`,
-    )
-    .get(input.source, input.manga_slug, input.source_chapter_key, input.id) as
+  const stub = cachedStatement(
+    db,
+    `SELECT id FROM chapter WHERE source = ? AND manga_slug = ? AND source_chapter_key = ? AND id <> ?`,
+  ).get(input.source, input.manga_slug, input.source_chapter_key, input.id) as
     { id: string } | undefined;
   if (stub) {
     // Frees the key before inserting the server row; the stub is folded and deleted below.
@@ -139,7 +139,8 @@ function upsertChapter(input: LocalChapterInput): void {
     ).run(stub.id);
   }
 
-  db.prepare(
+  cachedStatement(
+    db,
     `INSERT INTO chapter (id, source, manga_slug, source_chapter_key, manga_id, url, name, scanlator, chapter_number, release_date, page_count, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -672,7 +673,7 @@ function dropUnlistedChapters(mangaId: string, listedIds: Set<string>): void {
     )
     .all(mangaId) as { id: string }[];
   for (const row of rows) {
-    if (!listedIds.has(row.id)) db.prepare(`DELETE FROM chapter WHERE id = ?`).run(row.id);
+    if (!listedIds.has(row.id)) cachedStatement(db, `DELETE FROM chapter WHERE id = ?`).run(row.id);
   }
 }
 
@@ -722,25 +723,71 @@ async function syncMangaFromServer(
   return true;
 }
 
+const SEED_LIST_PAGE = 200;
+
+interface SeedListItem {
+  id?: string;
+  updated_at?: unknown;
+  chapter_count?: unknown;
+  latest_chapter_date?: unknown;
+}
+
+/** A title's listing as the server gave it; when it changes, the title is copied again.
+ * Null when the listing lacks the fields (an older server): then it is always copied. */
+function seedVersionOf(item: SeedListItem): string | null {
+  if (typeof item.updated_at !== 'string' || typeof item.chapter_count !== 'number') return null;
+  const latest = typeof item.latest_chapter_date === 'string' ? item.latest_chapter_date : '';
+  return `${item.updated_at}|${item.chapter_count}|${latest}`;
+}
+
 async function seedFromServer(
   apiBaseUrl: string,
 ): Promise<{ mangaCount: number; historyCount: number }> {
   const session = getCachedSession();
   if (session) requireSecureAccountTransport(apiBaseUrl);
-  const mangaRes = await fetchWithTimeout(`${apiBaseUrl}/manga`, session);
-  assertSeedAccount(session);
-  if (!mangaRes.ok) {
-    throw new Error(`Seed failed: GET /manga returned ${mangaRes.status}`);
+  // Paged: one unpaged request fails on the server for a library of a few thousand titles.
+  const listed: SeedListItem[] = [];
+  for (;;) {
+    const mangaRes = await fetchWithTimeout(
+      `${apiBaseUrl}/manga?limit=${SEED_LIST_PAGE}&offset=${listed.length}`,
+      session,
+    );
+    assertSeedAccount(session);
+    if (!mangaRes.ok) {
+      throw new Error(`Seed failed: GET /manga returned ${mangaRes.status}`);
+    }
+    const page = ((await mangaRes.json()) as { data?: SeedListItem[] }).data ?? [];
+    listed.push(...page);
+    if (page.length < SEED_LIST_PAGE) break;
   }
-  const mangaListEnvelope = (await mangaRes.json()) as { data?: Array<{ id?: string }> };
+
+  // Every launch used to fetch every title's details and rewrite all its chapters, in the
+  // main process: about 40s and frequent window stalls for a library of 2,700. A title
+  // whose listing hasn't changed since it was last copied here is skipped.
+  const db = getDb();
+  const copied = new Map(
+    (
+      db.prepare('SELECT id, server_version FROM manga').all() as Array<{
+        id: string;
+        server_version: string | null;
+      }>
+    ).map((row) => [row.id, row.server_version]),
+  );
+  const markCopied = db.prepare('UPDATE manga SET server_version = ? WHERE id = ?');
 
   let mangaCount = 0;
 
-  for (const item of mangaListEnvelope.data ?? []) {
+  for (const item of listed) {
     if (typeof item?.id !== 'string' || item.id.length === 0) continue;
+    const version = seedVersionOf(item);
+    if (version !== null && copied.get(item.id) === version) {
+      mangaCount++;
+      continue;
+    }
     try {
       if (await syncMangaFromServer(apiBaseUrl, item.id, session)) {
         mangaCount++;
+        if (version !== null) markCopied.run(version, item.id);
       }
     } catch (error) {
       if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint')) throw error;
@@ -768,7 +815,6 @@ async function seedFromServer(
         time_read: number;
       }>;
     };
-    const db = getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const row of historyRows ?? []) {
@@ -811,7 +857,6 @@ async function seedFromServer(
     }
   }
 
-  const db = getDb();
   db.prepare(
     `INSERT INTO sync_meta (domain, last_pulled_at) VALUES ('seed', ?)
      ON CONFLICT(domain) DO UPDATE SET last_pulled_at = excluded.last_pulled_at`,

@@ -1,4 +1,5 @@
 import { fetchAllPages, request, buildApiUrl } from './client.js';
+import { openEventStream } from './eventStream.js';
 import type {
   InitiateDownloadChapter,
   InitiateDownloadInput,
@@ -146,35 +147,33 @@ export interface DownloadEventHandlers {
 
 /** Subscribes to the download SSE stream (browser-only); returns an unsubscribe callback. */
 export function subscribeToDownloadEvents(handlers: DownloadEventHandlers): () => void {
-  const source = new EventSource(buildApiUrl('/downloads/events'));
+  return openEventStream(buildApiUrl('/downloads/events'), undefined, (source) => {
+    const listen = <T>(event: string, handler?: (payload: T) => void) => {
+      if (!handler) return;
+      source.addEventListener(event, (e) => {
+        // Ignore malformed SSE frames instead of throwing inside an EventSource listener.
+        let payload: T;
+        try {
+          payload = JSON.parse((e as MessageEvent).data) as T;
+        } catch {
+          return;
+        }
+        if (payload === null || payload === undefined) return;
+        handler(payload);
+      });
+    };
 
-  const listen = <T>(event: string, handler?: (payload: T) => void) => {
-    if (!handler) return;
-    source.addEventListener(event, (e) => {
-      // Ignore malformed SSE frames instead of throwing inside an EventSource listener.
-      let payload: T;
-      try {
-        payload = JSON.parse((e as MessageEvent).data) as T;
-      } catch {
-        return;
-      }
-      if (payload === null || payload === undefined) return;
-      handler(payload);
+    listen<DownloadWorkerStatus>('connected', handlers.onConnected);
+    listen<DownloadProgressEvent>('progress', handlers.onProgress);
+    listen<{ downloadId?: string }>('complete', (payload) => {
+      if (typeof payload.downloadId === 'string') handlers.onComplete?.(payload.downloadId);
     });
-  };
+    listen<{ downloadId?: string }>('failed', (payload) => {
+      if (typeof payload.downloadId === 'string') handlers.onFailed?.(payload.downloadId);
+    });
 
-  listen<DownloadWorkerStatus>('connected', handlers.onConnected);
-  listen<DownloadProgressEvent>('progress', handlers.onProgress);
-  listen<{ downloadId?: string }>('complete', (payload) => {
-    if (typeof payload.downloadId === 'string') handlers.onComplete?.(payload.downloadId);
+    if (handlers.onError) {
+      source.addEventListener('error', handlers.onError);
+    }
   });
-  listen<{ downloadId?: string }>('failed', (payload) => {
-    if (typeof payload.downloadId === 'string') handlers.onFailed?.(payload.downloadId);
-  });
-
-  if (handlers.onError) {
-    source.addEventListener('error', handlers.onError);
-  }
-
-  return () => source.close();
 }

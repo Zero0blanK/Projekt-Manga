@@ -25,7 +25,7 @@ export const metadata: Metadata = {
     'A calm, modern desktop-style manga reader. Track chapters, continue where you left off, and discover new series.',
   authors: [{ name: 'Projekt Manga' }],
   // Same tile as the desktop app icon; there is no /favicon.ico in public/.
-  icons: { icon: '/brand/ProjektManga.icon.png' },
+  icons: { icon: '/assets/ProjektManga.icon.png' },
   openGraph: {
     title: 'Projekt Manga — A minimal manga reader',
     description: 'A calm, modern manga reader for your library.',

@@ -15,7 +15,11 @@ import { useWakeLock } from '@/lib/use-wake-lock';
 import { PagedViewer } from '@/components/reader/paged-viewer';
 import { LongStripViewer } from '@/components/reader/long-strip-viewer';
 import { ReaderProgressBar } from '@/components/reader/reader-progress-bar';
-import { ReaderSettingsMenu } from '@/components/reader/reader-settings-menu';
+import {
+  ReaderPanelButton,
+  ReaderSidePanel,
+  useReaderPanelInset,
+} from '@/components/reader/reader-side-panel';
 import { PageImageActions } from '@/components/reader/page-image-actions';
 import { usePagePrefetch } from '@/components/reader/use-page-prefetch';
 import { useChapterPages, useLoadedPage } from '@/components/reader/use-chapter-pages';
@@ -24,7 +28,6 @@ import { ExitReaderButton } from '@/components/reader/exit-reader-button';
 import { X, ZoomIn, ZoomOut, List } from 'lucide-react';
 import { useProfilePreference } from '@/lib/profile-preferences';
 import { parseChapterParam, parsePreferredGroup } from '@/lib/reader-preferences';
-import { ReaderPersonalTools } from '@/components/reader/reader-personal-tools';
 import { ReaderTintOverlay } from '@/components/reader/reader-tint';
 import { useSourceIncognito } from '@/lib/incognito';
 import { useAutoAdvanceCountdown } from '@/lib/auto-advance';
@@ -79,6 +82,7 @@ export function SourceReaderClient({
     tint,
     tintStrength,
   } = useReaderSettings(sourceId, details.id);
+  const panelInset = useReaderPanelInset();
 
   useWakeLock(keepScreenAwake);
 
@@ -168,6 +172,9 @@ export function SourceReaderClient({
 
   const incognito = useSourceIncognito(sourceId);
   const canSave = !incognito && !!currentRecord && knownTotal > 0 && imageReady;
+  // Same key as the library reader's, so translations follow the title once it's added.
+  const translationScopeOf = (record?: { id: string }) =>
+    record && !incognito ? `ch:${sourceId}:${details.slug}:${record.id}` : undefined;
   // chapter.manga_id and history.manga_id are both nullable, so these persist against the
   // slug alone. The title and cover are sent because there's no manga row to join to.
   const { flushProgress: flush } = useReaderProgress(
@@ -309,7 +316,14 @@ export function SourceReaderClient({
 
   return (
     <ReaderColorFilterContext.Provider value={colorFilter}>
-      <div className="fixed inset-0 z-50 flex flex-col" style={{ background }}>
+      <div className="fixed inset-0 z-50 flex flex-col" style={{ background, right: panelInset }}>
+        <ReaderSidePanel
+          source={sourceId}
+          mangaId={details.id}
+          chapterId={currentRecord?.id}
+          page={page}
+          translationScope={translationScopeOf(currentRecord)}
+        />
         {/* Settings > Reader > Brightness — see the library reader for the rationale. */}
         {brightness < 100 && (
           <div
@@ -405,13 +419,7 @@ export function SourceReaderClient({
               chapter={chapter}
               page={page}
             />
-            <ReaderSettingsMenu />
-            <ReaderPersonalTools
-              source={sourceId}
-              mangaId={details.id}
-              chapterId={currentRecord?.id}
-              page={page}
-            />
+            <ReaderPanelButton />
             {preferredGroup && currentRecord?.scanlator !== preferredGroup && (
               <span role="status" className="text-xs text-white">
                 {preferredGroup} unavailable; using{' '}
@@ -463,6 +471,7 @@ export function SourceReaderClient({
           mangaTitle={manga.title}
           chapter={chapter}
           loadPageUrls={() => fetchPages(chapter)}
+          translationScope={translationScopeOf(currentRecord)}
         >
           {effectiveLayout === 'Long strip' ? (
             <LongStripViewer
@@ -489,12 +498,14 @@ export function SourceReaderClient({
               autoAdvance={autoAdvance}
               onPageReady={onPageReady}
               getChapterIdentity={(number) => chapterByNumber.get(number)?.id ?? ''}
+              getTranslationScope={(n) => translationScopeOf(chapterByNumber.get(n))}
               releaseVersion={requestedChapterId}
               completionActions={completionActions}
             />
           ) : (
             <PagedViewer
               key={currentRecord?.id ?? chapter}
+              translationScope={translationScopeOf(currentRecord)}
               manga={manga}
               page={page}
               totalPages={totalPages}

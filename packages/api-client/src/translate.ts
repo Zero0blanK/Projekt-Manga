@@ -1,4 +1,9 @@
 import type {
+  LocalTranslationConfigBody,
+  SavePageTranslationBody,
+  SavedTranslationVisibilityBody,
+  SavedTranslationsQuery,
+  TranslationModelId,
   TranslateBody,
   TranslatePageBody,
   TranslateReadBody,
@@ -8,11 +13,13 @@ import { translateProviders } from '@projekt-manga/schemas';
 import { request } from './client.js';
 import type {
   LocalTranslationStatus,
+  SavedPageTranslation,
   TranslateStatus,
   TranslateSettings,
 } from '@projekt-manga/types';
 export type {
   LocalTranslationStatus,
+  SavedPageTranslation,
   TranslateStatus,
   TranslateSettings,
 } from '@projekt-manga/types';
@@ -55,13 +62,48 @@ export const removeTranslateSettings = () =>
 export const getLocalTranslationStatus = (signal?: AbortSignal) =>
   request<LocalTranslationStatus>('/translate/local', { signal });
 
-/** Starts (or joins) downloading local translation's models. */
-export const downloadLocalTranslation = () =>
-  request<LocalTranslationStatus>('/translate/local/download', { method: 'POST' });
+/** Starts (or joins) downloading `model`, else the active model (admin only). */
+export const downloadLocalTranslation = (model?: TranslationModelId) =>
+  request<LocalTranslationStatus>('/translate/local/download', {
+    method: 'POST',
+    body: model ? { model } : {},
+  });
 
-/** Deletes local translation's models (admin only), back to not installed. */
-export const removeLocalTranslation = () =>
-  request<LocalTranslationStatus>('/translate/local', { method: 'DELETE' });
+/** Picks local translation's model, or where it runs (admin only). */
+export const configureLocalTranslation = (body: LocalTranslationConfigBody) =>
+  request<LocalTranslationStatus>('/translate/local/config', { method: 'PUT', body });
+
+/** Deletes one model, or (without `model`) every downloaded one (admin only). */
+export const removeLocalTranslation = (model?: TranslationModelId) =>
+  request<LocalTranslationStatus>(
+    model ? `/translate/local?model=${encodeURIComponent(model)}` : '/translate/local',
+    { method: 'DELETE' },
+  );
+
+/** A chapter's saved page translations in one language. */
+export const getSavedTranslations = (query: SavedTranslationsQuery, signal?: AbortSignal) =>
+  request<{ pages: SavedPageTranslation[] }>(
+    `/translate/saved?${new URLSearchParams(query).toString()}`,
+    { signal },
+  );
+
+/** Saves (or replaces) one page's translation. */
+export const savePageTranslation = (body: SavePageTranslationBody) =>
+  request<null>('/translate/saved', { method: 'PUT', body });
+
+/** Show original / Show translation, kept for the saved page. */
+export const setSavedTranslationVisibility = (body: SavedTranslationVisibilityBody) =>
+  request<{ saved: boolean }>('/translate/saved/visibility', { method: 'PATCH', body });
+
+/** How many pages are saved for this reader. */
+export const countSavedTranslations = () => request<{ count: number }>('/translate/saved/count');
+
+/** Clears one page, a chapter, or (neither) every saved translation of this reader. */
+export const clearSavedTranslations = (query: { scope?: string; page?: string } = {}) =>
+  request<{ removed: number }>(
+    `/translate/saved${Object.keys(query).length ? `?${new URLSearchParams(query).toString()}` : ''}`,
+    { method: 'DELETE' },
+  );
 
 /** The Japanese in one page's speech bubbles, read by the server's manga-ocr. */
 export const readBubbleTexts = (body: TranslateReadBody, signal?: AbortSignal) =>

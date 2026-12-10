@@ -35,7 +35,6 @@ function tools(page = 1) {
 describe('reader personal tools ownership', () => {
   it('saves, applies and clears a title preset without changing another title override', () => {
     render(tools());
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Preset name' }), {
       target: { value: 'Comfortable' },
     });
@@ -76,7 +75,6 @@ describe('reader personal tools ownership', () => {
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);
     render(tools());
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     fireEvent.click(screen.getByRole('button', { name: "Export this title's notes" }));
     expect(click).toHaveBeenCalledOnce();
     expect(create.mock.calls[0][0]).toBeInstanceOf(Blob);
@@ -93,7 +91,6 @@ describe('reader personal tools ownership', () => {
   });
   it('discards unsaved notes and preset names when the account changes', () => {
     const { rerender } = render(tools());
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Note for page 1' }), {
       target: { value: 'Private A draft' },
     });
@@ -103,7 +100,6 @@ describe('reader personal tools ownership', () => {
     identity.user = { id: 'b' };
     queryClient.setQueryData(queryKeys.session, identity.user);
     rerender(tools());
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     expect(screen.getByRole('textbox', { name: 'Note for page 1' })).toHaveValue('');
     expect(screen.getByRole('textbox', { name: 'Preset name' })).toHaveValue('');
     expect(screen.getByRole('button', { name: 'Save note' })).toBeDisabled();
@@ -112,7 +108,6 @@ describe('reader personal tools ownership', () => {
 
   it('retains literal note text for the exact release and page and discards a draft after seeking', () => {
     const { rerender } = render(tools());
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     fireEvent.change(screen.getByRole('textbox', { name: 'Note for page 1' }), {
       target: { value: '<script>literal</script>' },
     });
@@ -130,7 +125,6 @@ describe('reader personal tools ownership', () => {
       },
     ]);
     rerender(tools(2));
-    fireEvent.click(screen.getByRole('button', { name: 'Notes & presets' }));
     expect(screen.getByRole('textbox', { name: 'Note for page 2' })).toHaveValue('');
   });
 });

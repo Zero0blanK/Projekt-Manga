@@ -6,8 +6,8 @@ import type { KeyboardEvent, UIEvent } from 'react';
 import type { MangaChapterRecord } from '@projekt-manga/api-client';
 import { knownGroup } from '@/lib/manga-data';
 
-const ROW_HEIGHT = 32;
-const LIST_HEIGHT = 320;
+const ROW_HEIGHT = 48;
+const LIST_HEIGHT = 384;
 const OVERSCAN_ROWS = 8;
 const WINDOW_ROWS = LIST_HEIGHT / ROW_HEIGHT + OVERSCAN_ROWS * 2;
 
@@ -17,12 +17,15 @@ export function ChapterListPanel({
   activeChapter,
   activeChapterId,
   onClose,
+  onPick,
 }: {
   mangaId: string;
   chapters: MangaChapterRecord[];
   activeChapter: number;
   activeChapterId?: string;
   onClose: () => void;
+  /** A release was chosen from the list (before the reader moves to it). */
+  onPick?: (chapter: MangaChapterRecord) => void;
 }) {
   const sorted = useMemo(
     () => [...chapters].sort((a, b) => b.chapter_number - a.chapter_number),
@@ -127,7 +130,7 @@ export function ChapterListPanel({
         aria-label="Chapters"
         data-reader-keys-ignore
         onScroll={handleScroll}
-        className="absolute right-0 top-11 z-20 h-80 w-64 overflow-auto rounded-xl border border-white/10 bg-black/95 py-1.5 shadow-lg backdrop-blur-xl"
+        className="absolute right-0 top-11 z-20 h-96 max-h-[calc(100vh-5rem)] w-80 max-w-[calc(100vw-2rem)] overflow-auto overscroll-contain rounded-xl border border-white/10 bg-black/95 py-1.5 shadow-lg backdrop-blur-xl"
       >
         {startIndex > 0 && <div aria-hidden="true" style={{ height: startIndex * ROW_HEIGHT }} />}
         {visibleChapters.map((chapter, offset) => {
@@ -138,15 +141,18 @@ export function ChapterListPanel({
               role="listitem"
               aria-posinset={index + 1}
               aria-setsize={sorted.length}
-              className="h-8"
+              className="h-12"
             >
               <Link
                 href={`/reader/${mangaId}?ch=${chapter.chapter_number}&chapterId=${encodeURIComponent(chapter.id)}`}
                 data-chapter-index={index}
-                onClick={onClose}
+                onClick={() => {
+                  onPick?.(chapter);
+                  onClose();
+                }}
                 onKeyDown={(event) => handleChapterKeyDown(event, index)}
-                aria-label={`Chapter ${chapter.chapter_number}${chapter.name ? `, ${chapter.name}` : ''}, ${index + 1} of ${sorted.length}`}
-                className={`flex h-full items-center justify-between gap-2 overflow-hidden px-3 text-xs transition hover:bg-white/5 ${
+                aria-label={`Chapter ${chapter.chapter_number}${chapter.name ? `, ${chapter.name}` : ''}${knownGroup(chapter.scanlator) ? `, ${knownGroup(chapter.scanlator)}` : ''}, ${index + 1} of ${sorted.length}`}
+                className={`flex h-full flex-col justify-center gap-0.5 overflow-hidden px-3 text-xs transition hover:bg-white/5 ${
                   (
                     activeChapterId
                       ? chapter.id === activeChapterId
@@ -160,11 +166,9 @@ export function ChapterListPanel({
                   Ch. {chapter.chapter_number}
                   {chapter.name ? ` · ${chapter.name}` : ''}
                 </span>
-                {knownGroup(chapter.scanlator) && (
-                  <span className="shrink-0 text-xs text-white/70">
-                    {knownGroup(chapter.scanlator)}
-                  </span>
-                )}
+                <span className="truncate text-[11px] text-white/45">
+                  {knownGroup(chapter.scanlator) || 'Unknown group'}
+                </span>
               </Link>
             </div>
           );

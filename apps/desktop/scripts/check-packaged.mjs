@@ -385,7 +385,7 @@ if (fs.existsSync(path.join(RESOURCES, 'server', 'dist', 'app.mjs'))) {
         await asset.arrayBuffer();
       }
     }
-    for (const file of ['/brand/ProjektManga.icon.png', '/ocr/worker.min.js']) {
+    for (const file of ['/assets/ProjektManga.icon.png', '/ocr/worker.min.js']) {
       const response = await fetch(origin + file);
       assert.equal(response.status, 200, `${file} answered ${response.status}`);
       await response.arrayBuffer();

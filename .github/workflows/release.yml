@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a tag like v1.2.0 runs the full CI, then builds the Windows installer and uploads
-# it to a draft GitHub release with the update feed (latest.yml) and blockmap. Publishing
+# Pushing a tag like v1.2.0 runs the full CI, then builds the Linux AppImage and the Windows
+# installer and uploads them to a draft GitHub release with their update feeds (latest.yml,
+# latest-linux.yml) and the installer's blockmap. Publishing
 # the draft is a manual step: see docs/releasing.md.
 on:
   push:
@@ -27,9 +28,59 @@ jobs:
   ci:
     uses: ./.github/workflows/ci.yml
 
+  # Runs before the Windows job rather than beside it: both upload to one draft, and two jobs
+  # creating it at once left 1.1.0 with two drafts. Linux takes full updates only (no patch
+  # bundle), so the shared patch-manifest.json stays the Windows one.
+  linux-appimage:
+    name: Build and upload the Linux AppImage
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Check the tag matches the app version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(node -p "require('./apps/desktop/package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match apps/desktop/package.json version $version"
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - name: Generate Prisma client
+        run: npm run db:generate --workspace=@projekt-manga/server
+        env:
+          DATABASE_URL: file:./data/ci-generate.db
+
+      - name: Create the draft release
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
+              --title "Projekt Manga ${GITHUB_REF_NAME#v}" --notes ""
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Uploads the AppImage and latest-linux.yml, the feed installed AppImages update from.
+      - name: Package and upload to a draft release
+        run: npm run package --workspace=@projekt-manga/desktop -- --linux --publish always
+        env:
+          DATABASE_URL: file:./data/ci-generate.db
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+
   windows-installer:
     name: Build and upload the Windows installer
-    needs: ci
+    needs: [ci, linux-appimage]
     runs-on: windows-latest
     timeout-minutes: 60
     # The one job that publishes. electron-builder's `--publish always` creates the draft
@@ -98,6 +149,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
+          gh release download "$GITHUB_REF_NAME" --dir apps/desktop/release \
+            --pattern '*.AppImage' --pattern latest-linux.yml
           node scripts/release-notes.mjs apps/desktop/release
           gh release edit "$GITHUB_REF_NAME" --notes-file apps/desktop/release/release-notes.md
           gh release upload "$GITHUB_REF_NAME" \

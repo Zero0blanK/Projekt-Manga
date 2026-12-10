@@ -47,6 +47,8 @@ type ArchiveManifest = {
   series?: string;
   source?: ArchiveSource;
   libraryFolder?: string;
+  /** sha256 of the imported file (or its pages): the same comic imported again shares it. */
+  contentKey?: string;
 };
 type ArchiveSummary = {
   id: string;
@@ -56,6 +58,7 @@ type ArchiveSummary = {
   series?: string;
   writer?: string;
   linked?: boolean;
+  contentKey?: string;
 };
 
 function profileDirectory(): string {
@@ -171,7 +174,9 @@ async function readManifest(root: string, id: unknown): Promise<ArchiveManifest>
     !validInfo(raw.info) ||
     !optionalText(raw.series, 200) ||
     (linked && !validSource(raw.source)) ||
-    (raw.libraryFolder !== undefined && typeof raw.libraryFolder !== 'string')
+    (raw.libraryFolder !== undefined && typeof raw.libraryFolder !== 'string') ||
+    (raw.contentKey !== undefined &&
+      (typeof raw.contentKey !== 'string' || !/^[0-9a-f]{64}$/.test(raw.contentKey)))
   )
     throw new Error('Invalid local archive');
   return raw as ArchiveManifest;
@@ -186,6 +191,7 @@ function summary(manifest: ArchiveManifest): ArchiveSummary {
     ...(manifest.series && { series: manifest.series }),
     ...(manifest.info?.writer && { writer: manifest.info.writer }),
     ...(manifest.source && { linked: true }),
+    ...(manifest.contentKey && { contentKey: manifest.contentKey }),
   };
 }
 
@@ -761,6 +767,7 @@ export function registerLocalArchiveHandlers(
       await fs.mkdir(temporary);
       let pages: string[];
       let info: ComicInfo | null;
+      const content = createHash('sha256');
       if (kind === 'folder') {
         const folder = await folderPages(target);
         info = folder.info;
@@ -772,6 +779,7 @@ export function registerLocalArchiveHandlers(
             name,
           );
           total += bytes.length;
+          content.update(bytes);
           if (total > EXPANDED_LIMIT) throw new Error('The folder exceeds the 500 MiB limit.');
           if (validateImage(bytes) !== expectedType(name))
             throw new Error('A comic page is not a supported image.');
@@ -781,6 +789,7 @@ export function registerLocalArchiveHandlers(
         }
       } else {
         ({ pages, info } = await walkArchive(target, kind, temporary));
+        content.update(await fs.readFile(target));
       }
       if (profileDirectory() !== root) throw new Error('The account changed. Please import again.');
       const name =
@@ -792,6 +801,7 @@ export function registerLocalArchiveHandlers(
         pages,
         ...(info && { info }),
         ...(info?.series && { series: info.series }),
+        contentKey: content.digest('hex'),
       };
       await writeManifest(root, temporary, manifest);
       await verifyProfile();

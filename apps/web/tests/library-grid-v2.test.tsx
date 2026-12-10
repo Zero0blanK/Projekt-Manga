@@ -23,7 +23,10 @@ vi.mock('@/components/downloads/row-data', () => ({
   useDownloadCounts: () => new Map<string, number>(),
 }));
 vi.mock('@/components/manga-card', () => ({ MangaCard: CardStandIn }));
-vi.mock('@/components/library/library-list-row', () => ({ LibraryListRow: CardStandIn }));
+vi.mock('@/components/library/library-list-row', () => ({
+  LibraryListRow: CardStandIn,
+  LibraryListHeader: () => null,
+}));
 vi.mock('@/components/library/library-title-context-menu', () => ({
   LibraryTitleContextMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
 }));

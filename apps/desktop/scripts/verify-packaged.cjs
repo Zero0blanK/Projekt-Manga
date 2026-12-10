@@ -45,7 +45,7 @@ const REQUIRED = [
   'web/node_modules/sharp/package.json',
   // Copied in by hand: Next leaves them out of the standalone output for a CDN to serve.
   'web/apps/web/.next/static',
-  'web/apps/web/public/brand',
+  'web/apps/web/public/assets',
   // The Translate page's OCR engine, fetched by URL (apps/web/scripts/copy-ocr-assets.mjs).
   'web/apps/web/public/ocr/worker.min.js',
   'web/apps/web/public/ocr/core/tesseract-core-simd-lstm.wasm',

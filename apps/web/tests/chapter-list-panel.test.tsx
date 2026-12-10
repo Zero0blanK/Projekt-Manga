@@ -41,6 +41,28 @@ function chapterLink(container: ParentNode, number: number) {
 }
 
 describe('ChapterListPanel', () => {
+  it("names each release's group and reports the one picked", () => {
+    const entries = chapters(2).map((entry, index) => ({
+      ...entry,
+      chapter_number: 1,
+      scanlator: index === 0 ? 'Alpha Scans' : null,
+    }));
+    const onPick = vi.fn();
+    render(
+      <ChapterListPanel
+        mangaId="manga-1"
+        chapters={entries}
+        activeChapter={1}
+        onClose={() => undefined}
+        onPick={onPick}
+      />,
+    );
+    expect(screen.getByText('Alpha Scans')).toBeInTheDocument();
+    expect(screen.getByText('Unknown group')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Alpha Scans'));
+    expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ id: 'chapter-1' }));
+  });
+
   it('mounts a bounded accessible window for long series', () => {
     const entries = chapters(50_000);
     render(
@@ -53,8 +75,8 @@ describe('ChapterListPanel', () => {
     );
 
     expect(screen.getByRole('list', { name: 'Chapters' })).toBeInTheDocument();
-    expect(screen.getAllByRole('listitem')).toHaveLength(26);
-    expect(screen.getAllByRole('listitem')[25]).toHaveAttribute('aria-posinset', '50000');
+    expect(screen.getAllByRole('listitem')).toHaveLength(24);
+    expect(screen.getAllByRole('listitem')[23]).toHaveAttribute('aria-posinset', '50000');
     expect(chapterLink(document, 50000)).toBeNull();
   });
 

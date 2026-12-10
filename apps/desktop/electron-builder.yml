@@ -83,8 +83,8 @@ extraResources:
       - '**/*'
 
 # build/icon.ico (Windows, 16-256px) and build/icon.png (512px, used for macOS and Linux)
-# are generated from the logo in apps/web/assets/projektmanga-logo.jpg (same rounded tile as
-# apps/web/public/brand/ProjektManga.icon.png). electron-builder auto-detects
+# and build/icons/icon_*.png (dev window icon) are generated from the rounded tile in
+# apps/web/public/assets/ProjektManga.icon.png. electron-builder auto-detects
 # build/icon.ico / icon.png without needing an explicit `icon:` key here.
 # "Open with Projekt Manga" for comic archives. Only .cbz: claiming .zip or .epub would
 # take those over from the apps people already use for them.
@@ -93,6 +93,8 @@ fileAssociations:
     name: Comic book archive
     description: Comic book archive (CBZ)
     role: Viewer
+    # Linux only: what the launcher registers, so file managers offer the app for comics.
+    mimeType: application/vnd.comicbook+zip
 
 win:
   target: nsis
@@ -132,3 +134,13 @@ mac:
 linux:
   target: AppImage
   category: Graphics
+  # No spaces in the binary or the download: latest-linux.yml names the file, and GitHub
+  # turns a space into a dot on upload, so the update feed would point at nothing.
+  executableName: projekt-manga
+  artifactName: Projekt-Manga-${version}.${ext}
+  icon: build/icon.png
+  # Sets the window's WM_CLASS to the launcher's name, so docks group the window under it.
+  syncDesktopName: true
+  synopsis: Read manga and watch anime from your own library and sources
+  # The launcher's tooltip; the package's own description is written for developers.
+  description: Read manga and watch anime from your own library and sources

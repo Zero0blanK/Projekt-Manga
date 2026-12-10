@@ -836,9 +836,53 @@ export interface TranslateStatus {
   source: 'ja';
 }
 
+/** A page's saved translation, as GET /translate/saved returns it. */
+export interface SavedPageTranslation {
+  /** "p" and the page number. */
+  page: string;
+  target: string;
+  /** The model or service that translated it: local:<model id>, deepl or libretranslate. */
+  model: string;
+  regions: Array<{ text: string; x: number; y: number; w: number; h: number }>;
+  sourceTexts: string[];
+  shown: boolean;
+  updatedAt: string;
+}
+
+export type LocalTranslationModelId =
+  'fugumt-fp32' | 'plamo-3-translate-0.8b' | 'hy-mt3-1.8b' | 'hy-mt3-7b';
+
+/** One model local translation can run, as Settings › Page translation lists it. */
+export interface LocalTranslationModel {
+  id: LocalTranslationModelId;
+  name: string;
+  /** Bytes to download for it, OCR and runtime included, when nothing is here yet. */
+  size: number;
+  license: string;
+  /** Languages it translates Japanese into. */
+  targets: readonly string[];
+  installed: boolean;
+  /** The one that suits this computer's memory and GPU best. */
+  recommended: boolean;
+  /** Present while this model is downloading. */
+  downloading?: { downloaded: number; total: number };
+}
+
+/**
+ * Local translation on the server. `state`, `size` and `targets` are the active model's;
+ * the rest are omitted by older servers.
+ */
 export type LocalTranslationStatus =
   | { enabled: false }
-  | ({ enabled: true; size: number; targets: readonly string[] } & (
+  | ({
+      enabled: true;
+      size: number;
+      targets: readonly string[];
+      activeModel?: LocalTranslationModelId;
+      accelerator?: 'auto' | 'gpu' | 'cpu';
+      models?: LocalTranslationModel[];
+      hardware?: { ramBytes: number; gpus: Array<{ name: string; vramBytes: number }> };
+    } & (
       | { state: 'missing' }
       | { state: 'downloading'; downloaded: number; total: number }
       | { state: 'ready' }

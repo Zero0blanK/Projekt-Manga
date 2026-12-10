@@ -38,6 +38,9 @@ export function getDb(): DatabaseSync {
     db.exec('PRAGMA foreign_keys = ON;');
     // library-rescue reads the anonymous file while this may hold it: wait, don't fail.
     db.exec('PRAGMA busy_timeout = 5000;');
+    // Writes run in the main process: in the default journal mode each commit waited on a
+    // full disk flush, freezing the window for up to a second during the launch seed.
+    db.exec('PRAGMA journal_mode = WAL;');
     runMigrations(db);
   } catch (error) {
     closeDb();

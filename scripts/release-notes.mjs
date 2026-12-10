@@ -9,7 +9,7 @@
  * shown only when a release needs one).
  */
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, existsSync } from 'node:fs';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,10 +33,12 @@ function formatSize(bytes) {
 export function renderNotes(release, previousVersion, files) {
   const { version } = release;
   const installer = `Projekt-Manga-Setup-${version}.exe`;
+  const appImage = `Projekt-Manga-${version}.AppImage`;
   const hash = files.find((file) => file.name === installer).sha256;
+  const linux = files.find((file) => file.name === appImage);
   const rows = files.map((file) => {
     const label =
-      file.name === installer
+      file.name === installer || file.name === appImage
         ? `[\`${file.name}\`](https://github.com/${REPOSITORY}/releases/download/v${version}/${file.name})`
         : `\`${file.name}\``;
     return `| ${label} | ${formatSize(file.size)} | \`${file.sha256}\` |`;
@@ -48,7 +50,7 @@ export function renderNotes(release, previousVersion, files) {
   });
   return [
     ...(release.summary ? [release.summary, ''] : []),
-    `**Released:** ${release.date} · **Version:** ${version} · **Platform:** Windows 10 and 11 (64-bit)`,
+    `**Released:** ${release.date} · **Version:** ${version} · **Platform:** Windows 10 and 11 (64-bit)${linux ? ', Linux (x64 AppImage)' : ''}`,
     '',
     '## Downloads',
     '',
@@ -57,7 +59,9 @@ export function renderNotes(release, previousVersion, files) {
     ...rows,
     '| `SHA256SUMS.txt` | | all of the above |',
     '',
-    "You only need the `.exe`. The `.blockmap`, `latest.yml`, and incremental patch files are used by the app's built-in updater.",
+    linux
+      ? "You only need the `.exe` on Windows, or the `.AppImage` on Linux. The `.blockmap`, `latest.yml`, `latest-linux.yml`, and incremental patch files are used by the app's built-in updater."
+      : "You only need the `.exe`. The `.blockmap`, `latest.yml`, and incremental patch files are used by the app's built-in updater.",
     '',
     '### Verify the download',
     '',
@@ -76,6 +80,19 @@ export function renderNotes(release, previousVersion, files) {
     '',
     'Your library, settings and downloads stay in `%APPDATA%\\@projekt-manga\\desktop`.',
     '',
+    ...(linux
+      ? [
+          '### Linux',
+          '',
+          '```sh',
+          `echo "${linux.sha256}  ${appImage}" | sha256sum -c -`,
+          `chmod +x ${appImage} && ./${appImage}`,
+          '```',
+          '',
+          'The AppImage needs FUSE 2 (`libfuse2t64` on Ubuntu 24.04, `fuse2` on Arch, `fuse-libs` on Fedora); without it, start it with `--appimage-extract-and-run`. Translating on the GPU also needs the Vulkan loader (`libvulkan1` or `vulkan-loader`). Your library, settings and downloads stay in `~/.config/@projekt-manga/desktop`.',
+          '',
+        ]
+      : []),
     '## What changed',
     '',
     ...changes,
@@ -108,6 +125,9 @@ async function main() {
   const installer = `Projekt-Manga-Setup-${release.version}.exe`;
   const files = [];
   const names = [installer, `${installer}.blockmap`, 'latest.yml'];
+  // Fetched from the draft release by the Windows job, after the Linux job uploaded it.
+  const appImage = `Projekt-Manga-${release.version}.AppImage`;
+  if (existsSync(path.join(releaseDir, appImage))) names.push(appImage, 'latest-linux.yml');
   const patchManifestPath = path.join(releaseDir, 'patch-manifest.json');
   try {
     const patchManifest = JSON.parse(await readFile(patchManifestPath, 'utf8'));

@@ -244,6 +244,24 @@ export function cleanText(raw: string): string {
 
 /** Sorts regions in manga reading order: top-to-bottom rows, right-to-left within a row. */
 export function inReadingOrder<T extends ViewRect>(regions: readonly T[]): T[] {
+  if (regions.length < 2) return [...regions];
+  // A clear horizontal gap splits the page into bands, read top to bottom.
+  const byY = [...regions].sort((a, b) => a.y - b.y);
+  let bottom = byY[0].y + byY[0].h;
+  for (let i = 1; i < byY.length; i++) {
+    if (byY[i].y >= bottom)
+      return [...inReadingOrder(byY.slice(0, i)), ...inReadingOrder(byY.slice(i))];
+    bottom = Math.max(bottom, byY[i].y + byY[i].h);
+  }
+  // Else a clear vertical gap splits it into columns (panels side by side), read right to left.
+  const byRight = [...regions].sort((a, b) => b.x + b.w - (a.x + a.w));
+  let left = byRight[0].x;
+  for (let i = 1; i < byRight.length; i++) {
+    if (byRight[i].x + byRight[i].w <= left)
+      return [...inReadingOrder(byRight.slice(0, i)), ...inReadingOrder(byRight.slice(i))];
+    left = Math.min(left, byRight[i].x);
+  }
+  // Overlapping every way: rows top to bottom, right to left within a row.
   return [...regions].sort((a, b) => (Math.abs(a.y - b.y) < ROW_TOLERANCE ? b.x - a.x : a.y - b.y));
 }
 

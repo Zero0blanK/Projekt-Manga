@@ -32,6 +32,7 @@ export function LongStripViewer({
   onPageReady,
   completionActions,
   getChapterIdentity,
+  getTranslationScope,
   releaseVersion,
   onScrollDirection,
   scrollSpeed = 1,
@@ -53,6 +54,8 @@ export function LongStripViewer({
   onPageReady?: (chapter: number, page: number) => void;
   completionActions?: React.ReactNode;
   getChapterIdentity?: (chapter: number) => string;
+  /** Each chapter, for saved page translations. */
+  getTranslationScope?: (chapter: number) => string | undefined;
   releaseVersion?: string | null;
   onScrollDirection?: (direction: 'up' | 'down') => void;
   scrollSpeed?: number;
@@ -387,6 +390,7 @@ export function LongStripViewer({
                         pageNumber={p}
                         totalPages={pageCount}
                         imageUrl={pages[p - 1]}
+                        translationScope={getTranslationScope?.(chapterNum)}
                         className="w-full"
                         fit="width"
                         cropAxis="horizontal"

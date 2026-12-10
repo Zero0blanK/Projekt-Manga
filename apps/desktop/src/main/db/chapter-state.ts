@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cachedStatement } from './statement-cache';
 
 export interface ReadingProgress {
   is_read: boolean;
@@ -37,15 +38,15 @@ export function pulledStateReplaces(localUpdatedAt: string, pulledUpdatedAt: str
 }
 
 function stored(db: DatabaseSync, chapterId: string): StoredState | undefined {
-  return db
-    .prepare(
-      `SELECT is_read, is_bookmark, last_page_read, updated_at FROM chapter_state WHERE chapter_id = ?`,
-    )
-    .get(chapterId) as StoredState | undefined;
+  return cachedStatement(
+    db,
+    `SELECT is_read, is_bookmark, last_page_read, updated_at FROM chapter_state WHERE chapter_id = ?`,
+  ).get(chapterId) as StoredState | undefined;
 }
 
 function write(db: DatabaseSync, chapterId: string, state: ReadingProgress, at: string): void {
-  db.prepare(
+  cachedStatement(
+    db,
     `INSERT INTO chapter_state (chapter_id, is_read, is_bookmark, last_page_read, updated_at)
      VALUES (?, ?, ?, ?, ?)
      ON CONFLICT(chapter_id) DO UPDATE SET
