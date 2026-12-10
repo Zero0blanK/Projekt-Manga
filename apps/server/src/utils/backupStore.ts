@@ -2,6 +2,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { BACKUP_FILE_NAME_PATTERN } from '@projekt-manga/schemas';
 import type { BackupConfig, BackupFileInfo } from '@projekt-manga/types';
+import { NotFoundError } from './customErrors.js';
 
 /**
  * Where automatic backups live on disk, and nothing else.
@@ -127,8 +128,12 @@ export const writeBackup = async (
   return { name, createdAt: now.toISOString(), size: Buffer.byteLength(contents) };
 };
 
-export const readBackup = async (owner: string, name: string): Promise<string> =>
-  await fs.readFile(fileFor(owner, name), 'utf8');
+/** The path comes from the folder's own listing, never from the requested name. */
+export const readBackup = async (owner: string, name: string): Promise<string> => {
+  const file = (await listBackups(owner)).find((entry) => entry.name === name);
+  if (!file) throw new NotFoundError('Backup not found');
+  return await fs.readFile(fileFor(owner, file.name), 'utf8');
+};
 
 /** Deletes all but the newest `keep` backups for one owner; returns the names removed. */
 export const pruneBackups = async (owner: string, keep: number): Promise<string[]> => {
