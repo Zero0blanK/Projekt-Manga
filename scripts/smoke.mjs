@@ -1304,7 +1304,7 @@ try {
     );
     await page.getByRole('button', { name: 'Got it' }).click();
     assert.equal(await page.getByText('This looks like a webtoon', { exact: false }).count(), 0);
-    // Picking a paged layout from the header's layout menu applies to this title at once
+    // Picking a paged layout in the reader settings panel applies to this title at once
     // (the global layout alone wouldn't show on a webtoon), and sticks after a reload.
     const layoutMenu = page.getByRole('button', { name: 'Reader settings' });
     if (!(await layoutMenu.isVisible())) {
@@ -1313,7 +1313,10 @@ try {
       await page.mouse.click(width / 2, height / 2);
     }
     await layoutMenu.click();
-    await page.getByRole('menuitem', { name: 'Two-page spread' }).click();
+    const readerPanel = page.getByRole('dialog', { name: 'Reader settings' });
+    // The tiles are styled native radios: the label takes the click.
+    await readerPanel.getByRole('radio', { name: 'Two-page spread' }).check({ force: true });
+    await page.keyboard.press('Escape');
     const pagedUnits = () =>
       page.waitForFunction(() => document.querySelectorAll('[data-unit]').length > 0, undefined, {
         polling: 250,
