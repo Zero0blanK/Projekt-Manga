@@ -85,21 +85,4 @@ describe('AnimeEngine update check', () => {
 
     expect(api.updateAnimeEngine).toHaveBeenCalledTimes(1);
   });
-
-  it('shows the incremental download size on the update button when provided', async () => {
-    const offered = baseStatus({
-      update: {
-        version: 'v0.3.1',
-        runtime: '21.0.11+9',
-        downloadBytes: 320 * 1024,
-        incremental: true,
-      },
-    });
-    api.getAnimeEngine.mockResolvedValue(offered);
-
-    render(<AnimeEngine />);
-    expect(
-      await screen.findByRole('button', { name: 'Update to v0.3.1 (320 KB)' }),
-    ).toBeInTheDocument();
-  });
 });

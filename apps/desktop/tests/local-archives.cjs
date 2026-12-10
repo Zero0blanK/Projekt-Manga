@@ -218,6 +218,11 @@ test('ZIP, EPUB and folder imports, library folders read in place, and comics op
     assert.equal(fromZip.title, 'Frieren #3');
     assert.equal(fromZip.series, 'Frieren');
     assert.equal(fromZip.writer, 'Yamada');
+    // The same file imported again is a new copy with the same content key.
+    const again = await call('import', 'file');
+    assert.notEqual(again.id, fromZip.id);
+    assert.match(fromZip.contentKey, /^[0-9a-f]{64}$/);
+    assert.equal(again.contentKey, fromZip.contentKey);
 
     // An EPUB keeps its spine order and skips its non-page parts.
     selected = path.join(root, 'book.epub');

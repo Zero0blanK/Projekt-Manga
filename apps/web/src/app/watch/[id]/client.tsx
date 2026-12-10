@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import {
+  ApiError,
   getDownloadedEpisodeMedia,
   getEpisodeStreams,
   getMangaChapters,
@@ -12,26 +13,9 @@ import {
   type MangaChapterRecord,
 } from '@projekt-manga/api-client';
 import type { EpisodeStreams } from '@projekt-manga/types';
-import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  ChevronUp,
-  Film,
-  HardDrive,
-  Play,
-  Radio,
-  X,
-} from 'lucide-react';
-import { Cover } from '@/components/cover';
+import { ChevronLeft, ChevronRight, Film, HardDrive, Play, Radio, X } from 'lucide-react';
 import { refreshDownloads as refreshDownloadStore } from '@/components/downloads/row-data';
-import {
-  EmptyState,
-  ErrorState,
-  GenrePillList,
-  StatusPill,
-  formatNextAiringCountdown,
-} from '@/components/media';
+import { EmptyState, ErrorState, formatNextAiringCountdown } from '@/components/media';
 import { EpisodePlayer, type EpisodePlayerHandle } from '@/components/player/episode-player';
 import { useEpisodeProgress } from '@/components/player/use-episode-progress';
 import { WatchEpisodeRail } from '@/components/player/watch-episode-rail';
@@ -47,6 +31,7 @@ import {
   filterStreamsByAudioTrack,
   isEditableTarget,
   labelStreams,
+  mergeEpisodeStreams,
   parseAspectMode,
   parseAutoFallback,
   parseAutoNext,
@@ -58,7 +43,6 @@ import {
   pickNextFallbackStreamIndex,
   resolveTitleHref,
   shouldPrefetchNextEpisode,
-  WATCH_LAYOUT_SETTING,
   type AspectMode,
   type AudioTrack,
   type HlsAudioTrackInfo,
@@ -68,7 +52,6 @@ import {
 import { WatchTitleDetails } from '@/components/player/watch-title-details';
 import { WatchRelatedPanels } from '@/components/player/watch-related-panels';
 import { toast } from '@/hooks/use-toast';
-import { useSetting } from '@/lib/app-store';
 import { kindOf } from '@/lib/content-kinds';
 import { setTitleInLibrary } from '@/lib/library-store';
 import type { Manga } from '@/lib/manga-data';
@@ -83,9 +66,6 @@ import { pickEpisode, resumeAt } from '@/lib/watch';
 
 /** Seconds the "Up next" card waits before playing the next episode. */
 const UP_NEXT_SECONDS = 5;
-
-/** Character threshold above which the synopsis shows a "Show more / Show less" toggle. */
-const SYNOPSIS_CLAMP_THRESHOLD = 160;
 
 /** Maximum resolved episode stream responses kept across watch visits. */
 const MAX_STREAM_CACHE = 24;
@@ -131,10 +111,17 @@ export function clearEpisodeStreamCache(): void {
 
 onQueryClientClear(clearEpisodeStreamCache);
 
-export function WatchPageClient({ manga }: { manga: Manga }) {
+export function WatchPageClient({
+  manga,
+  initialChapters,
+}: {
+  manga: Manga;
+  /** Preloaded by the Watch page server component from `getMangaDetailsById` to avoid a client waterfall. */
+  initialChapters?: MangaChapterRecord[];
+}) {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const requested = searchParams.get('ep');
+  const requested = searchParams.get('ep') ?? searchParams.get('chapterId');
   // From a source preview: the source's own key, before the episode's row id is known.
   const requestedKey = searchParams.get('key');
   const from = searchParams.get('from');
@@ -158,7 +145,6 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [inLibrary, setInLibrary] = useState(manga.inLibrary);
   const [libraryPending, setLibraryPending] = useState(false);
-  const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [playingOffline, setPlayingOffline] = useState(false);
   const [preferLive, setPreferLive] = useState(false);
   const [downloadQueuedLocal, setDownloadQueuedLocal] = useState(false);
@@ -195,11 +181,11 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
     'medium',
   );
 
-  const panels = useSetting(WATCH_LAYOUT_SETTING, 'Panels') === 'Panels';
-  const { data: metadata } = useTitleMetadata(
-    { title: manga.title, kind: kindOf(manga), mangaId: manga.inLibrary ? manga.id : undefined },
-    panels,
-  );
+  const { data: metadata } = useTitleMetadata({
+    title: manga.title,
+    kind: kindOf(manga),
+    mangaId: manga.inLibrary ? manga.id : undefined,
+  });
 
   const playerRef = useRef<EpisodePlayerHandle>(null);
   const audioTrackRef = useRef<AudioTrack | null>(audioTrack);
@@ -210,10 +196,19 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   playingOfflineRef.current = playingOffline;
   const streamsRef = useRef<EpisodeStreams | null>(streams);
   streamsRef.current = streams;
+  const allDownloadsRef = useRef(allDownloads);
+  allDownloadsRef.current = allDownloads;
+  const selectedSubtitleUrlRef = useRef(selectedSubtitleUrl);
+  selectedSubtitleUrlRef.current = selectedSubtitleUrl;
 
   const triedStreamsRef = useRef<Set<number>>(new Set());
 
   useWakeLock(true);
+
+  // Pre-warm the hls.js chunk while streams are resolving so first playback doesn't wait on it.
+  useEffect(() => {
+    void import('hls.js').catch(() => {});
+  }, []);
 
   useEffect(() => {
     setCanGoBackInApp(hasNavigatedInApp());
@@ -227,6 +222,7 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
     {
       queryKey: queryKeys.mangaChapters(manga.id),
       queryFn: ({ signal }) => getMangaChapters(manga.id, manga.slug, manga.source, signal),
+      initialData: initialChapters && initialChapters.length > 0 ? initialChapters : undefined,
       staleTime: 60_000,
       retry: false,
     },
@@ -255,6 +251,9 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   );
   const episodeId = episode?.id ?? null;
   const episodeKey = episode?.source_chapter_key ?? null;
+  const effectiveEpisodeKey = episodeKey ?? requestedKey ?? null;
+  const episodeIdRef = useRef<string | null>(episodeId);
+  episodeIdRef.current = episodeId;
   const initialStartRef = useRef<{ id: string; startAt: number } | null>(null);
   if (episode && initialStartRef.current?.id !== episode.id) {
     initialStartRef.current = {
@@ -296,14 +295,46 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   }, [episodeId]);
 
   useEffect(() => {
-    if (!episodeId || !episodeKey) return;
+    if (!effectiveEpisodeKey) return;
     const controller = new AbortController();
-    const cacheKey = `${manga.source}\0${manga.slug}\0${episodeKey}`;
+    const cacheKey = `${manga.source}\0${manga.slug}\0${effectiveEpisodeKey}`;
+    const activeEpisodeId = episodeIdRef.current;
 
     setStreamError(null);
     setPlaybackError(null);
     setUpNext(null);
     triedStreamsRef.current = new Set();
+
+    const loadFull = (backgroundMerge: boolean, fastBase?: EpisodeStreams) => {
+      const pending = retry === 0 ? inflightStreamPrefetches.get(cacheKey) : undefined;
+      const requestPromise =
+        pending ??
+        getEpisodeStreams(manga.source, effectiveEpisodeKey, manga.slug, controller.signal);
+
+      requestPromise
+        .then((result) => {
+          if (controller.signal.aborted) return;
+          if (backgroundMerge && fastBase) {
+            const merged = mergeEpisodeStreams(streamsRef.current ?? fastBase, result);
+            writeCachedStreams(cacheKey, merged);
+            setStreams(merged);
+            if (!selectedSubtitleUrlRef.current && merged.subtitles?.[0]?.url) {
+              setSelectedSubtitleUrl(merged.subtitles[0].url);
+            }
+            return;
+          }
+          writeCachedStreams(cacheKey, result);
+          applyEpisodeStreams(result);
+        })
+        .catch((error: unknown) => {
+          if (controller.signal.aborted || backgroundMerge) return;
+          setStreamError(
+            error instanceof Error && error.message
+              ? error.message
+              : "This episode's video couldn't be found.",
+          );
+        });
+    };
 
     const loadLive = () => {
       setPlayingOffline(false);
@@ -319,26 +350,58 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
 
       setStreams(null);
       const pending = retry === 0 ? inflightStreamPrefetches.get(cacheKey) : undefined;
-      const requestPromise =
-        pending ?? getEpisodeStreams(manga.source, episodeKey, manga.slug, controller.signal);
+      const supportsFastStart = manga.source.startsWith('aniyomi-') && retry === 0 && !pending;
 
-      requestPromise
-        .then((result) => {
-          if (controller.signal.aborted) return;
-          writeCachedStreams(cacheKey, result);
-          applyEpisodeStreams(result);
+      if (supportsFastStart) {
+        // Two-phase progressive start: ask the anime engine for the first playable hoster so
+        // playback begins right away, then merge the full server list seamlessly in the background.
+        getEpisodeStreams(manga.source, effectiveEpisodeKey, manga.slug, controller.signal, {
+          firstOnly: true,
         })
-        .catch((error: unknown) => {
-          if (controller.signal.aborted) return;
-          setStreamError(
-            error instanceof Error && error.message
-              ? error.message
-              : "This episode's video couldn't be found.",
-          );
-        });
+          .then((fastResult) => {
+            if (controller.signal.aborted) return;
+            if (fastResult && fastResult.streams.length > 0) {
+              applyEpisodeStreams(fastResult);
+              loadFull(true, fastResult);
+              return;
+            }
+            loadFull(false);
+          })
+          .catch((err) => {
+            if (controller.signal.aborted) return;
+            // If fast-start already checked all hosters and confirmed zero playable streams (404),
+            // show that clean message immediately instead of re-scraping the same dead hosters.
+            if (err instanceof ApiError && err.status === 404) {
+              setStreamError(
+                err.message ||
+                  'No playable streams were found for this episode. Try another source or retry later.',
+              );
+              return;
+            }
+            loadFull(false);
+          });
+        return;
+      }
+
+      loadFull(false);
     };
 
-    if (preferLive || typeof getDownloadedEpisodeMedia !== 'function') {
+    const downloadsSnapshot = allDownloadsRef.current;
+    const knownNotDownloaded =
+      Array.isArray(downloadsSnapshot) &&
+      !downloadsSnapshot.some(
+        (d) =>
+          d.status === 'COMPLETED' &&
+          ((activeEpisodeId && d.chapter_id === activeEpisodeId) ||
+            (d.source_chapter_key === effectiveEpisodeKey && d.manga_id === manga.id)),
+      );
+
+    if (
+      preferLive ||
+      !activeEpisodeId ||
+      knownNotDownloaded ||
+      typeof getDownloadedEpisodeMedia !== 'function'
+    ) {
       loadLive();
       return () => controller.abort();
     }
@@ -346,7 +409,7 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
     setStreams(null);
     setPlayingOffline(false);
 
-    getDownloadedEpisodeMedia(episodeId, controller.signal)
+    getDownloadedEpisodeMedia(activeEpisodeId, controller.signal)
       .then((offlineMedia) => {
         if (controller.signal.aborted) return;
         if (offlineMedia && offlineMedia.streams.length > 0) {
@@ -365,7 +428,15 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
       });
 
     return () => controller.abort();
-  }, [episodeId, episodeKey, manga.source, manga.slug, retry, preferLive, applyEpisodeStreams]);
+  }, [
+    effectiveEpisodeKey,
+    manga.id,
+    manga.source,
+    manga.slug,
+    retry,
+    preferLive,
+    applyEpisodeStreams,
+  ]);
 
   const go = useCallback(
     (target: MangaChapterRecord) => router.replace(buildWatchHref(manga.id, target.id, from)),
@@ -403,6 +474,9 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
 
   const handlePlayerTime = useCallback(
     (position: number, duration: number | undefined, now?: boolean) => {
+      if (initialStartRef.current && Number.isFinite(position) && position > 0) {
+        initialStartRef.current.startAt = position;
+      }
       report(position, duration, now);
       const upcoming = nextRef.current;
       if (!upcoming || !shouldPrefetchNextEpisode(position, duration)) return;
@@ -737,10 +811,6 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
       : episodeLabel(episode)
     : null;
 
-  const trimmedSynopsis = manga.synopsis.trim();
-  const canClampSynopsis =
-    trimmedSynopsis.length > SYNOPSIS_CLAMP_THRESHOLD || trimmedSynopsis.includes('\n');
-
   const latestError =
     playbackError ?? streamError ?? (listFailed ? "Couldn't load the episode list." : null);
 
@@ -813,14 +883,8 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
   );
 
   /** The video itself, its error and loading states, and the up-next card over it. */
-  const playerBox = (frameClass: string) => (
-    <div
-      className={cn(
-        'overflow-hidden bg-black',
-        frameClass,
-        dimLights ? 'relative z-40' : 'relative',
-      )}
-    >
+  const playerBox = (
+    <div className={cn('overflow-hidden bg-black', dimLights ? 'relative z-[70]' : 'relative')}>
       {streams && episode ? (
         <EpisodePlayer
           ref={playerRef}
@@ -912,9 +976,9 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
     </div>
   );
 
-  const toolbar = (variant: 'bar' | 'strip') => (
+  const toolbar = (
     <WatchToolbar
-      variant={variant}
+      variant="strip"
       autoPlay={autoPlay}
       onToggleAutoPlay={() => setAutoPlay((value) => !value)}
       autoNext={autoNext}
@@ -964,7 +1028,7 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
     />
   );
 
-  const nextAiring = panels ? metadata?.nextAiringEpisode : null;
+  const nextAiring = metadata?.nextAiringEpisode ?? null;
   const nextAiringIn = nextAiring
     ? formatNextAiringCountdown(nextAiring.airingAt, Date.now())
     : null;
@@ -976,7 +1040,7 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
       onJumpToEpisode={go}
       from={from}
       below={theater}
-      unpinned={panels}
+      unpinned
       footer={
         nextAiring && nextAiringIn ? `Episode ${nextAiring.episode} airs in ${nextAiringIn}` : null
       }
@@ -988,225 +1052,90 @@ export function WatchPageClient({ manga }: { manga: Manga }) {
       type="button"
       aria-label="Exit dim lights"
       onClick={() => setDimLights(false)}
-      className="fixed inset-0 z-30 cursor-default bg-black/80"
+      className="fixed inset-0 z-[60] cursor-default bg-black/80"
     />
   );
 
   const releaseDate = episode?.release_date ? new Date(episode.release_date) : null;
 
-  if (panels) {
-    return (
-      <main className="relative min-h-screen">
-        {dimOverlay}
-        <div
-          className={cn(
-            'mx-auto grid w-full max-w-[110rem] grid-cols-1 gap-4 px-4 py-5 lg:px-6',
-            !theater && 'lg:grid-cols-[minmax(0,1fr)_24rem]',
-          )}
-        >
-          <div className="col-span-full flex min-w-0 items-center gap-3">
-            {backButton}
-            <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
-              {titleLink('truncate font-medium text-foreground transition hover:text-primary')}
-              {episode && (
-                <>
-                  <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                  <span className="shrink-0">{episodeLabel(episode)}</span>
-                </>
-              )}
-            </p>
-          </div>
-
-          <section className="flex min-w-0 flex-col gap-4" aria-label="Player">
-            <div
-              className={cn(
-                'overflow-hidden rounded-2xl border border-border/50 bg-card/60',
-                // Frost gives card surfaces a backdrop-filter, which makes this a stacking
-                // context: the player's own z-40 can't climb out of it over the dim overlay.
-                dimLights && 'relative z-40',
-              )}
-            >
-              {playerBox('')}
-              {toolbar('strip')}
-            </div>
-
-            <div className="space-y-3 rounded-2xl border border-border/50 bg-card/60 p-4">
-              <header>
-                <div className="min-w-0">
-                  <h1 className="truncate text-lg font-semibold leading-tight md:text-xl">
-                    {episode ? (episodeExtra ?? episodeLabel(episode)) : 'Loading…'}
-                  </h1>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                    {episodes && episode && (
-                      <span className="tabular-nums">
-                        {episodeExtra ? `${episodeLabel(episode)} · ` : ''}
-                        {index + 1} of {episodes.length}
-                      </span>
-                    )}
-                    {releaseDate && !Number.isNaN(releaseDate.getTime()) && (
-                      <time dateTime={episode?.release_date ?? undefined}>
-                        {releaseDate.toLocaleDateString(undefined, {
-                          year: 'numeric',
-                          month: 'short',
-                          day: 'numeric',
-                        })}
-                      </time>
-                    )}
-                    {offlineChips}
-                  </div>
-                </div>
-              </header>
-              {serverRow}
-            </div>
-
-            <WatchTitleDetails
-              manga={manga}
-              metadata={metadata}
-              episodeCount={episodes?.length ?? null}
-              titleHref={titleHref}
-              onBackToTitle={usePreviewBackForTitle ? () => router.back() : undefined}
-            />
-          </section>
-
-          <div className="flex min-w-0 flex-col gap-4">
-            {rail}
-            <WatchRelatedPanels anilistId={metadata?.anilistId} />
-          </div>
-        </div>
-      </main>
-    );
-  }
-
   return (
-    <main className="relative min-h-screen">
+    <div className="relative min-h-screen">
       {dimOverlay}
-
       <div
         className={cn(
-          'mx-auto grid w-full max-w-[96rem] grid-cols-1 gap-6 px-4 py-5 lg:px-6',
-          !theater && 'lg:grid-cols-[minmax(0,1fr)_22rem]',
+          'mx-auto grid w-full max-w-[110rem] grid-cols-1 gap-4 px-4 py-5 lg:px-6',
+          !theater && 'lg:grid-cols-[minmax(0,1fr)_24rem]',
         )}
       >
-        <section className="flex min-w-0 flex-col gap-4" aria-label="Player">
-          <header className="flex items-start gap-3">
-            {backButton}
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm text-muted-foreground">
-                {titleLink('truncate transition hover:text-foreground')}
-                {episodes && episode && (
-                  <span className="shrink-0 tabular-nums text-xs">
-                    ({index + 1} / {episodes.length})
-                  </span>
-                )}
-                {offlineChips}
-              </div>
-              <h1 className="truncate text-xl font-semibold leading-tight md:text-2xl">
-                {episode ? episodeLabel(episode) : 'Loading…'}
-                {episodeExtra && (
-                  <span className="ml-2 font-normal text-muted-foreground">· {episodeExtra}</span>
-                )}
-              </h1>
-            </div>
-          </header>
-
-          {playerBox('rounded-2xl shadow-2xl ring-1 ring-white/10')}
-
-          {toolbar('bar')}
-
-          {serverRow}
-
-          <article
-            aria-label="Series details"
-            className="flex flex-col gap-4 rounded-2xl border border-border/50 bg-card/60 p-4 backdrop-blur sm:flex-row sm:p-5"
-          >
-            {usePreviewBackForTitle ? (
-              <button
-                type="button"
-                onClick={() => router.back()}
-                className="hidden shrink-0 self-start sm:block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                aria-label={`View ${manga.title}`}
-              >
-                <Cover
-                  src={manga.thumbnailUrl}
-                  alt={manga.title}
-                  sourceId={manga.source}
-                  mangaId={manga.id}
-                  className="aspect-[2/3] w-20"
-                  rounded="rounded-xl"
-                />
-              </button>
-            ) : (
-              <Link
-                href={titleHref}
-                className="hidden shrink-0 self-start sm:block"
-                aria-label={`View ${manga.title}`}
-              >
-                <Cover
-                  src={manga.thumbnailUrl}
-                  alt={manga.title}
-                  sourceId={manga.source}
-                  mangaId={manga.id}
-                  className="aspect-[2/3] w-20"
-                  rounded="rounded-xl"
-                />
-              </Link>
+        <div className="col-span-full flex min-w-0 items-center gap-3">
+          {backButton}
+          <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+            {titleLink('truncate font-medium text-foreground transition hover:text-primary')}
+            {episode && (
+              <>
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="shrink-0">{episodeLabel(episode)}</span>
+              </>
             )}
+          </p>
+        </div>
 
-            <div className="min-w-0 flex-1 space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="text-lg font-semibold leading-snug text-foreground">
-                    {titleLink(
-                      'transition hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                    )}
-                  </h2>
-                  {currentEpisodeText && (
-                    <p className="mt-0.5 text-sm text-muted-foreground">{currentEpisodeText}</p>
+        <section className="flex min-w-0 flex-col gap-4" aria-label="Player">
+          <div
+            className={cn(
+              'overflow-hidden rounded-2xl border border-border/50 bg-card/60',
+              // Frost gives card surfaces a backdrop-filter, which creates a stacking context;
+              // lift the card above the z-[60] dim overlay so the player stays lit.
+              dimLights && 'relative z-[70]',
+            )}
+          >
+            {playerBox}
+            {toolbar}
+          </div>
+
+          <div className="space-y-3 rounded-2xl border border-border/50 bg-card/60 p-4">
+            <header>
+              <div className="min-w-0">
+                <h1 className="truncate text-lg font-semibold leading-tight md:text-xl">
+                  {episode ? (episodeExtra ?? episodeLabel(episode)) : 'Loading…'}
+                </h1>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                  {episodes && episode && (
+                    <span className="tabular-nums">
+                      {episodeExtra ? `${episodeLabel(episode)} · ` : ''}
+                      {index + 1} of {episodes.length}
+                    </span>
                   )}
+                  {releaseDate && !Number.isNaN(releaseDate.getTime()) && (
+                    <time dateTime={episode?.release_date ?? undefined}>
+                      {releaseDate.toLocaleDateString(undefined, {
+                        year: 'numeric',
+                        month: 'short',
+                        day: 'numeric',
+                      })}
+                    </time>
+                  )}
+                  {offlineChips}
                 </div>
-                <StatusPill status={manga.status} kind="anime" />
               </div>
+            </header>
+            {serverRow}
+          </div>
 
-              {trimmedSynopsis && (
-                <div className="space-y-1.5">
-                  <p
-                    className={cn(
-                      'whitespace-pre-line text-sm leading-relaxed text-muted-foreground',
-                      !synopsisExpanded && canClampSynopsis && 'line-clamp-3',
-                    )}
-                  >
-                    {trimmedSynopsis}
-                  </p>
-                  {canClampSynopsis && (
-                    <button
-                      type="button"
-                      onClick={() => setSynopsisExpanded((expanded) => !expanded)}
-                      aria-expanded={synopsisExpanded}
-                      className="inline-flex min-h-10 items-center gap-1 rounded-lg px-2 text-xs font-medium text-primary transition hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    >
-                      {synopsisExpanded ? (
-                        <>
-                          <span>Show less</span>
-                          <ChevronUp className="h-3.5 w-3.5" aria-hidden />
-                        </>
-                      ) : (
-                        <>
-                          <span>Show more</span>
-                          <ChevronDown className="h-3.5 w-3.5" aria-hidden />
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <GenrePillList genres={manga.tags} />
-            </div>
-          </article>
+          <WatchTitleDetails
+            manga={manga}
+            metadata={metadata}
+            episodeCount={episodes?.length ?? null}
+            titleHref={titleHref}
+            onBackToTitle={usePreviewBackForTitle ? () => router.back() : undefined}
+          />
         </section>
 
-        {rail}
+        <div className="flex min-w-0 flex-col gap-4">
+          {rail}
+          <WatchRelatedPanels anilistId={metadata?.anilistId} />
+        </div>
       </div>
-    </main>
+    </div>
   );
 }

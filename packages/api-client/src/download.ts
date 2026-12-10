@@ -1,4 +1,5 @@
 import { fetchAllPages, request, buildApiUrl } from './client.js';
+import { openEventStream } from './eventStream.js';
 import type {
   InitiateDownloadChapter,
   InitiateDownloadInput,
@@ -78,7 +79,6 @@ export const cleanupOrphanedDownloadFolders = (ids: string[]) =>
     body: { ids },
   });
 
-/** Looks for downloads the app has no record of, in `root` or in the folders it knows. */
 export const scanForDownloadsToRestore = (root?: string, signal?: AbortSignal) =>
   request<DownloadRestoreScan>('/downloads/restore/scan', {
     signal,
@@ -101,22 +101,17 @@ export const getDownloadedChapterPages = (chapterId: string, signal?: AbortSigna
     signal,
   });
 
-/** URL for an <img src> — not fetched through request(), the response body is the stored
- * page image itself, not a JSON envelope. `index` is the position in the chapter's page
- * list, matching `DownloadedPage.index`. */
+/** Builds a direct `<img>` URL for a downloaded chapter page at `index`. */
 export const buildDownloadedPageUrl = (chapterId: string, index: number) =>
   buildApiUrl(`/downloads/chapter/${encodeURIComponent(chapterId)}/page/${index}`);
 
-/** URL for one file of a downloaded episode (`episode.mp4`, `playlist.m3u8`, `seg_*.ts`,
- * `sub_*.vtt`) — consumed directly by `<video>`, `hls.js`, or `<track>`. */
+/** Builds a direct media URL for a downloaded episode file (`episode.mp4`, `playlist.m3u8`, etc.). */
 export const buildDownloadedMediaFileUrl = (chapterId: string, filename: string) =>
   buildApiUrl(
     `/downloads/chapter/${encodeURIComponent(chapterId)}/file/${encodeURIComponent(filename)}`,
   );
 
-/** Offline playback manifest for a downloaded anime episode, or `null` when not downloaded.
- * Relative `/api/...` paths returned by the server are resolved through `buildApiUrl` so
- * `<video>` and `hls.js` can load them regardless of origin. */
+/** Returns the offline playback manifest for a downloaded episode with resolved URLs, or null. */
 export const getDownloadedEpisodeMedia = async (
   chapterId: string,
   signal?: AbortSignal,
@@ -138,12 +133,9 @@ export const getDownloadedEpisodeMedia = async (
   };
 };
 
-/** URL of a downloaded chapter as a CBZ file, for a download link (not fetched through
- * request(): the body is the archive itself). */
+/** Builds a direct download URL for a chapter's CBZ archive. */
 export const downloadedChapterCbzUrl = (chapterId: string) =>
   buildApiUrl(`/downloads/chapter/${encodeURIComponent(chapterId)}/cbz`);
-
-// ─── Live progress (SSE) ─────────────────────────────────────────────────────
 
 export interface DownloadEventHandlers {
   onConnected?: (status: DownloadWorkerStatus) => void;
@@ -153,42 +145,35 @@ export interface DownloadEventHandlers {
   onError?: (error: Event) => void;
 }
 
-/** Subscribes to the server's download progress stream. Returns an unsubscribe function.
- * Browser-only (relies on the global EventSource). */
+/** Subscribes to the download SSE stream (browser-only); returns an unsubscribe callback. */
 export function subscribeToDownloadEvents(handlers: DownloadEventHandlers): () => void {
-  const source = new EventSource(buildApiUrl('/downloads/events'));
+  return openEventStream(buildApiUrl('/downloads/events'), undefined, (source) => {
+    const listen = <T>(event: string, handler?: (payload: T) => void) => {
+      if (!handler) return;
+      source.addEventListener(event, (e) => {
+        // Ignore malformed SSE frames instead of throwing inside an EventSource listener.
+        let payload: T;
+        try {
+          payload = JSON.parse((e as MessageEvent).data) as T;
+        } catch {
+          return;
+        }
+        if (payload === null || payload === undefined) return;
+        handler(payload);
+      });
+    };
 
-  const listen = <T>(event: string, handler?: (payload: T) => void) => {
-    if (!handler) return;
-    source.addEventListener(event, (e) => {
-      // Frame data is external input arriving on a long-lived connection: a truncated or
-      // malformed payload (proxy buffering, a server-side serialization bug) would throw
-      // here, and a throw inside an EventSource listener is unhandled — it surfaces as a
-      // console error and takes down that frame's handling rather than being skipped.
-      // Drop the bad frame; the stream keeps running and the next one is fine.
-      let payload: T;
-      try {
-        payload = JSON.parse((e as MessageEvent).data) as T;
-      } catch {
-        return;
-      }
-      if (payload === null || payload === undefined) return;
-      handler(payload);
+    listen<DownloadWorkerStatus>('connected', handlers.onConnected);
+    listen<DownloadProgressEvent>('progress', handlers.onProgress);
+    listen<{ downloadId?: string }>('complete', (payload) => {
+      if (typeof payload.downloadId === 'string') handlers.onComplete?.(payload.downloadId);
     });
-  };
+    listen<{ downloadId?: string }>('failed', (payload) => {
+      if (typeof payload.downloadId === 'string') handlers.onFailed?.(payload.downloadId);
+    });
 
-  listen<DownloadWorkerStatus>('connected', handlers.onConnected);
-  listen<DownloadProgressEvent>('progress', handlers.onProgress);
-  listen<{ downloadId?: string }>('complete', (payload) => {
-    if (typeof payload.downloadId === 'string') handlers.onComplete?.(payload.downloadId);
+    if (handlers.onError) {
+      source.addEventListener('error', handlers.onError);
+    }
   });
-  listen<{ downloadId?: string }>('failed', (payload) => {
-    if (typeof payload.downloadId === 'string') handlers.onFailed?.(payload.downloadId);
-  });
-
-  if (handlers.onError) {
-    source.addEventListener('error', handlers.onError);
-  }
-
-  return () => source.close();
 }

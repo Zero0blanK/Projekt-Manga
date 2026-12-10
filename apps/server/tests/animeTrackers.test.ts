@@ -243,11 +243,19 @@ describe('Kitsu anime adapter support', () => {
 });
 
 describe('Shikimori anime adapter support', () => {
-  it('uses /animes, target_type Anime, and episodes progress', async () => {
-    vi.mocked(axios.request).mockReturnValueOnce(
-      ok([
-        { id: 52991, name: 'Sousou no Frieren', image: { preview: '/system/animes/52991.jpg' } },
-      ]),
+  it('reads animes over GraphQL and writes episodes through v2 user_rates', async () => {
+    vi.mocked(axios.post).mockReturnValueOnce(
+      ok({
+        data: {
+          animes: [
+            {
+              id: '52991',
+              name: 'Sousou no Frieren',
+              poster: { previewUrl: 'https://shikimori.io/uploads/poster/animes/52991/p.webp' },
+            },
+          ],
+        },
+      }),
     );
 
     const results = await shikimoriTracker.searchMedia('tok', 'Frieren', 'anime');
@@ -255,17 +263,17 @@ describe('Shikimori anime adapter support', () => {
       {
         tracker_media_id: '52991',
         title: 'Sousou no Frieren',
-        cover_image_url: 'https://shikimori.io/system/animes/52991.jpg',
+        cover_image_url: 'https://shikimori.io/uploads/poster/animes/52991/p.webp',
       },
     ]);
-    expect(vi.mocked(axios.request).mock.calls[0][0]).toMatchObject({
-      method: 'get',
-      url: 'https://shikimori.io/api/animes?search=Frieren&limit=10',
-    });
+    const [searchUrl, searchBody] = vi.mocked(axios.post).mock.calls[0];
+    expect(searchUrl).toBe('https://shikimori.io/api/graphql');
+    expect(searchBody).toMatchObject({ variables: { search: 'Frieren' } });
+    expect((searchBody as { query: string }).query).toContain('animes(search: $search');
 
     expect(
       mapShikimoriRate(
-        { id: 1, status: 'watching', episodes: 18, chapters: 0, score: 9, updated_at: null },
+        { id: '1', status: 'watching', episodes: 18, chapters: 0, score: 9, updatedAt: null },
         'anime',
       ),
     ).toEqual({
@@ -275,18 +283,16 @@ describe('Shikimori anime adapter support', () => {
       updated_at: null,
     });
 
-    vi.mocked(axios.request)
-      .mockReturnValueOnce(ok({ id: 42, nickname: 'watcher' }))
-      .mockReturnValueOnce(ok([]))
-      .mockReturnValueOnce(ok({}));
+    // Not on the list yet: one GraphQL read for the user and the (missing) entry, then a create.
+    vi.mocked(axios.post).mockReturnValueOnce(
+      ok({ data: { currentUser: { id: '42' }, animes: [{ userRate: null }] } }),
+    );
+    vi.mocked(axios.request).mockReturnValueOnce(ok({}));
 
     await shikimoriTracker.updateProgress('tok', '52991', 19, 'anime');
 
-    expect(vi.mocked(axios.request).mock.calls[2][0]).toMatchObject({
-      method: 'get',
-      url: 'https://shikimori.io/api/v2/user_rates?user_id=42&target_id=52991&target_type=Anime',
-    });
-    expect(vi.mocked(axios.request).mock.calls[3][0]).toMatchObject({
+    expect(vi.mocked(axios.post).mock.calls[1][1]).toMatchObject({ variables: { ids: '52991' } });
+    expect(vi.mocked(axios.request).mock.calls[0][0]).toMatchObject({
       method: 'post',
       url: 'https://shikimori.io/api/v2/user_rates',
       data: {

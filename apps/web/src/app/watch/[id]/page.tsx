@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { notFound } from 'next/navigation';
-import { getRequestManga } from '@/lib/server-manga';
+import { getRequestManga, getRequestMangaWithChapters } from '@/lib/server-manga';
 import { WatchPageClient } from './client';
 import { WatchPageSkeleton } from '@/components/layout-skeletons';
 
@@ -22,13 +22,13 @@ export async function generateMetadata({
 
 export default async function WatchPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const manga = await getRequestManga(id);
-  if (!manga) notFound();
+  const data = await getRequestMangaWithChapters(id);
+  if (!data) notFound();
 
   // useSearchParams() bails out of static rendering, so it needs a boundary above it.
   return (
     <Suspense fallback={<WatchPageSkeleton />}>
-      <WatchPageClient manga={manga} />
+      <WatchPageClient manga={data.manga} initialChapters={data.chapters} />
     </Suspense>
   );
 }

@@ -1,6 +1,3 @@
-// Playwright-based HTML fetcher used as a browser fallback, with proxy, fingerprint and
-// session support.
-
 import { chromium, Browser, BrowserContext, Page } from 'playwright';
 import { ProxyConfig, BrowserFingerprint } from './anon.config.js';
 import { Session, cookiesForUrl } from '../features/SessionManager.js';
@@ -18,14 +15,10 @@ import {
   createFallbackFingerprint,
 } from '../features/FingerprintManager.js';
 
-// Pooled by proxy identity ('direct' for no proxy). Chromium only honors a proxy set at
-// browser launch (a per-context override is silently ignored), so each proxy needs its
-// own Browser. Everything else (userAgent/viewport/locale/timezoneId) is per-context, so
-// a cheap BrowserContext is created per request and fingerprint rotation takes effect.
+// Pooled by proxy identity ('direct' when unproxied) because Chromium ignores per-context proxies.
 const MAX_POOLED_BROWSERS = 4;
 const browserPool = new Map<string, Browser>();
-// Dedupes concurrent launches for the same new proxy key; otherwise the second launch
-// would overwrite and orphan the first in browserPool.
+// Deduplicate concurrent launches for the same proxy key to avoid orphaning browsers.
 const launchesInFlight = new Map<string, Promise<Browser>>();
 
 export interface PlaywrightFetchOptions {
@@ -38,8 +31,6 @@ export interface PlaywrightFetchOptions {
   headless?: boolean;
 }
 
-/** Evicts the least-recently-used pooled browser(s) once over capacity. getBrowserForProxy()
- *  re-inserts on every reuse, so the first Map key is always the LRU entry. */
 async function evictExcessBrowsers(): Promise<void> {
   while (browserPool.size > MAX_POOLED_BROWSERS) {
     const oldestKey = browserPool.keys().next().value;
@@ -58,7 +49,6 @@ async function evictExcessBrowsers(): Promise<void> {
   }
 }
 
-/** Gets or launches the pooled browser process for this proxy identity. */
 async function getBrowserForProxy(
   proxy?: ProxyConfig | null,
   headless: boolean = true,
@@ -84,8 +74,7 @@ async function getBrowserForProxy(
   const launchPromise = (async () => {
     const launchOptions: Record<string, unknown> = {
       headless,
-      // Launching without this switch keeps Chromium from deriving its automation state
-      // before the injected page script runs.
+      // Omit --enable-automation so Chromium doesn't expose automation state before page scripts run.
       ignoreDefaultArgs: ['--enable-automation'],
       args: ['--disable-blink-features=AutomationControlled', '--disable-infobars'],
     };
@@ -117,7 +106,6 @@ async function getBrowserForProxy(
   }
 }
 
-/** Creates a fresh per-request context carrying the current fingerprint. */
 async function createContext(
   browserInstance: Browser,
   fingerprint: BrowserFingerprint,
@@ -133,11 +121,7 @@ async function createContext(
   });
 }
 
-/**
- * Playwright has no stealth plugin equivalent, and a context-level userAgent does not
- * update the client hints Chromium sends. CDP's override sets the UA, platform, and
- * Sec-CH-UA* metadata together so the challenge script cannot spot the mismatch.
- */
+// Context-level userAgent doesn't update Chromium client hints; override via CDP to match.
 async function applyClientHints(page: Page, fingerprint: BrowserFingerprint): Promise<void> {
   try {
     const client = await page.context().newCDPSession(page);
@@ -163,8 +147,7 @@ async function applySession(
   session: Session,
   targetUrl: string,
 ): Promise<void> {
-  // Scoped to the visited host: sessions are keyed by proxy and shared across sources, so
-  // an unfiltered jar would leak another source's cookies.
+  // Scope session cookies to target host so proxy-shared jars don't leak across sources.
   const scoped = session.cookies?.length ? cookiesForUrl(session.cookies, targetUrl) : [];
   if (scoped.length) {
     const playwrightCookies = scoped.map((c) => ({
@@ -181,10 +164,6 @@ async function applySession(
   }
 }
 
-/**
- * Detects challenge pages. A plain "Access Denied" page is also waited out, but that phrase
- * is not a Cloudflare signature, so it stays out of CLOUDFLARE_PATTERNS (shared with sourceError.ts).
- */
 function isChallengePage(html: string): boolean {
   return matchesAny(CLOUDFLARE_PATTERNS, html) || /access\s*denied/i.test(html);
 }
@@ -236,7 +215,6 @@ export async function fetchHtmlWithPlaywright(
       await page.context().addCookies(clearanceCookies);
     }
 
-    // Apply client hints and page-level fingerprint patches before navigation.
     await applyClientHints(page, effectiveFingerprint);
     await applyFingerprintScripts(page, effectiveFingerprint);
 
@@ -263,7 +241,6 @@ export async function fetchHtmlWithPlaywright(
       }
     }
 
-    // Short settle delay for dynamic content.
     await page.waitForTimeout(1000);
 
     html = await page.content();
@@ -297,7 +274,6 @@ export async function fetchHtmlWithPlaywright(
 
     return { html, cookies, solved };
   } finally {
-    // Closing the context also closes its pages; the pooled browser stays open for reuse.
     try {
       await ctx.close();
     } catch {

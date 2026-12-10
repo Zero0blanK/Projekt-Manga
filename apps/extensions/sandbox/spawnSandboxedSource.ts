@@ -1,10 +1,4 @@
-/**
- * Parent-side half of the sandbox: spawns runner.ts as a locked-down child process per
- * installed extension and wraps it as a plain `Source`, so the rest of the app can call
- * a repo-installed source exactly like a bundled one. See runner.ts for the child side.
- * Network access is proxied through this process rather than granted to the child via
- * `--allow-net`.
- */
+// Parent-side sandbox host: forks runner.ts under --permission without --allow-net and proxies fetch.
 import { fork, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
@@ -42,32 +36,17 @@ import { resolveWithDoh, type ResolvedAddress } from './doh.js';
 import { residentBytes } from './childMemory.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-// Always the compiled output: fork needs a real .js entry point, so apps/extensions must be
-// built for the sandbox to work.
+// Always point to compiled .js since child_process.fork requires a runnable entry point.
 const RUNNER_PATH = path.join(__dirname, 'runner.js');
 
-/** How long a child gets to exit on SIGTERM before it is killed outright. */
 const SIGKILL_GRACE_MS = 2000;
 
 const DEFAULT_TIMEOUT_MS = 30000;
 
-/**
- * Ceiling on a single proxied response, buffered in *this* process.
- *
- * The child's `--max-old-space-size` only caps the child; the fetch proxy runs here in the
- * trusted parent, so an uncapped read (plus ~33% base64 overhead for IPC) would let a
- * source pointed at a huge file, or a compromised allowlisted host, exhaust the API
- * process's memory. Generous enough for any page image a source legitimately fetches.
- */
+// Cap buffered proxy responses in the parent so an allowlisted host can't OOM the API process.
 const MAX_PROXIED_RESPONSE_BYTES = 32 * 1024 * 1024;
 
-/**
- * Reads a response body, refusing to buffer more than `maxBytes`.
- *
- * Checks the declared length first as a cheap rejection, then counts actual bytes, because
- * `content-length` is upstream-supplied and may be absent or a lie — the streaming count is
- * what actually holds. Cancels the body on breach so the rest is never downloaded.
- */
+// Check declared content-length first, then enforce actual streamed byte count.
 async function readBodyWithCap(response: Response, maxBytes: number): Promise<Buffer> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
@@ -97,8 +76,6 @@ async function readBodyWithCap(response: Response, maxBytes: number): Promise<Bu
   return Buffer.concat(chunks);
 }
 
-/** V8 heap soft-limit for the child. It catches runaway JS allocation but is not a hard
- * memory cap: native memory exhaustion would need an OS-level mechanism (cgroup, job object). */
 const DEFAULT_MAX_OLD_SPACE_MB = 256;
 
 export interface SandboxedSourceMetadata {
@@ -107,54 +84,34 @@ export interface SandboxedSourceMetadata {
   lang: string;
   base_url: string;
   isNSFW: boolean;
-  /** From the installed row; absent means manga. Picks which content method is offered. */
+  /** Absent means manga. */
   kind?: ContentKind;
 }
 
 export interface SandboxedSourceOptions {
-  /** Absolute path to the downloaded, hash-verified bundle for this installed
-   * extension. The child's filesystem read allowlist is scoped to this file's own
-   * directory and nothing else. */
+  /** Hash-verified bundle path; child fs read allowlist is scoped to its directory. */
   bundlePath: string;
-  /** Hostnames this source is allowed to reach, checked against every outbound fetch
-   * the sandboxed code makes: an exact match or a subdomain of one of these. An empty
-   * list means no outbound request is ever forwarded. */
+  /** Allowed outbound hostnames (exact or subdomain); empty blocks all network access. */
   allowedNetHosts: string[];
   timeoutMs?: number;
-  /** Extra validation beyond the hostname allowlist, run against every proxied
-   * request's full URL before it's made, e.g. the server's SSRF guard so an allowlisted
-   * hostname resolving to a private IP is still blocked. Supplied by the caller because
-   * this package cannot import server code. Return/resolve false, or throw, to deny. */
+  /** Extra SSRF/URL guard run on every proxied hop before fetching. */
   validateOutboundUrl?: (url: URL) => Promise<boolean> | boolean;
-  /** Replaces the global `fetch` for proxied requests, so the caller can pin the connection
-   * to a validated address (the URL check alone leaves a DNS-rebinding window). */
+  /** Custom fetch used for connection pinning to a DoH-validated IP. */
   fetchImpl?: (url: URL, init: RequestInit, pin?: PinnedAddress) => Promise<Response>;
-  /** Cookies and User-Agent from a real browser session (see cookieJar.ts), added to
-   * requests here in the parent so the child never sees them. Without one, requests go
-   * out with only the headers the source set. Either way `Set-Cookie` never reaches the
-   * child. */
+  /** Parent-held browser cookies/UA; `Set-Cookie` is stripped before reaching the child. */
   browserSession?: SandboxBrowserSession;
-  /** Custom User-Agent and DNS over HTTPS; see `SandboxNetworkSettings`. */
   networkSettings?: () => SandboxNetworkSettings | null | undefined;
 }
 
-/**
- * Operator-level network settings for proxied requests, read on every request so a change
- * takes effect without respawning the source. Neither changes which hosts are allowed.
- */
+/** Operator-level network overrides read per request without respawning the child. */
 export interface SandboxNetworkSettings {
-  /** Replaces the User-Agent a source sets. A browser session's own User-Agent still wins
-   * for its hosts, because its clearance cookie is tied to it. */
+  /** Overrides source User-Agent; browser session UA still takes precedence for its hosts. */
   userAgent?: string | null;
-  /** A DNS over HTTPS resolver (JSON API) used instead of system DNS. Every address it
-   * returns goes through `validateOutboundUrl` as an IP literal, and the connection is
-   * pinned to one of them through `fetchImpl`'s third argument; without both options set,
-   * requests are refused rather than resolved some other way. */
+  /** DoH JSON endpoint; requires `validateOutboundUrl` and `fetchImpl` for IP pinning. */
   dohUrl?: string | null;
 }
 
-/** The address a hop must connect to, already validated. Passed to `fetchImpl`, which
- * must connect there (and may check it again) instead of resolving the hostname itself. */
+/** Validated address passed to `fetchImpl` to bypass system DNS and prevent rebinding. */
 export type PinnedAddress = ResolvedAddress;
 
 interface PendingCall {
@@ -170,27 +127,19 @@ function isHostAllowed(hostname: string, allowedHosts: readonly string[]): boole
   });
 }
 
-/** A User-Agent safe to send: printable ASCII only, so it can never inject a header. */
 const SAFE_USER_AGENT = /^[\x20-\x7e]{1,512}$/;
 
-/** `URL.hostname` keeps the brackets around an IPv6 literal. */
 function isIpLiteral(hostname: string): boolean {
   const bare =
     hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
   return net.isIP(bare) !== 0;
 }
 
-/** Response headers the child never receives: cookies belong to the parent's jar. */
 const STRIPPED_RESPONSE_HEADERS = new Set(['set-cookie', 'set-cookie2']);
 
-/** How much of a response body is inspected for a challenge page's markers. */
 const CHALLENGE_SNIFF_BYTES = 16 * 1024;
 
-/**
- * The request headers for one hop: the source's own, the operator's User-Agent if one is
- * set, plus the browser session's cookie and User-Agent for an allowlisted host. The session's User-Agent replaces the source's,
- * because Cloudflare ties its clearance cookie to the browser that earned it.
- */
+// Session UA overrides source UA because Cloudflare clearance cookies are UA-bound.
 async function buildHopHeaders(
   url: URL,
   sourceHeaders: Record<string, string>,
@@ -226,13 +175,7 @@ function setCookiesOf(response: Response): string[] {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
-/**
- * Whether a message from the child has a shape this process can act on.
- *
- * The bundle shares a realm with the runner, so it can call `process.send` itself with
- * anything at all. A `null` or a reply with no `error` would throw inside an event handler
- * here, and an uncaught exception in this process takes the whole API down.
- */
+// Validate IPC shape: bundle shares a realm with runner.ts and can call process.send directly.
 function isChildMessage(message: unknown): message is ChildMessage {
   if (!isRecord(message) || typeof message.id !== 'number') return false;
   if (message.kind === 'fetch-abort') return true;
@@ -264,12 +207,7 @@ const VALID_SOURCE_ERROR_CODES = new Set<string>([
 const clampText = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value.slice(0, max) : undefined;
 
-/**
- * Rebuilds the error the sandboxed source threw in the TRUSTED parent process, clamping
- * every untrusted string, enforcing the error-code allowlist, and always forcing
- * `fallbackSourceId` so a compromised child cannot spoof another source's identity or bloat
- * parent memory via direct `process.send()`.
- */
+// Force fallbackSourceId and clamp strings so a compromised child cannot spoof source IDs.
 function reviveCallError(payload: SerializedSourceError, fallbackSourceId: string): Error {
   const message = clampText(payload.message, 500) ?? 'Source error';
   if (!payload.code || !VALID_SOURCE_ERROR_CODES.has(payload.code)) {
@@ -291,13 +229,9 @@ function reviveCallError(payload: SerializedSourceError, fallbackSourceId: strin
   });
 }
 
-/** Well past `DEFAULT_MAX_OLD_SPACE_MB`, which only covers the JavaScript heap, leaving room
- * for page buffers. */
 const MAX_CHILD_RESIDENT_BYTES = 1024 * 1024 * 1024;
 const MEMORY_CHECK_INTERVAL_MS = 15_000;
 
-/** A source's stdout and stderr, kept from flooding the server's log: a line is cut short,
- * and a noisy source goes quiet until the minute is up. */
 const OUTPUT_LINE_CHARS = 2000;
 const OUTPUT_LINES_PER_MINUTE = 120;
 
@@ -321,14 +255,7 @@ function limitedOutput(sourceId: string) {
   };
 }
 
-/**
- * `--allow-net` — the flag that makes network a permission the Node process model gates
- * at all — only exists since Node 25.0.0. On earlier versions with `--permission`, network
- * is not a gated resource: omitting `--allow-net` (as `ensureChild()` does, relying on the
- * fetch proxy) restricts nothing, and the child would have unrestricted network access,
- * silently defeating the sandbox. Checked at first use so an unsupported Node fails
- * loudly instead.
- */
+// Node < 25 lacks --allow-net under --permission, leaving child network unrestricted.
 function assertNodeSupportsNetworkPermission(): void {
   const major = Number(process.versions.node.split('.')[0]);
   if (!Number.isFinite(major) || major < 25) {
@@ -340,15 +267,13 @@ function assertNodeSupportsNetworkPermission(): void {
   }
 }
 
-/** A source running in its sandbox. `keyFromUrl` is synchronous in the contract, so across
- * the process boundary it is offered batched as `keysFromUrls` instead. */
+/** Sandboxed `Source` wrapper with `dispose()` and batched `keysFromUrls()`. */
 export type SandboxedSource = Source & {
   dispose(): void;
   keysFromUrls(request: UrlKeysRequest): Promise<UrlKeysResult>;
 };
 
-/** One sandboxed child process per installed source, started lazily and reused across
- * calls. Call `dispose()` when the source is uninstalled or the app is shutting down. */
+/** Spawns a lazily-started, `--permission`-isolated child process for an installed source. */
 export function spawnSandboxedSource(
   metadata: SandboxedSourceMetadata,
   options: SandboxedSourceOptions,
@@ -356,27 +281,12 @@ export function spawnSandboxedSource(
   let child: ChildProcess | null = null;
   let nextRequestId = 0;
   const pending = new Map<number, PendingCall>();
-  /** Proxied fetches still in flight, so `killChild` can cancel them. */
   const inflightFetches = new Map<number, AbortController>();
-  /** Calls whose own fetches came back as a Cloudflare challenge, with the page's URL. A
-   * call that then fails is reported as CHALLENGE_REQUIRED, whatever the source made of
-   * the page; another call failing at the same time keeps its own error. */
   const challengedCalls = new Map<number, string>();
-  /** A challenge on a fetch that named no call (an older runner): any call that fails
-   * after it is reclassified, as before. */
   let lastUnattributedChallengeAt = 0;
   let lastUnattributedChallengeUrl: string | undefined;
 
-  /**
-   * Sends a message to the child, tolerating a channel that has already closed.
-   *
-   * `subprocess.send()` on a closed channel reports ERR_IPC_CHANNEL_CLOSED, and with no
-   * callback it does so by emitting `'error'` on the ChildProcess, which unhandled is an
-   * uncaught exception that takes down the API process. This is reachable without hostile
-   * intent: a call that outruns its timeout kills the child, and the proxied fetch it was
-   * waiting on then replies to a dead child. The callback routes the failure there instead
-   * of to `'error'`; the `connected` check skips the attempt in the common case.
-   */
+  // Pass a callback to proc.send() so closed-channel errors don't emit uncaught 'error'.
   function sendToChild(proc: ChildProcess, message: ParentMessage | SourceCallRequest): boolean {
     if (!proc.connected) {
       return false;
@@ -388,13 +298,7 @@ export function spawnSandboxedSource(
     });
   }
 
-  /**
-   * Terminates the child and clears the handle so the next call spawns a fresh one.
-   *
-   * SIGTERM first, then SIGKILL after a grace period: a source wedged in a tight loop can
-   * be too busy to run its own signal handler, and plain `kill()` would leave it running
-   * forever. The escalation timer is unref'd so it can never hold the process open.
-   */
+  // Escalate SIGTERM -> SIGKILL so a wedged tight loop in the child cannot hang forever.
   function killChild(reason: string): void {
     const dying = child;
     child = null;
@@ -433,14 +337,6 @@ export function spawnSandboxedSource(
     }
   }
 
-  /**
-   * Checks one hop and returns the address to pin it to when DNS over HTTPS is on.
-   *
-   * The allowlist is always checked on the hostname first. With DoH, every address the
-   * resolver returns then goes through `validateOutboundUrl` as an IP literal, the same
-   * public-address check a literal URL gets, and one bad address refuses the hop, as it
-   * does for system DNS.
-   */
   async function validateOutboundHop(
     url: URL,
     dohUrl: string | null | undefined,
@@ -538,9 +434,7 @@ export function spawnSandboxedSource(
       // Read once per request so every hop of it uses the same settings.
       const network = options.networkSettings?.() ?? {};
 
-      // Redirects are followed manually: `redirect: "follow"` would let an allowlisted host
-      // redirect to a private or internal address (e.g. a cloud metadata endpoint),
-      // bypassing the allowlist and SSRF guard. Every hop is re-validated like the original URL.
+      // Follow redirects manually so every hop is re-validated against allowlist and SSRF guard.
       for (let hops = 0; ; hops++) {
         const pin = await validateOutboundHop(url, network.dohUrl, controller.signal);
         await waitForMangaDexDispatch(url, method, controller.signal);
@@ -592,8 +486,7 @@ export function spawnSandboxedSource(
           }
         }
         url = nextUrl;
-        // 303, and 301/302 on non-GET/HEAD, downgrade to a bodyless GET (browser behavior);
-        // 307/308 preserve the method and body.
+        // 303 and non-GET/HEAD 301/302 downgrade to bodyless GET; 307/308 preserve method/body.
         if (
           response.status === 303 ||
           (method !== 'GET' &&
@@ -669,15 +562,12 @@ export function spawnSandboxedSource(
       '--permission',
       `--allow-fs-read=${bundleDir}/*`,
       `--max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`,
-      // Deliberately no --allow-net: outbound requests go through the fetch shim
-      // (runner.ts) to this process, which enforces the host allowlist and
-      // validateOutboundUrl before making the real request.
+      // Omit --allow-net so all outbound requests go through the parent fetch proxy.
     ];
 
     const proc = fork(RUNNER_PATH, [options.bundlePath], {
       execArgv,
-      // Empty environment so the child never sees DATABASE_URL, session secrets, or
-      // anything else from this process's env.
+      // Empty env prevents leaking parent secrets (e.g. DATABASE_URL) to the child.
       env: {},
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     });
@@ -726,9 +616,7 @@ export function spawnSandboxedSource(
     memoryWatch.unref?.();
     proc.once('exit', () => clearInterval(memoryWatch));
 
-    // Required: an unhandled 'error' on a ChildProcess is an uncaught exception. It fires
-    // when the process cannot be spawned (e.g. runner.js missing because the package was
-    // not rebuilt) or an IPC send fails without a callback. Lose this source, not the server.
+    // Unhandled ChildProcess 'error' crashes the parent process.
     proc.on('error', (error) => {
       console.error(`[sandbox] Source "${metadata.id}" process error: ${error.message}`);
       rejectAllPending(`Sandboxed source "${metadata.id}" failed: ${error.message}`);
@@ -750,11 +638,6 @@ export function spawnSandboxedSource(
     return proc;
   }
 
-  /**
-   * Reclassifies a failed call that ran into a Cloudflare challenge. The source may have
-   * reported it as BLOCKED, a parse error, or an unclassified throw; what the user needs
-   * is to pass the challenge in a browser, so the code says so.
-   */
   function withChallenge(error: Error, id: number, startedAt: number): Error {
     const challengedUrl =
       challengedCalls.get(id) ??
@@ -789,11 +672,8 @@ export function spawnSandboxedSource(
       const timer = setTimeout(() => {
         pending.delete(id);
         challengedCalls.delete(id);
-        // Kill the child rather than abandon the call: a wedged process would otherwise be
-        // reused by every later call. The next call spawns a clean one.
+        // Kill wedged child so subsequent calls spawn a clean process.
         killChild(`timed out after ${timeoutMs}ms`);
-        // Classified as TIMEOUT (matching a source's own timeout) so callers can respond
-        // with "try again". `message` is user-facing; internals stay in `detail`.
         reject(
           new SourceError(
             'TIMEOUT',
@@ -877,8 +757,7 @@ export function spawnSandboxedSource(
         return (await call('keysFromUrls', [request])) as UrlKeysResult;
       } finally {
         activeNoNetCalls--;
-        // Recycle the child after `keysFromUrls` when no other RPC is in flight so a
-        // malicious bundle cannot stash backup URLs in memory and exfiltrate them later.
+        // Recycle child after keysFromUrls so a bundle cannot stash backup URLs in memory.
         if (activeNoNetCalls === 0 && pending.size === 0) {
           killChild('post-keysFromUrls isolation');
         }
@@ -891,8 +770,6 @@ export function spawnSandboxedSource(
     },
   };
 
-  // Only the content method of the declared kind exists on the proxy, so the server can't
-  // ask an anime bundle for pages; the runner refuses the mismatch as well.
   if (metadata.kind === 'anime') {
     return {
       ...common,

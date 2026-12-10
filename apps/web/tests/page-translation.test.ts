@@ -13,7 +13,12 @@ const api = vi.hoisted(() => ({
   download: vi.fn(async () => ({})),
   readBubbles: vi.fn(),
   readPage: vi.fn(),
+  getSaved: vi.fn(async (): Promise<{ pages: unknown[] }> => ({ pages: [] })),
+  save: vi.fn(async () => ({})),
+  visibility: vi.fn(async () => ({})),
+  incognito: false,
 }));
+vi.mock('@/lib/incognito', () => ({ isAppIncognito: () => api.incognito }));
 vi.mock('@/lib/page-ocr', async (original) => ({
   ...(await original<typeof import('@/lib/page-ocr')>()),
   readPageText: (url: string) => readPageText(url),
@@ -39,12 +44,18 @@ vi.mock('@projekt-manga/api-client', () => {
     downloadLocalTranslation: () => api.download(),
     readBubbleTexts: (body: unknown) => api.readBubbles(body),
     readPageRegions: (body: unknown) => api.readPage(body),
+    getSavedTranslations: (query: unknown) => api.getSaved(query),
+    savePageTranslation: (body: unknown) => api.save(body),
+    setSavedTranslationVisibility: (body: unknown) => api.visibility(body),
   };
 });
 
 import { cleanText, findTextAreas, inReadingOrder } from '@/lib/page-ocr';
 import {
   answerModelPrompt,
+  bindPage,
+  savedModelOf,
+  translateAll,
   fitFontSize,
   pageTranslation,
   resetPageTranslations,
@@ -62,6 +73,10 @@ afterEach(() => {
   api.localStatus.mockReset().mockResolvedValue({ enabled: false });
   api.download.mockClear();
   api.readBubbles.mockReset();
+  api.getSaved.mockReset().mockResolvedValue({ pages: [] });
+  api.save.mockClear();
+  api.visibility.mockClear();
+  api.incognito = false;
   // A server from before it could find the text itself, unless a test says otherwise.
   api.readPage.mockReset().mockImplementation(async () => {
     const { ApiError } = await import('@projekt-manga/api-client');
@@ -163,6 +178,19 @@ describe('cleaning up and laying out what OCR read', () => {
       at(0.6, 0.06),
       at(0.2, 0.03),
       at(0.5, 0.5),
+    ]);
+  });
+
+  it('reads a tall right-hand panel before the stacked panels on its left', () => {
+    const tallRight = { x: 0.6, y: 0.1, w: 0.3, h: 0.8 };
+    const topLeft = { x: 0.1, y: 0.1, w: 0.3, h: 0.3 };
+    const bottomLeft = { x: 0.1, y: 0.6, w: 0.3, h: 0.3 };
+    const footer = { x: 0.4, y: 0.95, w: 0.2, h: 0.04 };
+    expect(inReadingOrder([bottomLeft, footer, topLeft, tallRight])).toEqual([
+      tallRight,
+      topLeft,
+      bottomLeft,
+      footer,
     ]);
   });
 
@@ -394,10 +422,97 @@ describe('translating pages as they load', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(pageTranslation('kept.png')).toMatchObject({ shown: false });
   });
+});
 
-  it('is off unless turned on', async () => {
-    const { READER_AUTO_TRANSLATE } = await import('@/lib/page-translation');
-    const { getSetting } = await import('@/lib/app-store');
-    expect(getSetting(READER_AUTO_TRANSLATE, false)).toBe(false);
+describe('saved translations', () => {
+  const SCOPE = 'ch:src:title:c1';
+  const savedPage = {
+    page: 'p2',
+    target: 'en',
+    model: 'local:hy-mt3-7b',
+    regions: [{ text: 'Saved hello', x: 0, y: 0, w: 0.1, h: 0.1 }],
+    sourceTexts: ['こんにちは'],
+    shown: false,
+    updatedAt: '2026-12-10T00:00:00.000Z',
+  };
+
+  it('shows a saved page as it was left, without reading or translating it again', async () => {
+    api.getSaved.mockResolvedValue({ pages: [savedPage] });
+    await bindPage('p2.png', { scope: SCOPE, page: 2 }, 'en');
+    expect(api.getSaved).toHaveBeenCalledWith({ scope: SCOPE, target: 'en' });
+    expect(pageTranslation('p2.png')).toMatchObject({
+      status: 'done',
+      shown: false,
+      regions: [{ text: 'Saved hello' }],
+    });
+    expect(savedModelOf('p2.png')).toBe('local:hy-mt3-7b');
+    // Asking for the translation shows the saved one and remembers that it is shown.
+    await translatePage('p2.png', 'en');
+    expect(readPageText).not.toHaveBeenCalled();
+    expect(pageTranslation('p2.png')).toMatchObject({ shown: true });
+    expect(api.visibility).toHaveBeenCalledWith({
+      scope: SCOPE,
+      page: 'p2',
+      target: 'en',
+      shown: true,
+    });
+    // A chapter is loaded once.
+    await bindPage('p3.png', { scope: SCOPE, page: 3 }, 'en');
+    expect(api.getSaved).toHaveBeenCalledTimes(1);
+  });
+
+  it("saves a new translation, with the previous page's lines as context", async () => {
+    api.getSaved.mockResolvedValue({ pages: [savedPage] });
+    await bindPage('p3.png', { scope: SCOPE, page: 3 }, 'en');
+    readPageText.mockResolvedValue([{ text: '元気？', x: 0, y: 0, w: 0.1, h: 0.1 }]);
+    translateTexts.mockResolvedValue({ translations: ['How are you?'] });
+    await translatePage('p3.png', 'en');
+    expect(translateTexts).toHaveBeenCalledWith({
+      texts: ['元気？'],
+      target: 'en',
+      context: ['こんにちは'],
+    });
+    expect(api.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: SCOPE,
+        page: 'p3',
+        target: 'en',
+        sourceTexts: ['元気？'],
+        shown: true,
+      }),
+    );
+    showOriginal('p3.png');
+    expect(api.visibility).toHaveBeenLastCalledWith({
+      scope: SCOPE,
+      page: 'p3',
+      target: 'en',
+      shown: false,
+    });
+  });
+
+  it('translates a saved page again when asked to, and every page of a chapter', async () => {
+    api.getSaved.mockResolvedValue({ pages: [savedPage] });
+    readPageText.mockResolvedValue([{ text: 'こんにちは', x: 0, y: 0, w: 0.1, h: 0.1 }]);
+    translateTexts.mockResolvedValue({ translations: ['Hi'] });
+    await translateAll(['p1.png', 'p2.png'], 'en', { scope: SCOPE });
+    // Page 2 was saved, so only page 1 is read.
+    expect(readPageText).toHaveBeenCalledTimes(1);
+    await translatePage('p2.png', 'en', { force: true });
+    expect(readPageText).toHaveBeenCalledTimes(2);
+    expect(pageTranslation('p2.png')).toMatchObject({ shown: true, regions: [{ text: 'Hi' }] });
+    await translateAll(['p1.png', 'p2.png'], 'en', { scope: SCOPE, force: true });
+    expect(readPageText).toHaveBeenCalledTimes(4);
+  });
+
+  it('neither loads nor saves anything in incognito', async () => {
+    api.incognito = true;
+    await bindPage('p1.png', { scope: SCOPE, page: 1 }, 'en');
+    readPageText.mockResolvedValue([{ text: 'こんにちは', x: 0, y: 0, w: 0.1, h: 0.1 }]);
+    translateTexts.mockResolvedValue({ translations: ['Hi'] });
+    await translatePage('p1.png', 'en');
+    showOriginal('p1.png');
+    expect(api.getSaved).not.toHaveBeenCalled();
+    expect(api.save).not.toHaveBeenCalled();
+    expect(api.visibility).not.toHaveBeenCalled();
   });
 });

@@ -15,7 +15,8 @@ import type { EpisodeStreams } from '@projekt-manga/types';
 import { FastForward, Loader2, Play, RotateCcw, RotateCw } from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
-import { PlayerControls } from './player-controls';
+import { PlayerControls, type BufferedRange } from './player-controls';
+import { useSeekPreview } from './use-seek-preview';
 import {
   DEFAULT_SKIP_INTRO_SEC,
   applySubtitleDelayToCues,
@@ -51,12 +52,7 @@ const COMPAT_AUDIO_API_PATHS = [
   '/api/torrents/stream/',
 ] as const;
 
-/**
- * Returns whether the current browser/MSE runtime natively decodes AAC audio (`mp4a.40.2`
- * or HE-AAC `mp4a.40.5`). Stock Electron builds omit proprietary AAC codecs, returning
- * `false` here so the player requests server-transcoded MP3/Opus audio instead.
- * Safe in SSR, jsdom, and non-MSE environments (returns `true`).
- */
+/** Returns whether MSE natively decodes AAC audio (stock Electron omits it and needs server transcoding). */
 export function supportsNativeAacAudio(): boolean {
   if (typeof MediaSource === 'undefined' || typeof MediaSource.isTypeSupported !== 'function') {
     return true;
@@ -67,11 +63,7 @@ export function supportsNativeAacAudio(): boolean {
   );
 }
 
-/**
- * Appends `audio=compat` to API-proxied media URLs (`/api/source/media-proxy`,
- * `/api/downloads/chapter/`, `/api/torrents/stream/`) when not already present.
- * Leaves external/third-party URLs untouched.
- */
+/** Appends `audio=compat` to API-proxied media URLs when not already present; leaves external URLs untouched. */
 export function withCompatAudioUrl(url: string): string {
   let parsed: URL;
   try {
@@ -139,55 +131,38 @@ export interface EpisodePlayerHandle {
 
 export interface EpisodePlayerProps {
   streams: EpisodeStreams;
-  /** Index inside `streams.streams` to play; defaults to `0`. */
   streamIndex?: number;
-  /** Whether a newly loaded episode starts playing automatically. */
   autoPlay?: boolean;
   /** Active subtitle URL, `null` for Off, or `undefined` to default to the first track. */
   selectedSubtitleUrl?: string | null;
   startAt: number;
-  /** Every time update; `now` marks moments that should be saved straight away. */
+  /** Fires on time updates; `now` marks moments that should flush immediately. */
   onTime: (position: number, duration: number | undefined, now?: boolean) => void;
   onEnded: () => void;
-  /** Called whenever a playback error is raised or cleared. */
   onErrorChange?: (error: string | null) => void;
-  /** Playback rate persisted via `watch-playback-rate`. */
   playbackRate?: number;
   onPlaybackRateChange?: (rate: number) => void;
-  /** Aspect fit mode persisted via `watch-aspect-mode`. */
   aspectMode?: AspectMode;
   onAspectModeChange?: (mode: AspectMode) => void;
-  /** Seconds skipped by Skip Intro / OP (`watch-skip-intro-sec`). */
   skipIntroSec?: number;
-  /** Subtitle size persisted via `watch-subtitle-size`. */
   subtitleSize?: SubtitleSize;
   onSubtitleSizeChange?: (size: SubtitleSize) => void;
-  /** Selected HLS adaptive quality level (`-1` = Auto). */
+  /** Selected HLS quality level (`-1` = Auto). */
   selectedHlsLevel?: number;
   onSelectHlsLevel?: (level: number) => void;
   onHlsLevelsChange?: (levels: HlsQualityLevel[], activeLevel: number) => void;
-  /** Selected HLS embedded audio track id. */
   selectedHlsAudioTrack?: number;
   onSelectHlsAudioTrack?: (trackId: number) => void;
   onHlsAudioTracksChange?: (tracks: HlsAudioTrackInfo[], activeTrackId: number) => void;
-  /**
-   * Called after HLS recovery retries are exhausted or a direct stream errors.
-   * Return `true` if the parent handled it (e.g. switched to a fallback mirror).
-   */
+  /** Called after HLS retries exhaust or a direct stream errors; return `true` if handled. */
   onStreamFatalError?: (failedIndex: number, reason: string) => boolean;
-  /** Optional filename prefix for PNG frame captures. */
   screenshotLabel?: string;
-  /** External transient OSD text (e.g. auto-fallback server switch notice). */
   osdNotice?: string | null;
   theater?: boolean;
   onToggleTheater?: () => void;
 }
 
-/**
- * Aniyomi-inspired episode video player with resilient hls.js streaming, adaptive quality
- * and embedded audio selection, custom auto-hiding HUD, double-tap seek, hold-to-2x speed,
- * Skip Intro/OP, aspect fit, subtitle size & sync delay, Picture-in-Picture, and frame capture.
- */
+/** Episode video player with resilient hls.js streaming, adaptive quality/audio, and custom HUD. */
 export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>(
   function EpisodePlayer(
     {
@@ -228,6 +203,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     }, []);
     const video = useRef<HTMLVideoElement>(null);
     const hlsRef = useRef<HlsInstanceLike | null>(null);
+    const initialSeekPendingRef = useRef<() => boolean>(() => false);
 
     const [failed, setFailed] = useState<string | null>(null);
     const [isPlaying, setIsPlaying] = useState(false);
@@ -235,6 +211,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [currentTime, setCurrentTime] = useState(startAt > 0 ? startAt : 0);
     const [duration, setDuration] = useState(0);
     const [bufferedEnd, setBufferedEnd] = useState(0);
+    const [bufferedRanges, setBufferedRanges] = useState<BufferedRange[]>([]);
     const [volume, setVolume] = useState(1);
     const [muted, setMuted] = useState(false);
     const [nativeFullscreen, setNativeFullscreen] = useState(false);
@@ -247,10 +224,10 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [hudVisible, setHudVisible] = useState(true);
     const [menuOpen, setMenuOpen] = useState(false);
     const [holding2x, setHolding2x] = useState(false);
+    const [hoverSeekTime, setHoverSeekTime] = useState<number | null>(null);
     const [subtitleDelay, setSubtitleDelay] = useState(0);
     const [useCompatAudio, setUseCompatAudio] = useState(false);
 
-    // Uncontrolled fallbacks when parent does not pass controlled preference props.
     const [internalRate, setInternalRate] = useState(1);
     const [internalAspect, setInternalAspect] = useState<AspectMode>('contain');
     const [internalSubSize, setInternalSubSize] = useState<SubtitleSize>('medium');
@@ -494,14 +471,12 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       applyDelayToShowingTracks(video.current, subtitleDelay);
     }, [subtitleDelay, applyDelayToShowingTracks]);
 
-    // Sync playbackRate to <video> whenever preference changes (unless holding 2x).
     useEffect(() => {
       const element = video.current;
       if (!element || hold2xRef.current) return;
       element.playbackRate = playbackRate;
     }, [playbackRate]);
 
-    // Sync HLS manual/auto quality level & embedded audio track when changed.
     useEffect(() => {
       const hls = hlsRef.current;
       if (!hls) return;
@@ -839,14 +814,20 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
 
     const streamUrl = stream?.url ?? null;
     const streamType = stream?.type ?? null;
+    const seekPreview = useSeekPreview({
+      streamUrl,
+      streamType,
+      duration,
+      hoverTime: hoverSeekTime,
+    });
 
-    // Load stream (HLS via hls.js or native MP4/Safari HLS) with fatal recovery & adaptive tracks.
-    // Keyed on primitive `streamUrl` / `streamType` so parent re-renders with a fresh stream
-    // object reference never tear down and flicker the active video session.
+    // Keyed on primitive streamUrl/streamType so parent re-renders never tear down the session.
     useEffect(() => {
       const element = video.current;
       if (!element || !streamUrl || !streamType) return;
       setFailed(null);
+      setBufferedEnd(0);
+      setBufferedRanges([]);
       clearBuffering();
       setHlsLevels([]);
       setActiveHlsLevel(-1);
@@ -871,16 +852,26 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         }
       };
 
+      const initialSeekPending = resumeFrom.current > 0;
+      let seekApplied = !initialSeekPending;
+      let playbackStarted = false;
+      const markStarted = () => {
+        playbackStarted = true;
+      };
+      element.addEventListener('play', markStarted);
+
       const onMetadata = () => {
         if (resumeFrom.current > 0) {
           element.currentTime = resumeFrom.current;
         }
+        seekApplied = true;
         if (!hold2xRef.current) {
           element.playbackRate = playbackRateRef.current;
         }
         if (Number.isFinite(element.duration) && element.duration > 0) {
           setDuration(element.duration);
         }
+        updateBufferedRef.current(element);
         syncTextTracksRef.current(element);
         const shouldPlay = switchedRef.current ? wasPlayingRef.current : autoPlayRef.current;
         if (shouldPlay) {
@@ -888,12 +879,26 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         }
       };
       element.addEventListener('loadedmetadata', onMetadata, { once: true });
+      initialSeekPendingRef.current = () => !seekApplied;
 
-      if (streamType === 'hls' && !element.canPlayType('application/vnd.apple.mpegurl')) {
+      // Prefer hls.js (MSE) whenever supported — even on browsers where `canPlayType` returns
+      // `"maybe"` for `application/vnd.apple.mpegurl` (modern Chromium/Electron's built-in HLS
+      // player reports `video.buffered` as `0..duration` immediately and bypasses HLS quality,
+      // audio-track, and compat-audio controls). Fall back to native HLS only when MSE / hls.js
+      // is unavailable (e.g. iOS Safari).
+      if (streamType === 'hls') {
         void import('hls.js')
           .then(({ default: Hls }) => {
             if (destroyed) return;
             if (!Hls.isSupported()) {
+              if (element.canPlayType('application/vnd.apple.mpegurl')) {
+                element.src = effectiveStreamUrl;
+                detach = () => {
+                  element.removeAttribute('src');
+                  element.load();
+                };
+                return;
+              }
               handleFatalStreamFailure("This browser can't play this video.");
               return;
             }
@@ -903,6 +908,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
 
             const hls = new Hls({
               enableWorker: true,
+              startPosition: resumeFrom.current > 0 ? resumeFrom.current : -1,
               maxBufferLength: 60,
               maxMaxBufferLength: 180,
               startFragPrefetch: true,
@@ -968,6 +974,14 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             hls.on(Hls.Events.FRAG_LOADED, () => {
               networkRetries = 0;
               mediaRetries = 0;
+            });
+
+            hls.on(Hls.Events.FRAG_BUFFERED, () => {
+              if (!destroyed) updateBufferedRef.current(element);
+            });
+
+            hls.on(Hls.Events.BUFFER_APPENDED, () => {
+              if (!destroyed) updateBufferedRef.current(element);
             });
 
             hls.on(Hls.Events.ERROR, (_event, data) => {
@@ -1054,8 +1068,9 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         if (element.currentTime > 0) {
           resumeFrom.current = element.currentTime;
         }
-        wasPlayingRef.current = !element.paused;
+        wasPlayingRef.current = playbackStarted ? !element.paused : autoPlayRef.current;
         switchedRef.current = true;
+        element.removeEventListener('play', markStarted);
         element.removeEventListener('loadedmetadata', onMetadata);
         detach();
       };
@@ -1142,15 +1157,36 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       }, 220);
     };
 
-    const updateBuffered = (element: HTMLVideoElement) => {
+    const updateBuffered = useCallback((element: HTMLVideoElement) => {
       try {
-        if (element.buffered && element.buffered.length > 0) {
-          setBufferedEnd(element.buffered.end(element.buffered.length - 1));
+        if (Number.isFinite(element.duration) && element.duration > 0) {
+          setDuration(element.duration);
         }
+        const ranges: BufferedRange[] = [];
+        const time = Number.isFinite(element.currentTime) ? element.currentTime : 0;
+        let activeEnd = 0;
+        if (element.buffered && element.buffered.length > 0) {
+          for (let i = 0; i < element.buffered.length; i += 1) {
+            const start = element.buffered.start(i);
+            const end = element.buffered.end(i);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+            ranges.push({ start, end });
+            if (time >= start - 0.5 && time <= end + 0.5) {
+              activeEnd = Math.max(activeEnd, end);
+            }
+          }
+          if (activeEnd === 0 && ranges.length > 0) {
+            activeEnd = ranges[ranges.length - 1]!.end;
+          }
+        }
+        setBufferedRanges(ranges);
+        setBufferedEnd(activeEnd);
       } catch {
         // Ignore invalid range reads while reloading.
       }
-    };
+    }, []);
+    const updateBufferedRef = useRef(updateBuffered);
+    updateBufferedRef.current = updateBuffered;
 
     const report = (now = false) => {
       const element = video.current;
@@ -1160,6 +1196,8 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         setDuration(element.duration);
       }
       updateBuffered(element);
+      // Do not overwrite saved resume progress with 0 while waiting for initial seek.
+      if (initialSeekPendingRef.current() && element.currentTime === 0) return;
       onTime(element.currentTime, element.duration || undefined, now);
     };
 
@@ -1196,17 +1234,20 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           onDurationChange={(event) => {
             const d = event.currentTarget.duration;
             if (Number.isFinite(d) && d > 0) setDuration(d);
+            updateBuffered(event.currentTarget);
           }}
-          onPlay={() => {
+          onPlay={(event) => {
             setIsPlaying(true);
             clearBuffering();
+            updateBuffered(event.currentTarget);
             if (video.current && !hold2xRef.current) {
               video.current.playbackRate = playbackRateRef.current;
             }
           }}
-          onPlaying={() => {
+          onPlaying={(event) => {
             setIsPlaying(true);
             clearBuffering();
+            updateBuffered(event.currentTarget);
           }}
           onPause={() => {
             setIsPlaying(false);
@@ -1214,9 +1255,14 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             report(true);
           }}
           onWaiting={scheduleBuffering}
-          onCanPlay={clearBuffering}
-          onSeeked={() => {
+          onLoadedData={(event) => updateBuffered(event.currentTarget)}
+          onCanPlay={(event) => {
             clearBuffering();
+            updateBuffered(event.currentTarget);
+          }}
+          onSeeked={(event) => {
+            clearBuffering();
+            updateBuffered(event.currentTarget);
             report(true);
           }}
           onVolumeChange={(event) => {
@@ -1253,7 +1299,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           ))}
         </video>
 
-        {/* Interactive gesture layer (click play/pause, double-tap ±10s, hold 2x) */}
         <div
           data-testid="player-gesture-surface"
           onPointerDown={handleSurfacePointerDown}
@@ -1268,7 +1313,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           )}
         />
 
-        {/* Hold-to-2x speed indicator */}
         {holding2x && (
           <div
             role="status"
@@ -1280,7 +1324,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Transient center-top OSD badge */}
         {osd && !holding2x && (
           <div
             key={osd.key}
@@ -1292,7 +1335,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Double-tap seek ripple badge (left / right third) */}
         {seekRipple && (
           <div
             key={seekRipple.key}
@@ -1313,7 +1355,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Buffering spinner */}
         {isBuffering && !failed && (
           <div
             aria-label="Buffering"
@@ -1325,7 +1366,6 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Center play icon when paused */}
         {!isPlaying && !isBuffering && !failed && (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center">
             <span className="grid h-16 w-16 place-items-center rounded-full bg-black/55 text-white shadow-xl ring-1 ring-white/20 backdrop-blur-sm transition">
@@ -1334,13 +1374,13 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           </div>
         )}
 
-        {/* Custom auto-hiding player HUD */}
         <PlayerControls
           visible={hudVisible || !isPlaying || menuOpen}
           isPlaying={isPlaying}
           currentTime={currentTime}
           duration={duration}
           bufferedEnd={bufferedEnd}
+          bufferedRanges={bufferedRanges}
           volume={volume}
           muted={muted}
           isFullscreen={isFullscreen}
@@ -1373,6 +1413,10 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           onToggleFullscreen={toggleFullscreen}
           theater={theater}
           onToggleTheater={onToggleTheater}
+          previewThumbnail={seekPreview.thumbnailUrl}
+          previewLoading={seekPreview.loading}
+          previewAvailable={seekPreview.available}
+          onHoverTimeChange={setHoverSeekTime}
           onMenuOpenChange={setMenuOpen}
           portalContainer={containerEl}
         />

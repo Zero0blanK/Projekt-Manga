@@ -32,17 +32,9 @@ import { useContentPrivacy, isAdultSource } from './content-privacy';
 import { sourceLanguageValues, useSourceDisplayLanguage } from '@/lib/source-display-language';
 import { BackLink, PAGE_FRAME, PageHeader } from '@/components/page-shell';
 
-/** The sort filter, when a source exposes one (e.g. MangaDex's "sortBy" select). Sources
- * without it omit the sort row rather than faking options they can't honour. */
 const SORT_FILTER_KEY = 'sortBy';
 
-/**
- * Shared by the Popular and Latest discover pages — same cards, filters, paging, and
- * session-storage state restoration (scroll position, loaded rows, active filters).
- * Only the browsed category, heading/icons, and whether rank badges show differ, so
- * those are the only things the two page components (`discover/popular/client.tsx`,
- * `discover/latest/client.tsx`) pass in.
- */
+/** Shared paginated browse view for Discover Popular and Latest source pages. */
 export function DiscoverBrowsePage({
   browseKey,
   category,
@@ -50,14 +42,10 @@ export function DiscoverBrowsePage({
   defaultTitle,
   showRankBadges = false,
 }: {
-  /** sessionStorage key for this page's browse-state snapshot — must be unique per page. */
   browseKey: string;
-  /** The source-browse category to fetch (e.g. "popular", "latest"). */
   category: string;
   emptyIcon: ComponentType<{ className?: string }>;
-  /** Heading shown when no source-driven sort is active. */
   defaultTitle: string;
-  /** Numbers the first three unfiltered results — only meaningful for a ranking. */
   showRankBadges?: boolean;
 }) {
   const searchParams = useSearchParams();
@@ -96,21 +84,15 @@ export function DiscoverBrowsePage({
     return map;
   }, [library]);
   const requestedSource = searchParams.get('source');
-  // A genre pill on a title's page: that source's titles in the genre. Held until the
-  // source's filters arrive, so a default list isn't fetched only to be replaced.
   const requestedGenre = searchParams.get('genre')?.trim() || null;
   const [pendingGenre, setPendingGenre] = useState<string | null>(requestedGenre);
   const router = useRouter();
 
-  // Restored after mount, never during render: sessionStorage is unavailable on the
-  // server, so reading it inline makes the first client render disagree with the SSR
-  // HTML and React discards the restored state.
+  // Read sessionStorage after mount so initial client render matches SSR HTML.
   const [usableRestore, setUsableRestore] = useState<BrowseSnapshot | null>(null);
   const [restoreChecked, setRestoreChecked] = useState(false);
 
   const [sourceId, setSourceId] = useState<string | null>(requestedSource);
-  // Submitting starts a source-wide search. Scraping on each keystroke would flood the
-  // extension, so typing alone leaves the current result set unchanged.
   const [queryDraft, setQueryDraft] = useState('');
   const [query, setQuery] = useState('');
   const [showFilters, setShowFilters] = useState(false);
@@ -118,13 +100,10 @@ export function DiscoverBrowsePage({
   const [sortValue, setSortValue] = useState<string>('');
   const lastSourceId = useRef<string | null>(sourceId);
 
-  // Restoring belongs to arriving at this page, not to the category or source changing.
   const restoreFor = useLatest({ category, requestedSource, requestedGenre });
   useEffect(() => {
     const { category, requestedSource, requestedGenre } = restoreFor.current;
     const snapshot = readBrowseSnapshot(browseKey, category, requestedSource);
-    // An explicit ?source= is a deliberate navigation and outranks a stale snapshot, and
-    // so does a genre asked for.
     if (
       snapshot &&
       !requestedGenre &&
@@ -141,12 +120,10 @@ export function DiscoverBrowsePage({
     setRestoreChecked(true);
   }, [browseKey, restoreFor]);
 
-  // App Router can retain this component while only the query string changes.
   useEffect(() => {
     if (restoreChecked && requestedSource) setSourceId(requestedSource);
   }, [requestedSource, restoreChecked]);
 
-  // Only when the list changes: a deep link may name a source that isn't in it yet.
   const displaySourceIds = displaySources.map((s) => s.id).join(',');
   const fallbackFor = useLatest({ displaySources, sourceId });
   useEffect(() => {
@@ -174,10 +151,7 @@ export function DiscoverBrowsePage({
     retry: retryFilters,
   } = useSourceFilters(capabilities?.filters ? (active?.id ?? null) : null);
 
-  // A source's filter vocabulary — sort options included — doesn't carry to another.
-  // Seeded with the source we intend to show, not `active?.id`: the source list arrives
-  // asynchronously, so `active` is undefined on the first render and the null → first-source
-  // transition would read as a source *switch* and wipe the filters just restored.
+  // Reset filters only on an actual source switch (lastSourceId avoids wiping restored filters).
   useEffect(() => {
     const current = active?.id ?? null;
     if (current === null || lastSourceId.current === current) return;
@@ -186,9 +160,6 @@ export function DiscoverBrowsePage({
     setSortValue('');
   }, [active?.id]);
 
-  // Once the asked-for source's filters are known: select the genre in them, or else
-  // search for it (many sources match genres in a search too). The genre then leaves the
-  // URL, so coming Back here restores the list as left rather than starting it again.
   const filtersSettled =
     capabilities !== null &&
     capabilities !== undefined &&
@@ -212,8 +183,6 @@ export function DiscoverBrowsePage({
   const sortField = availableFilters.find((f) => f.value === SORT_FILTER_KEY);
   const sortOptions = (sortField?.options ?? []).filter((o) => o.value);
 
-  // Sort is a filter as far as the source is concerned, but it gets its own row in the
-  // UI, so it's merged in here rather than living in the filter panel's values.
   const language = capabilities?.languageFilter
     ? sourceLanguageValues(availableFilters, displayLanguage).language
     : undefined;
@@ -237,7 +206,7 @@ export function DiscoverBrowsePage({
       ? usableRestore
       : null;
 
-  // Identity must be stable, or the hook's restore effect re-fires on every render.
+  // Keep identity stable so useSourceBrowsePaged doesn't re-run its restore effect per render.
   const restoreInitial = useMemo(
     () =>
       restorable
@@ -258,13 +227,12 @@ export function DiscoverBrowsePage({
     hasMore,
     nextCursor,
     loadMoreError,
+    loadMoreStalled,
     retryLoadMore,
     loadMore,
     error,
     retry,
   } = useSourceBrowsePaged(
-    // Held back until the snapshot has been checked, so a default-state fetch can't start
-    // and then be thrown away (or worse, win the race against the restore).
     restoreChecked &&
       !pendingGenre &&
       capabilities &&
@@ -277,18 +245,11 @@ export function DiscoverBrowsePage({
     restoreInitial,
     query,
   );
-  // Only what is rendered is filtered: paging, the title count and scroll restore all
-  // keep working on the full source list.
   const { visible: visibleItems, hidden: hiddenCount } = useVisibleSourceResults(items);
 
-  // Tracked continuously rather than read at unmount: the router scrolls back to the top
-  // as part of navigating away, so by the time the cleanup runs window.scrollY is already
-  // 0 and the saved position is useless.
+  // Track continuously while on this route; Next resets scrollY to 0 before unmount cleanup.
   const lastScrollY = useRef(0);
   useEffect(() => {
-    // Next scrolls the window to the top for the *next* page while this one is still
-    // mounted, with the URL already changed. Recording that would save scrollY 0, so only
-    // scrolls made while this page's own URL is showing count.
     const ownPath = window.location.pathname;
     const onScroll = () => {
       if (window.location.pathname !== ownPath) return;
@@ -299,12 +260,7 @@ export function DiscoverBrowsePage({
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Put the scroll position back once the restored rows exist. Applied on two successive
-  // frames because row heights settle across a few frames (and Next's own scroll
-  // restoration runs in there too) — a single rAF can land before the page is tall enough
-  // to scroll that far, which silently clamps it back to the top.
-  // Do not turn this into a longer retry loop: ongoing programmatic scrolls fight a
-  // reader's wheel, touch, keyboard, or scrollbar movement once they resume browsing.
+  // Two rAF frames let grid row heights settle before scrolling without fighting user input.
   const restoredScroll = useRef(false);
   useEffect(() => {
     if (!restorable || restoredScroll.current || items.length === 0) return;
@@ -327,12 +283,8 @@ export function DiscoverBrowsePage({
     };
   }, [items.length, restorable]);
 
-  // Serializing a long list on every items change is expensive, so the latest closure is
-  // parked in a ref and only written when the page is left (unmount, pagehide, tab hidden).
   const writeSnapshot = useRef<() => void>(() => {});
   writeSnapshot.current = () => {
-    // Never overwrite a good snapshot with an empty one: unmounting before results exist
-    // would otherwise wipe the snapshot being restored.
     const currentIdentity = JSON.stringify([
       active?.id ?? null,
       category,
@@ -358,7 +310,6 @@ export function DiscoverBrowsePage({
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') save();
     };
-    // Covers both in-app navigation (unmount) and a full page unload.
     window.addEventListener('pagehide', save);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
@@ -368,8 +319,6 @@ export function DiscoverBrowsePage({
     };
   }, []);
 
-  // Auto-load the next page as the sentinel nears the viewport; the button below stays
-  // available for anyone who'd rather advance deliberately (or if the observer misses).
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     const sentinel = sentinelRef.current;
@@ -391,11 +340,12 @@ export function DiscoverBrowsePage({
     <div className={PAGE_FRAME}>
       <PageHeader
         back={<BackLink href={discoverHref}>Back to Discover</BackLink>}
-        // Reflects the chosen ranking rather than always claiming the default title.
         title={query ? `Results for “${query}”` : (activeSortLabel ?? defaultTitle)}
         description={
           <>
-            {loading ? 'Loading…' : `${items.length}${hasMore ? '+' : ''} titles`}
+            {loading
+              ? 'Loading…'
+              : `${items.length}${hasMore && !loadMoreStalled ? '+' : ''} titles`}
             {active ? ` on ${active.name}` : ''}
           </>
         }
@@ -474,8 +424,6 @@ export function DiscoverBrowsePage({
         }
       />
 
-      {/* Source-driven ranking tabs — only rendered when the source actually supports
-          sorting, so the control can never promise an ordering it won't apply. */}
       {sortOptions.length > 0 && (
         <div className="mt-5 flex flex-wrap items-center gap-1.5">
           <button
@@ -535,7 +483,6 @@ export function DiscoverBrowsePage({
             {hiddenCount === 1 ? 'is' : 'are'} hidden.
           </p>
         )}
-        {/* Without a source there is nothing to browse: say why, rather than "0 titles". */}
         {!sourcesLoading && displaySources.length === 0 && (
           <div className="mt-6">
             {sourcesError !== null && sources.length === 0 ? (
@@ -562,9 +509,7 @@ export function DiscoverBrowsePage({
         {(loading || capabilitiesLoading) && items.length === 0 ? (
           <PosterGridSkeleton respectGridSize />
         ) : (
-          // A restored visit mounts every card the reader had already scrolled through:
-          // the grid otherwise reveals large lists in chunks, and a page only one chunk
-          // tall can't scroll back down to where they were.
+          // Mount all restored cards upfront so scroll restoration can reach the saved offset.
           <MangaGrid revealAtLeast={restorable ? restorable.items.length : 0}>
             {visibleItems.map((m, i) => {
               const libraryEntry =
@@ -590,8 +535,6 @@ export function DiscoverBrowsePage({
           </MangaGrid>
         )}
 
-        {/* A failed source is distinct from one with nothing to show: "no titles match"
-            would wrongly send the reader to adjust filters. */}
         {!loading && error !== null && items.length === 0 && (
           <ErrorState
             className="mt-12"
@@ -630,7 +573,7 @@ export function DiscoverBrowsePage({
 
         <div ref={sentinelRef} className="h-1" />
 
-        {hasMore && (
+        {hasMore && !loadMoreStalled && (
           <div className="mt-10 flex justify-center">
             <button
               type="button"
@@ -647,7 +590,7 @@ export function DiscoverBrowsePage({
           </div>
         )}
 
-        {!hasMore && items.length > 0 && (
+        {(!hasMore || loadMoreStalled) && items.length > 0 && (
           <p className="mt-10 text-center text-xs text-muted-foreground">
             End of results — {items.length} titles.
           </p>

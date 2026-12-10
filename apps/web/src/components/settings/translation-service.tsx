@@ -2,6 +2,9 @@
 
 import { useEffect, useState } from 'react';
 import {
+  clearSavedTranslations,
+  configureLocalTranslation,
+  countSavedTranslations,
   downloadLocalTranslation,
   getLocalTranslationStatus,
   getTranslateSettings,
@@ -14,7 +17,14 @@ import {
   type TranslateStatus,
 } from '@projekt-manga/api-client';
 import { ActionButton, LoadingBlock } from '@/components/settings/field-controls';
-import { forgetLocalModels, forgetTranslationStatus } from '@/lib/page-translation';
+import {
+  READER_TRANSLATE_TARGET,
+  forgetLocalModels,
+  forgetTranslationStatus,
+  resetPageTranslations,
+  translateTargetFor,
+} from '@/lib/page-translation';
+import { useSetting } from '@/lib/app-store';
 import { useConfirm } from '@/hooks/use-confirm';
 
 type Provider = TranslateSettings['provider'];
@@ -36,19 +46,113 @@ const INPUT =
   'w-full rounded-lg border border-border/60 bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary/60';
 
 const megabytes = (bytes: number) => `${Math.round(bytes / 1_000_000)} MB`;
+const gigabytes = (bytes: number) => `${Math.round(bytes / 1024 ** 3)} GB`;
+
+const ACCELERATORS = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'gpu', label: 'GPU' },
+  { value: 'cpu', label: 'CPU' },
+] as const;
+
+type ReadyLocal = Extract<LocalTranslationStatus, { enabled: true }>;
+type LocalModel = NonNullable<ReadyLocal['models']>[number];
+
+/** One model local translation can run: its size, languages, licence, and what to do. */
+function ModelCard({
+  model,
+  active,
+  busy,
+  onUse,
+  onDownload,
+  onRemove,
+}: {
+  model: LocalModel;
+  active: boolean;
+  busy: boolean;
+  onUse: () => void;
+  onDownload: () => void;
+  onRemove: () => void;
+}) {
+  const progress = model.downloading;
+  return (
+    <li
+      aria-label={model.name}
+      className={`space-y-1.5 rounded-lg border p-3 ${active ? 'border-primary/60 bg-primary/5' : 'border-border/60'}`}
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-foreground">
+            {model.name}
+            {active && (
+              <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] text-primary">
+                In use
+              </span>
+            )}
+            {model.recommended && (
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] text-primary">
+                Recommended for your PC
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {megabytes(model.size)} ·{' '}
+            {model.targets.length > 1 ? `${model.targets.length} languages` : 'English only'} ·{' '}
+            {model.license}
+          </p>
+        </div>
+        <div className="flex gap-2">
+          {!model.installed && !progress && (
+            <ActionButton onClick={onDownload} disabled={busy}>
+              Download and use
+            </ActionButton>
+          )}
+          {model.installed && !active && (
+            <ActionButton onClick={onUse} disabled={busy}>
+              Use
+            </ActionButton>
+          )}
+          {model.installed && (
+            <ActionButton variant="destructive" onClick={onRemove} disabled={busy}>
+              Remove
+            </ActionButton>
+          )}
+        </div>
+      </div>
+      {progress && (
+        <div role="status" className="space-y-1">
+          <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full bg-primary transition-[width]"
+              style={{
+                width: `${progress.total ? Math.round((progress.downloaded / progress.total) * 100) : 0}%`,
+              }}
+            />
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Downloading: {megabytes(progress.downloaded)} of {megabytes(progress.total)}
+          </p>
+        </div>
+      )}
+    </li>
+  );
+}
 
 /**
- * Translation on this server: manga-ocr reads the bubbles and FuguMT translates them to
- * English, with models downloaded once (about 275 MB). Shows whether they are in, and the
- * download while it runs.
+ * Translation on this server: the text detector and manga-ocr read the page, and the model
+ * picked here translates it, downloaded once. Lists the models with the one that suits this
+ * computer, where the llama.cpp ones run, and any download while it runs.
  */
 function LocalTranslation({ active }: { active: boolean }) {
   const [local, setLocal] = useState<LocalTranslationStatus | null | undefined>(undefined);
   const [failed, setFailed] = useState('');
-  const [removing, setRemoving] = useState(false);
+  const [busy, setBusy] = useState(false);
   const { confirm, dialog } = useConfirm();
+  const translateInto = useSetting(READER_TRANSLATE_TARGET, 'English') as string;
 
-  const isDownloading = Boolean(local?.enabled && local.state === 'downloading');
+  const isDownloading = Boolean(
+    local?.enabled &&
+    (local.state === 'downloading' || local.models?.some((model) => model.downloading)),
+  );
 
   useEffect(() => {
     let stopped = false;
@@ -58,7 +162,10 @@ function LocalTranslation({ active }: { active: boolean }) {
         .then((next) => {
           if (stopped) return;
           setLocal(next);
-          if (next.enabled && next.state === 'downloading') timer = setTimeout(poll, 1500);
+          const downloading =
+            next.enabled &&
+            (next.state === 'downloading' || next.models?.some((model) => model.downloading));
+          if (downloading) timer = setTimeout(poll, 1500);
         })
         .catch(() => !stopped && setLocal(null));
     void poll();
@@ -71,69 +178,145 @@ function LocalTranslation({ active }: { active: boolean }) {
   // A server from before local translation, or one whose host turned it off.
   if (local === undefined || local === null || !local.enabled) return null;
 
-  const download = () => {
+  const act = async (work: () => Promise<LocalTranslationStatus>, fallback: string) => {
     setFailed('');
-    downloadLocalTranslation()
-      .then(setLocal)
-      .catch((error: unknown) => setFailed(errorText(error, "Couldn't start the download.")));
-  };
-
-  const remove = async () => {
-    const yes = await confirm({
-      title: 'Remove the translation models?',
-      description: `This frees about ${megabytes(local.size)}. Pages are then read on this device until you download them again.`,
-      confirmLabel: 'Remove',
-    });
-    if (!yes) return;
-    setFailed('');
-    setRemoving(true);
+    setBusy(true);
     try {
-      setLocal(await removeLocalTranslation());
+      setLocal(await work());
       forgetLocalModels();
     } catch (error) {
-      setFailed(errorText(error, "Couldn't remove the models."));
+      setFailed(errorText(error, fallback));
     } finally {
-      setRemoving(false);
+      setBusy(false);
     }
   };
+
+  const use = (model: LocalModel['id']) =>
+    act(() => configureLocalTranslation({ model }), "Couldn't switch the model.");
+
+  const download = (model?: LocalModel['id']) =>
+    act(async () => {
+      if (model && model !== local.activeModel) await configureLocalTranslation({ model });
+      return downloadLocalTranslation(model);
+    }, "Couldn't start the download.");
+
+  const remove = async (model?: LocalModel) => {
+    const yes = await confirm({
+      title: model ? `Remove ${model.name}?` : 'Remove the translation models?',
+      description: model
+        ? 'Its files are deleted. You can download it again at any time.'
+        : `This frees about ${megabytes(local.size)}. Pages are then read on this device until you download them again.`,
+      confirmLabel: 'Remove',
+    });
+    if (yes) await act(() => removeLocalTranslation(model?.id), "Couldn't remove the models.");
+  };
+
+  const models = local.models ?? [];
+  const activeModel = models.find((model) => model.id === local.activeModel);
+  const target = translateTargetFor(translateInto);
+  const gpus = local.hardware?.gpus ?? [];
 
   return (
     <section
       aria-label="Translate on this computer"
-      className="space-y-2 border-t border-border/50 pt-4"
+      className="space-y-3 border-t border-border/50 pt-4"
     >
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="text-sm font-medium text-foreground">Translate on this computer</div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            manga-ocr reads the speech bubbles and FuguMT translates them into English, on this
-            server. No account or key, and nothing goes to another service.
-            {active ? ' In use for English.' : ''}
+            The page&apos;s text is found and read on this server, then translated by the model you
+            pick. No account or key, and nothing goes to another service.
+            {active ? ' In use.' : ''}
           </p>
         </div>
-        {(local.state === 'missing' || local.state === 'error') && (
-          <ActionButton onClick={download}>Download ({megabytes(local.size)})</ActionButton>
+        {models.length === 0 && (local.state === 'missing' || local.state === 'error') && (
+          <ActionButton onClick={() => void download()}>
+            Download ({megabytes(local.size)})
+          </ActionButton>
         )}
-        {local.state === 'ready' && (
-          <ActionButton variant="destructive" onClick={() => void remove()} disabled={removing}>
-            {removing ? 'Removing…' : 'Remove'}
+        {models.length === 0 && local.state === 'ready' && (
+          <ActionButton variant="destructive" onClick={() => void remove()} disabled={busy}>
+            Remove
           </ActionButton>
         )}
       </div>
       {dialog}
-      <p className="text-xs text-muted-foreground">
-        Models: comic text detector by ogkalu (Apache-2.0), manga-ocr by kha-white (Apache-2.0) and
-        FuguMT by staka (CC BY-SA 4.0).
-      </p>
-      {local.state === 'ready' && (
-        <p className="text-xs text-muted-foreground">Models downloaded and ready.</p>
-      )}
-      {local.state === 'missing' && (
+
+      {local.hardware && (
         <p className="text-xs text-muted-foreground">
-          Download them now, or when you first translate a page (you will be asked).
+          This computer: {gigabytes(local.hardware.ramBytes)} memory
+          {gpus.length > 0
+            ? `, ${gpus.map((gpu) => `${gpu.name} (${gigabytes(gpu.vramBytes)})`).join(', ')}`
+            : '. Graphics cards are found once a PLaMo or Hunyuan-MT model is downloaded.'}
         </p>
       )}
-      {local.state === 'downloading' && (
+
+      {models.length > 0 && (
+        <ul aria-label="Translation models" className="space-y-2">
+          {models.map((model) => (
+            <ModelCard
+              key={model.id}
+              model={model}
+              active={model.id === local.activeModel}
+              busy={busy || isDownloading}
+              onUse={() => void use(model.id)}
+              onDownload={() => void download(model.id)}
+              onRemove={() => void remove(model)}
+            />
+          ))}
+        </ul>
+      )}
+
+      {local.accelerator && models.some((model) => model.id !== 'fugumt-fp32') && (
+        <div className="space-y-1">
+          <div
+            className="flex flex-wrap items-center gap-2"
+            role="radiogroup"
+            aria-label="Run PLaMo and Hunyuan-MT on"
+          >
+            <span className="text-xs text-foreground">Run PLaMo and Hunyuan-MT on</span>
+            {ACCELERATORS.map((option) => (
+              <button
+                key={option.value}
+                type="button"
+                role="radio"
+                aria-checked={local.accelerator === option.value}
+                disabled={busy}
+                onClick={() =>
+                  void act(
+                    () => configureLocalTranslation({ accelerator: option.value }),
+                    "Couldn't change where the model runs.",
+                  )
+                }
+                className={`rounded-full border px-3 py-1 text-xs ${
+                  local.accelerator === option.value
+                    ? 'border-primary/60 bg-primary/10 text-primary'
+                    : 'border-border/60 text-muted-foreground'
+                }`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Auto uses the graphics card when the model fits on it, and the processor otherwise.
+          </p>
+        </div>
+      )}
+
+      {activeModel && !activeModel.targets.includes(target) && (
+        <p role="alert" className="text-xs text-destructive">
+          {activeModel.name} translates into English only, but pages are set to be translated into{' '}
+          {translateInto}. Pick Hunyuan-MT, or change Translate pages into above.
+        </p>
+      )}
+
+      <p className="text-xs text-muted-foreground">
+        Reading: comic text detector by ogkalu (Apache-2.0) and manga-ocr by kha-white (Apache-2.0).
+        PLaMo and Hunyuan-MT run in llama.cpp (MIT), downloaded with them.
+      </p>
+      {models.length === 0 && local.state === 'downloading' && (
         <div role="status" className="space-y-1">
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
             <div
@@ -146,9 +329,65 @@ function LocalTranslation({ active }: { active: boolean }) {
           </p>
         </div>
       )}
+      {models.some((model) => model.installed) && (
+        <div className="flex justify-end">
+          <ActionButton variant="destructive" onClick={() => void remove()} disabled={busy}>
+            Remove all models
+          </ActionButton>
+        </div>
+      )}
       {(local.state === 'error' || failed) && (
         <p role="alert" className="text-xs text-destructive">
           {failed || (local.state === 'error' ? local.message : '')}
+        </p>
+      )}
+    </section>
+  );
+}
+
+/** Pages translated before are kept and shown again; this forgets them all. */
+function SavedTranslations() {
+  const [count, setCount] = useState<number | null>(null);
+  const [failed, setFailed] = useState('');
+  const { confirm, dialog } = useConfirm();
+  useEffect(() => {
+    countSavedTranslations()
+      .then((result) => setCount(result.count))
+      .catch(() => setCount(null));
+  }, []);
+  // A server from before saved translations, or nothing saved yet.
+  if (!count) return null;
+  const clear = async () => {
+    const yes = await confirm({
+      title: 'Clear saved translations?',
+      description: `The translations of ${count} pages are deleted. Pages are translated again when you ask.`,
+      confirmLabel: 'Clear',
+    });
+    if (!yes) return;
+    setFailed('');
+    try {
+      await clearSavedTranslations();
+      resetPageTranslations();
+      setCount(0);
+    } catch (error) {
+      setFailed(errorText(error, "Couldn't clear the saved translations."));
+    }
+  };
+  return (
+    <section
+      aria-label="Saved translations"
+      className="flex items-center justify-between gap-3 border-t border-border/50 pt-4"
+    >
+      <p className="text-xs text-muted-foreground">
+        Translated pages are saved and shown again the next time you read them.
+      </p>
+      <ActionButton variant="destructive" onClick={() => void clear()}>
+        Clear saved translations ({count} {count === 1 ? 'page' : 'pages'})
+      </ActionButton>
+      {dialog}
+      {failed && (
+        <p role="alert" className="text-xs text-destructive">
+          {failed}
         </p>
       )}
     </section>
@@ -254,12 +493,13 @@ export function TranslationService() {
           : status?.server_configured
             ? 'Pages are translated with the service this server provides. Add your own to use it instead.'
             : status?.provider === 'local'
-              ? 'Pages are translated into English on this server. For other languages, add DeepL or LibreTranslate below.'
+              ? 'Pages are translated on this server by the model picked below. You can also add DeepL or LibreTranslate.'
               : 'No translation service yet. Add one to use Translate page in the reader.'}{' '}
         A DeepL or LibreTranslate service only ever gets the text read off a page, never the image.
       </p>
 
       <LocalTranslation active={status?.provider === 'local'} />
+      <SavedTranslations />
 
       {saved?.has_key && !saved.key_readable && (
         <p role="alert" className="text-xs text-destructive">

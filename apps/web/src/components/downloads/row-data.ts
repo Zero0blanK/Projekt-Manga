@@ -25,6 +25,8 @@ export type DownloadRow = {
   folderPath: string | null;
   pages: string;
   status: DownloadRowStatus;
+  /** True when the DB row is COMPLETED but the folder is absent/incomplete on disk. */
+  missingFiles?: boolean;
   progress: number;
   addedAt: string;
 };
@@ -40,8 +42,8 @@ const STATUS_MAP: Record<string, DownloadRowStatus> = {
 function toRow(d: DownloadSummary): DownloadRow {
   // A completed DB record with no allowed existing chapter directory is stale. Present
   // it with failed downloads so the explicit cleanup action can remove the orphaned row.
-  const status =
-    d.status === 'COMPLETED' && !d.downloaded_path ? 'failed' : (STATUS_MAP[d.status] ?? 'queued');
+  const missingFiles = d.status === 'COMPLETED' && !d.downloaded_path;
+  const status = missingFiles ? 'failed' : (STATUS_MAP[d.status] ?? 'queued');
   return {
     id: d.id,
     mangaId: d.manga_id,
@@ -52,11 +54,13 @@ function toRow(d: DownloadSummary): DownloadRow {
     chapters: `Chapter ${d.chapterNumber}`,
     chapterNumber: d.chapterNumber,
     folderPath: d.downloaded_path || d.filePath || null,
-    pages:
-      status === 'done'
+    pages: missingFiles
+      ? 'Files missing from disk'
+      : status === 'done'
         ? `${d.pages_total} pages`
         : `${d.pages_downloaded} / ${d.pages_total} pages`,
     status,
+    missingFiles,
     progress: d.pages_total > 0 ? d.pages_downloaded / d.pages_total : 0,
     addedAt: d.createdAt,
   };

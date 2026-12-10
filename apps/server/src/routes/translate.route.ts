@@ -1,20 +1,33 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import {
+  clearSavedTranslationsQuerySchema,
+  localTranslationConfigBodySchema,
+  localTranslationModelBodySchema,
+  savePageTranslationBodySchema,
+  savedTranslationVisibilityBodySchema,
+  savedTranslationsQuerySchema,
   translateBodySchema,
   translatePageBodySchema,
   translateReadBodySchema,
   translateSettingsBodySchema,
+  type ClearSavedTranslationsQuery,
+  type LocalTranslationConfigBody,
+  type SavePageTranslationBody,
+  type SavedTranslationVisibilityBody,
+  type SavedTranslationsQuery,
+  type LocalTranslationModelBody,
   type TranslateBody,
   type TranslatePageBody,
   type TranslateReadBody,
   type TranslateSettingsBody,
 } from '@projekt-manga/schemas';
-import { validateBody } from '../middleware/validate.middleware.js';
+import { validateBody, validateQuery } from '../middleware/validate.middleware.js';
 import { requireAdmin } from '../middleware/admin.middleware.js';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import translateService, { checkReadRate } from '../services/translate.service.js';
 import localTranslation, { decodeImages } from '../services/localTranslation.service.js';
 import translationSettings from '../services/translationSetting.service.js';
+import pageTranslations from '../repositories/pageTranslation.repository.js';
 
 /**
  * Reader › Translate page: Japanese text read on the device, translated by the reader's own
@@ -72,13 +85,64 @@ router.get(
 router.post(
   '/local/download',
   requireAdmin,
-  run(() => localTranslation.download()),
+  validateBody(localTranslationModelBodySchema),
+  run((req) => localTranslation.download((req.validated as LocalTranslationModelBody).model)),
 );
-/** Deletes the models. They are the server's, shared by every reader, so only its admin. */
+/** Picks the model and where it runs: the server's, shared by every reader, so only its admin. */
+router.put(
+  '/local/config',
+  requireAdmin,
+  validateBody(localTranslationConfigBodySchema),
+  run((req) => localTranslation.configure(req.validated as LocalTranslationConfigBody)),
+);
+/** Deletes one model (`?model=`), or every model. Only the admin, as above. */
 router.delete(
   '/local',
   requireAdmin,
-  run(() => localTranslation.remove()),
+  validateQuery(localTranslationModelBodySchema),
+  run((req) => localTranslation.remove((req.validated as LocalTranslationModelBody).model)),
+);
+
+/**
+ * Saved page translations, the reader's own (per account, or the anonymous library's), so a
+ * page shows translated again without being read and translated again.
+ */
+router.get(
+  '/saved',
+  validateQuery(savedTranslationsQuerySchema),
+  run(async (req) => {
+    const { scope, target } = req.validated as SavedTranslationsQuery;
+    return { pages: await pageTranslations.list(owner(req), scope, target) };
+  }),
+);
+router.get(
+  '/saved/count',
+  run(async (req) => ({ count: await pageTranslations.count(owner(req)) })),
+);
+router.put(
+  '/saved',
+  validateBody(savePageTranslationBodySchema),
+  run(async (req) => {
+    await pageTranslations.save(owner(req), req.validated as SavePageTranslationBody);
+    return null;
+  }),
+);
+router.patch(
+  '/saved/visibility',
+  validateBody(savedTranslationVisibilityBodySchema),
+  run(async (req) => ({
+    saved: await pageTranslations.setShown(
+      owner(req),
+      req.validated as SavedTranslationVisibilityBody,
+    ),
+  })),
+);
+router.delete(
+  '/saved',
+  validateQuery(clearSavedTranslationsQuerySchema),
+  run(async (req) => ({
+    removed: await pageTranslations.clear(owner(req), req.validated as ClearSavedTranslationsQuery),
+  })),
 );
 
 /**

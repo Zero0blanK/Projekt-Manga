@@ -714,3 +714,54 @@ test('local categories are scoped by kind, reject mismatched assignments, and ro
     );
   });
 });
+
+test('the launch seed pages the library and skips titles unchanged since the last copy', async () => {
+  const listing = Array.from({ length: 205 }, (_, i) => ({
+    id: `m-${i}`,
+    updated_at: '2026-12-01T00:00:00.000Z',
+    chapter_count: 1,
+    latest_chapter_date: null,
+  }));
+  const detailsFetched = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    const json = (data) => new Response(JSON.stringify({ success: true, data }), { status: 200 });
+    if (url.pathname === '/api/manga') {
+      const limit = Number(url.searchParams.get('limit'));
+      const offset = Number(url.searchParams.get('offset'));
+      assert.ok(limit > 0, 'the list is asked for in pages');
+      return json(listing.slice(offset, offset + limit));
+    }
+    if (url.pathname.startsWith('/api/manga/details/')) {
+      const id = decodeURIComponent(url.pathname.split('/').pop());
+      detailsFetched.push(id);
+      return json({
+        id,
+        slug: `slug-${id}`,
+        title: id,
+        source: 'source-a',
+        chapters: [serverChapter(`${id}-c1`, 1, { manga_slug: `slug-${id}`, manga_id: id })],
+      });
+    }
+    if (url.pathname === '/api/history') return json([]);
+    throw new Error(`unexpected ${url}`);
+  };
+  try {
+    await withStore(async (store) => {
+      assert.equal((await store.seedFromServer('http://api.test/api')).mangaCount, 205);
+      assert.equal(detailsFetched.length, 205);
+
+      detailsFetched.length = 0;
+      assert.equal((await store.seedFromServer('http://api.test/api')).mangaCount, 205);
+      assert.deepEqual(detailsFetched, [], 'nothing changed, nothing fetched again');
+
+      listing[3] = { ...listing[3], chapter_count: 2 };
+      listing[204] = { ...listing[204], updated_at: '2026-12-02T00:00:00.000Z' };
+      await store.seedFromServer('http://api.test/api');
+      assert.deepEqual(detailsFetched, ['m-3', 'm-204']);
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -167,7 +167,7 @@ export function LinkedSources({ manga }: { manga: Manga }) {
               disabled={busy || index === 0}
               onClick={() => move(index, -1)}
               aria-label={`Try ${sourceName(link.linked.source)} earlier`}
-              className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-30"
+              className="grid h-7 w-7 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"
             >
               <ArrowUp size={14} />
             </button>
@@ -176,7 +176,7 @@ export function LinkedSources({ manga }: { manga: Manga }) {
               disabled={busy || index === links.length - 1}
               onClick={() => move(index, 1)}
               aria-label={`Try ${sourceName(link.linked.source)} later`}
-              className="rounded p-1 text-muted-foreground hover:text-foreground disabled:opacity-30"
+              className="grid h-7 w-7 place-items-center rounded text-muted-foreground hover:text-foreground disabled:opacity-30"
             >
               <ArrowDown size={14} />
             </button>
@@ -185,7 +185,7 @@ export function LinkedSources({ manga }: { manga: Manga }) {
               disabled={busy}
               onClick={() => void change(() => unlinkMangaSource(manga.id, link.id))}
               aria-label={`Unlink ${sourceName(link.linked.source)}`}
-              className="rounded p-1 text-muted-foreground hover:text-destructive"
+              className="grid h-7 w-7 place-items-center rounded text-muted-foreground hover:text-destructive"
             >
               <X size={14} />
             </button>

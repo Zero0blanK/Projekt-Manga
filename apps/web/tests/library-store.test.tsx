@@ -23,7 +23,8 @@ vi.mock('@projekt-manga/api-client', () => ({
   buildImageProxyUrl: (url: string) => `http://localhost:4000/api/source/image-proxy?url=${url}`,
 }));
 
-vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
+const toastMock = vi.fn();
+vi.mock('@/hooks/use-toast', () => ({ toast: (...args: unknown[]) => toastMock(...args) }));
 
 const { useLibraryState, useSourceBrowsePaged, useSourceCapabilities, libraryActions } =
   await import('@/lib/library-store');
@@ -240,12 +241,15 @@ describe('useSourceBrowsePaged', () => {
       await waitFor(() => expect(result.current.hasMore).toBe(true));
       act(() => result.current.loadMore());
       await waitFor(() => expect(result.current.loadMoreError).toBe(true));
+      expect(result.current.loadMoreStalled).toBe(true);
+      expect(toastMock).not.toHaveBeenCalled();
       expect(result.current.items).toEqual([one]);
       expect(result.current.nextCursor).toBe('p2');
       act(() => result.current.loadMore());
       expect(getSourceMangaPage).toHaveBeenCalledTimes(2);
       act(() => result.current.retryLoadMore());
       await waitFor(() => expect(result.current.items).toHaveLength(2));
+      expect(result.current.loadMoreStalled).toBe(false);
       expect(getSourceMangaPage.mock.calls[2][1].cursor).toBe('p2');
     },
   );

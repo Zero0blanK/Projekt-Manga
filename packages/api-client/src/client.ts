@@ -1,20 +1,10 @@
-// Thin fetch wrapper around the server's { success, message, data } response envelope
-// (see apps/server/src/utils/responseHandlers.ts). Every domain module in this package
-// is built on top of `request()` so there is exactly one place that knows how to talk
-// to the server.
-
 export type ApiErrorKind = 'network' | 'aborted' | 'timeout' | 'http';
 
 export class ApiError extends Error {
-  /** HTTP status code, or 0 for a network-level failure (no response at all). */
+  /** HTTP status code, or 0 for network/timeout/abort failures. */
   status: number;
-  /** 'network' — request never reached the server (offline, DNS, CORS, server down).
-   *  'aborted' — cancelled via the caller's AbortSignal, not a real failure.
-   *  'timeout' — no answer within the deadline; the request may still be running server-side.
-   *  'http' — the server responded, just not with success. */
   kind: ApiErrorKind;
-  /** The server's machine-readable reason, when it sent one — e.g. CHALLENGE_REQUIRED
-   * for a source that wants a browser check. */
+  /** Server machine-readable error code (e.g. CHALLENGE_REQUIRED). */
   code?: string;
 
   constructor(message: string, status: number, kind: ApiErrorKind, code?: string) {
@@ -26,22 +16,19 @@ export class ApiError extends Error {
   }
 }
 
-/** A request that failed, as the diagnostic report records it. Carries no body, query
- * string or header — only what identifies the failure. */
+/** Diagnostics record for a failed request (omits bodies, query strings, and headers). */
 export interface RequestFailure {
   at: string;
   method: string;
-  /** The endpoint path, without its query string. */
   path: string;
   status: number;
   kind: ApiErrorKind;
   code?: string;
-  /** The server's X-Request-Id, which matches its own diagnostic events. */
+  /** Server X-Request-Id header for correlating backend logs. */
   requestId?: string;
   durationMs: number;
   message: string;
-  /** False when the response was not the API's own envelope: a proxy, a crashed API or
-   * an HTML error page answered instead. */
+  /** False when the response did not come from the API's JSON envelope. */
   fromApi: boolean;
 }
 
@@ -49,41 +36,35 @@ type RequestFailureListener = (failure: RequestFailure) => void;
 
 const failureListeners = new Set<RequestFailureListener>();
 
-/** Subscribes to failed requests (cancelled ones excluded). Returns the unsubscribe. */
+/** Subscribes to failed requests (excluding aborts) and returns an unsubscribe callback. */
 export function onRequestFailure(listener: RequestFailureListener): () => void {
   failureListeners.add(listener);
   return () => failureListeners.delete(listener);
 }
 
 export interface ApiClientConfig {
-  /** Origin + path prefix for the server API, e.g. "http://localhost:4000/api". */
+  /** Origin + path prefix for the server API (e.g. "http://localhost:4000/api"). */
   baseUrl: string;
-  /**
-   * Awaited before every request is sent, and before its deadline starts. The desktop app
-   * uses it to hold requests while its own API is still starting, so they wait for it
-   * instead of failing. Must resolve, not reject, once requests may go.
-   */
+  /** Awaited before sending each request and starting its timeout (e.g. while desktop API boots). */
   waitUntilReady?: () => Promise<void>;
 }
 
 let configuredBaseUrl: string | null = null;
 let readyGate: (() => Promise<void>) | null = null;
 
-/** Removes trailing slashes in linear time; a `/\/+$/` regex is quadratic on a long run. */
+/** Removes trailing slashes in linear time. */
 export function trimTrailingSlashes(value: string): string {
   let end = value.length;
   while (end > 0 && value[end - 1] === '/') end -= 1;
   return value.slice(0, end);
 }
 
-/** Call once at app startup if the default base URL resolution doesn't fit (e.g. Electron
- * pointing at a bundled server instance). */
+/** Overrides the default base URL and optional readiness gate at app startup. */
 export function configureApiClient(config: ApiClientConfig): void {
   configuredBaseUrl = trimTrailingSlashes(config.baseUrl);
   readyGate = config.waitUntilReady ?? null;
 }
 
-/** Waits for the configured gate, giving up early if the caller cancels. */
 async function waitForGate(signal: AbortSignal | undefined): Promise<void> {
   if (!readyGate) return;
   if (signal?.aborted) throw new ApiError('Request cancelled', 0, 'aborted');
@@ -99,17 +80,8 @@ async function waitForGate(signal: AbortSignal | undefined): Promise<void> {
   }
 }
 
-/** Fallback API port for server-side rendering in single-origin mode. Matches the
- * server's own `SERVER_PORT` default in apps/server/src/configs/env.ts. */
 const DEFAULT_API_PORT = '4000';
 
-/**
- * The configured base URL, exactly as given.
- *
- * This is what a *browser* should use. In single-origin mode it is relative ("/api"), and
- * it has to stay relative even when this code runs during SSR, because the thing that
- * resolves it is the browser that eventually loads the page.
- */
 function resolveClientBaseUrl(): string {
   if (configuredBaseUrl) {
     return configuredBaseUrl;
@@ -118,23 +90,7 @@ function resolveClientBaseUrl(): string {
   return (envUrl || 'http://localhost:4000/api').replace(/\/+$/, '');
 }
 
-/**
- * The base URL for a `fetch` issued by *this* process.
- *
- * Identical to the client base in a browser. On the server it additionally absolutizes a
- * relative base, because `fetch` in Node has no origin to resolve against and throws
- * "Failed to parse URL from /api/...".
- *
- * That is not hypothetical: apps/web renders manga/[id], reader/[id] and
- * discover/preview/... as Server Components that call this client during SSR and
- * `generateMetadata`. Those requests bypass the Next rewrite and address the API process
- * directly, which is what PROJEKT_MANGA_API_PORT carries (the same value next.config.ts's
- * `rewrites()` reads, so the two cannot point at different servers).
- *
- * Guarded on `typeof window` rather than an env flag so bundlers can drop this branch from
- * the browser build entirely — which is what keeps the port out of the client bundle, the
- * whole point of the relative base URL.
- */
+// Node SSR fetch requires an absolute URL; keep the `typeof window` guard so client bundles drop the port.
 function resolveRequestBaseUrl(): string {
   const base = resolveClientBaseUrl();
 
@@ -170,10 +126,9 @@ function buildUrl(path: string, query?: QueryParams, base = resolveRequestBaseUr
 
 export type QueryParams = Record<string, string | number | boolean | undefined | null>;
 
-/** The most a list endpoint gives at once (MAX_PAGE_LIMIT in packages/schemas). */
 const LIST_PAGE_SIZE = 200;
 
-/** A whole list, a page at a time, so no single response has to carry all of it. */
+/** Fetches all pages of a paginated endpoint sequentially. */
 export async function fetchAllPages<T>(
   fetchPage: (page: { limit: number; offset: number }) => Promise<T[]>,
   progress: PageProgress<T> = {},
@@ -189,11 +144,8 @@ export async function fetchAllPages<T>(
   }
 }
 
-/** For showing a long list as it arrives rather than once it has all arrived. */
 export interface PageProgress<T> {
-  /** A smaller first page, so the first screenful arrives sooner on a slow connection. */
   firstPageSize?: number;
-  /** Everything so far, after each page that isn't the last. */
   onPage?: (soFar: T[]) => void;
 }
 
@@ -204,8 +156,7 @@ export interface RequestOptions {
   signal?: AbortSignal;
   headers?: HeadersInit;
   cache?: RequestCache;
-  /** Overrides DEFAULT_TIMEOUT_MS for this call. Pass 0 to wait indefinitely — only
-   * appropriate for a request the reader explicitly started and can cancel themselves. */
+  /** Overrides default 45s timeout in ms; pass 0 to disable. */
   timeoutMs?: number;
 }
 
@@ -216,28 +167,13 @@ interface ResponseEnvelope<T> {
   data?: T;
 }
 
-/**
- * How long any request waits before giving up.
- *
- * Without a deadline, a request that reached the server but never got an answer (a slow
- * scrape, an upstream that accepted the connection and stalled) would leave the UI
- * spinning indefinitely.
- *
- * Comfortably longer than the server's own 15s per-source axios timeout, so a legitimately
- * slow scrape (which the server may retry) still completes rather than being cut off here
- * and reported as a failure it isn't.
- */
+// Comfortably exceeds the server's 15s per-source timeout so slow scrapes aren't cut off prematurely.
 const DEFAULT_TIMEOUT_MS = 45_000;
 
-/** Composes the caller's cancellation with our deadline. Returns the caller's signal
- * unchanged when there is no deadline, so a request that opts out costs nothing. */
 function withDeadline(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal | undefined {
   if (timeoutMs <= 0) return signal;
   const deadline = AbortSignal.timeout(timeoutMs);
   if (!signal) return deadline;
-  // AbortSignal.any is available in every runtime this app targets (modern Chromium for
-  // both the browser and Electron); fall back to the caller's own signal rather than
-  // dropping their ability to cancel.
   return typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, deadline]) : signal;
 }
 
@@ -279,9 +215,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     return error;
   };
 
-  // Sends the session cookie on cross-origin requests (web on :3000, server on :4000 —
-  // different origins even on the same machine). Requires the server's CORS config to
-  // set an explicit origin + credentials: true — '*' is spec-incompatible with this.
+  // Include credentials for cross-origin cookie auth between web and API ports.
   const init: RequestInit = {
     method,
     signal: withDeadline(signal, timeoutMs),
@@ -300,9 +234,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   try {
     response = await fetch(url, init);
   } catch (error) {
-    // A deadline that fires surfaces as TimeoutError, and must not be reported as
-    // "cancelled" — nobody cancelled it, and the reader needs to know the difference
-    // between "I navigated away" and "this source never answered".
     if (error instanceof Error && error.name === 'TimeoutError') {
       throw fail(
         new ApiError(
@@ -313,8 +244,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       );
     }
     if (error instanceof Error && error.name === 'AbortError') {
-      // A caller-cancelled request whose own signal is not aborted was cancelled by our
-      // composed deadline instead (some runtimes report the composite as AbortError).
+      // If the caller's signal wasn't aborted, the composite deadline triggered this AbortError.
       if (signal?.aborted !== true) {
         throw fail(
           new ApiError(
@@ -352,9 +282,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   return envelope.data as T;
 }
 
-/** The browser's fetch() TypeError (e.g. "NetworkError when attempting to fetch
- * resource", "Failed to fetch") carries no useful detail — check navigator.onLine where
- * available for a message the user can actually act on. */
 function describeNetworkFailure(): string {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return "You're offline. Check your internet connection and try again.";
@@ -362,16 +289,7 @@ function describeNetworkFailure(): string {
   return 'Unable to reach the server. It may be down, or unreachable from your network — try again shortly.';
 }
 
-/**
- * URL for an endpoint the caller hands to the *browser* rather than fetching itself — an
- * `<img src>`, an `EventSource`, or a base URL shown in the UI.
- *
- * Deliberately built from the client base, not the request base. Using the request base
- * here produced absolute loopback URLs (`http://127.0.0.1:4000/api/source/image-proxy?...`)
- * whenever a cover was rendered by a Server Component; the browser then asked next/image to
- * optimize an absolute URL, which single-origin mode's empty `remotePatterns` rejects with
- * a 400. A relative src is a local image, which is what the config expects.
- */
+/** Builds a browser-facing API URL using the client base (keeps relative `/api` paths intact during SSR). */
 export function buildApiUrl(path: string, query?: QueryParams): string {
   return buildUrl(path, query, resolveClientBaseUrl());
 }

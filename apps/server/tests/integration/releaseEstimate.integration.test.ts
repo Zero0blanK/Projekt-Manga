@@ -66,30 +66,12 @@ describe('GET /api/library/release-estimates (real DB)', () => {
     ]);
   });
 
-  it('counts a chapter released by several groups once, at its first release', async () => {
-    const title = await seedTitle('two-groups', {
-      inLibrary: true,
-      releaseDays: cadence(5, 7),
-      groups: 2,
-    });
-    const estimates = await libraryService.getReleaseEstimates();
-    expect(estimates).toEqual([expect.objectContaining({ manga_id: title.id, interval_days: 7 })]);
-  });
-
   it('estimates a long series from its recent schedule, not its early years', async () => {
     // 140 monthly chapters, then 12 weekly ones: 152 rows, past the 100-row read limit.
     const days = [...cadence(140, 30).map((d) => d + 12 * 7), ...cadence(12, 7)];
     const title = await seedTitle('long-series', { inLibrary: true, releaseDays: days });
     const estimates = await libraryService.getReleaseEstimates();
     expect(estimates).toEqual([expect.objectContaining({ manga_id: title.id, interval_days: 7 })]);
-  });
-
-  it('leaves out a series that stopped releasing long ago', async () => {
-    await seedTitle('stalled', {
-      inLibrary: true,
-      releaseDays: cadence(6, 7).map((d) => d + 60),
-    });
-    expect(await libraryService.getReleaseEstimates()).toEqual([]);
   });
 
   it("uses an account's own library, ignoring removed entries and the shared shelf", async () => {

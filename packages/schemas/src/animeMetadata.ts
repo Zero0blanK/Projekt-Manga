@@ -9,7 +9,7 @@ const kind = z.enum(CONTENT_KIND_VALUES).default('anime');
  * `anilist_id` asks for one entry directly (0 means "don't use AniList").
  */
 export const animeMetadataQuerySchema = z.object({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(1000),
   kind,
   manga_id: z.string().trim().min(1).max(512).optional(),
   anilist_id: z.coerce.number().int().min(0).max(2_147_483_647).optional(),
@@ -19,7 +19,7 @@ export type AnimeMetadataQuery = z.infer<typeof animeMetadataQuerySchema>;
 
 /** The AniList entries a title search finds, for picking the right one by hand. */
 export const titleMetadataSearchQuerySchema = z.object({
-  title: z.string().trim().min(1).max(300),
+  title: z.string().trim().min(1).max(1000),
   kind,
 });
 

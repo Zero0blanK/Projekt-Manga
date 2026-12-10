@@ -108,9 +108,23 @@ export function WatchEpisodeRail({
     return sortOrder === 'asc' ? base : [...base].reverse();
   }, [chunks, safeChunkIndex, sortOrder]);
 
+  const listContainerRef = useRef<HTMLDivElement>(null);
   const currentRef = useRef<HTMLAnchorElement>(null);
   useEffect(() => {
-    currentRef.current?.scrollIntoView?.({ block: 'nearest' });
+    const container = listContainerRef.current;
+    const item = currentRef.current;
+    if (!container || !item || container.scrollHeight <= container.clientHeight) return;
+    // Scroll only the rail's own list — never the outer window (in theater mode and on
+    // narrow screens the rail sits below the player, so scrollIntoView yanks the page down).
+    const containerRect = container.getBoundingClientRect();
+    const itemRect = item.getBoundingClientRect();
+    const itemTop = itemRect.top - containerRect.top + container.scrollTop;
+    const itemBottom = itemTop + itemRect.height;
+    if (itemTop < container.scrollTop) {
+      container.scrollTop = itemTop;
+    } else if (itemBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = itemBottom - container.clientHeight;
+    }
   }, [currentEpisodeId, viewMode, safeChunkIndex]);
 
   const handleJumpSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -222,7 +236,10 @@ export function WatchEpisodeRail({
         </div>
       )}
 
-      <div className="max-h-[60vh] overflow-y-auto p-2 lg:max-h-none">
+      <div
+        ref={listContainerRef}
+        className="min-h-0 flex-1 max-h-[60vh] overflow-y-auto p-2 lg:max-h-none"
+      >
         {!episodes ? (
           <ol className="space-y-1">
             {Array.from({ length: 8 }, (_, item) => (

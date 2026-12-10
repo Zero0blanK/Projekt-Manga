@@ -348,7 +348,10 @@ export function WatchToolbar({
               <span aria-hidden>?</span>
             </button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="max-h-80 w-80 overflow-y-auto p-4">
+          <PopoverContent
+            align="end"
+            className="max-h-[min(28rem,var(--radix-popover-content-available-height))] w-80 overflow-y-auto p-4"
+          >
             <h3 className="text-sm font-semibold text-foreground">Keyboard shortcuts</h3>
             <dl className="mt-3 space-y-2 text-xs">
               {WATCH_SHORTCUTS.map((shortcut) => (

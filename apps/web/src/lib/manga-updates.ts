@@ -5,24 +5,12 @@ import { fetchSourceMangaUpdates } from '@projekt-manga/api-client';
 import { invalidateRecentChapters } from '@/lib/notifications-store';
 import { getSetting } from '@/lib/app-store';
 
-/**
- * Per-title chapter checks — the same source scrape Update Library runs, but for one
- * manga, so a title can be brought up to date without walking the whole library.
- *
- * State is module-level and keyed by manga id: the detail page's action bar starts the
- * check while the chapter list watches for the result, and they're siblings with no
- * common client parent to hold it.
- */
-
 export type UpdateCheck = {
   checking: boolean;
-  /** When the last check finished, or null if none has this session. */
   checkedAt: number | null;
-  /** Chapters found by the last check, or null before one has run. */
   found: number | null;
   error: boolean;
-  /** Bumped whenever a check actually brings in chapters, so the chapter list knows to
-   * re-read from the database rather than polling for a change that usually isn't there. */
+  /** Bumped when chapters are added or changed so the chapter list re-reads from DB. */
   version: number;
 };
 
@@ -34,9 +22,6 @@ const IDLE: UpdateCheck = {
   version: 0,
 };
 
-/** How long a completed check stands before an unforced one is allowed. Nothing fires
- * automatically except a reload, so this mostly guards the double-invoked effect in
- * development and a mashed refresh button. The button passes `force` and ignores it. */
 const COOLDOWN_MS = 60_000;
 
 const state = new Map<string, UpdateCheck>();
@@ -62,12 +47,7 @@ function subscribe(listener: () => void) {
 
 export type UpdatableManga = { id: string; slug: string; source: string };
 
-/**
- * Runs the check. Resolves to the number of new chapters.
- *
- * A source failure is logged by the server and flagged in the response, so a zero
- * result alone does not mean a check succeeded.
- */
+/** Scrapes the source for new chapters; resolves to the number of new chapters found. */
 export async function checkMangaUpdates(
   manga: UpdatableManga,
   options?: { force?: boolean },
@@ -98,16 +78,12 @@ export async function checkMangaUpdates(
       return found;
     }
     const found = result.newChapters ?? 0;
-    // A chapter relinked to a new source URL, renamed or dropped changes the list without
-    // being "new", so it re-reads too.
     const changed = result.changedChapters ?? 0;
     set(manga.id, {
       checking: false,
       checkedAt: Date.now(),
       found,
       error: false,
-      // Only bump when something actually changed; a no-op check shouldn't cost the
-      // chapter list a re-read.
       version: get(manga.id).version + (found > 0 || changed > 0 ? 1 : 0),
     });
     if (found > 0) invalidateRecentChapters();
@@ -134,27 +110,9 @@ export function useMangaUpdateCheck(manga: UpdatableManga) {
   return { ...snapshot, check };
 }
 
-/**
- * The reload check for a path, once per document.
- *
- * Keyed by path and holding the promise rather than a "done" flag, because the effect
- * below is invoked twice in development: React mounts, cleans up, and mounts again. A
- * one-shot flag would be consumed by the first pass — whose result is discarded as
- * stale — leaving the second pass to skip the check, so the scrape would run but never be
- * reported. Sharing the promise lets whichever pass survives report.
- */
+// Keyed by path with the shared promise so React StrictMode double-mount still reports once.
 const reloadChecks = new Map<string, { promise: Promise<number>; reported: boolean }>();
 
-/**
- * True when the current document was produced by the reader reloading *this* page.
- *
- * `PerformanceNavigationTiming.type` distinguishes a reload from an ordinary navigation,
- * but it describes the document, not the route: after reloading elsewhere and then
- * navigating here client-side the entry still reads "reload". Comparing the entry's own
- * URL against the current path is what makes it mean "you reloaded this page".
- *
- * Pure — it only answers the question. Whether the check has already run is `reloadChecks`.
- */
 function isManualReloadOf(pathname: string): boolean {
   if (typeof window === 'undefined') return false;
   const [entry] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
@@ -166,26 +124,14 @@ function isManualReloadOf(pathname: string): boolean {
   }
 }
 
-/**
- * Checks for new chapters when the reader reloads the title's page — and only then.
- *
- * Deliberately not on every mount: opening a title from the library is a navigation, not a
- * request to re-scrape the source, and firing there would make ordinary browsing a live
- * request per title. A reload is an explicit "get me the current state of this", which is
- * the signal worth acting on.
- *
- * `onResult` fires once, when the check settles. A scrape takes seconds and usually
- * changes nothing visible, so without it the whole thing is indistinguishable from the
- * reload having done nothing — the caller is expected to say something either way.
- */
+/** Triggers a forced update check only when the user manually reloads this title's page. */
 export function useCheckOnManualReload(
   manga: UpdatableManga,
   options?: { enabled?: boolean; onResult?: (found: number, error: boolean) => void },
 ) {
   const enabled = options?.enabled ?? true;
   const onResult = options?.onResult;
-  // Held in a ref so a caller passing an inline arrow doesn't re-run the effect — and
-  // re-running it would mean a second scrape.
+  // Held in a ref so inline caller callbacks don't re-trigger the effect.
   const report = useRef(onResult);
   report.current = onResult;
   const { id, slug, source } = manga;

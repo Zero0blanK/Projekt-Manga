@@ -46,29 +46,6 @@ beforeEach(() => {
  * name is announced as "button" and nothing else, and these sit in a row of four that
  * would then be indistinguishable.
  */
-describe('library toolbar icon buttons', () => {
-  it('names the update control even though it shows no text', () => {
-    render(<UpdateLibraryButton />);
-
-    expect(screen.getByRole('button', { name: 'Update library' })).toBeInTheDocument();
-    // A pointer user gets the same words on hover; aria-label alone shows nothing.
-    expect(screen.getByRole('button', { name: 'Update library' })).toHaveAttribute(
-      'title',
-      'Update library',
-    );
-  });
-
-  it('still says how far through it is, though the progress now lives in the dial', () => {
-    progress.value = { done: 4, total: 12, title: 'Some title', found: 2 };
-    render(<UpdateLibraryButton />);
-
-    expect(screen.getByRole('button', { name: 'Updating library, 4 of 12' })).toBeInTheDocument();
-    // Visible progress is LibraryUpdateDial's job; the button renders no bar or caption,
-    // so the toolbar does not resize during an update.
-    expect(screen.queryByRole('status')).toBeNull();
-  });
-});
-
 describe('a library update started by hand', () => {
   it('sends the outside-the-app alert when it finds chapters', async () => {
     runLibraryUpdate.mockResolvedValue({

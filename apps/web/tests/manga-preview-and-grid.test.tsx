@@ -200,9 +200,10 @@ afterEach(() => {
   cleanup();
 });
 
-describe('MangaDetailLayout hero styles', () => {
-  it('renders the classic open DETAIL_GRID layout without a boxed hero card for manga', async () => {
-    const { container } = render(
+describe('MangaDetailLayout', () => {
+  it('renders the Panels layout by default for manga with chapters beside the cover', async () => {
+    actions.setSetting('titlePageLayout', 'Classic');
+    render(
       <MangaDetailLayout
         manga={makeManga()}
         backHref="/"
@@ -213,12 +214,14 @@ describe('MangaDetailLayout hero styles', () => {
       </MangaDetailLayout>,
     );
 
-    // Classic open layout has no rounded-3xl boxed hero <section>.
-    expect(container.querySelector('section.rounded-3xl')).toBeNull();
-    // Classic uppercase status label + Story/Art credits render directly.
-    expect(screen.getByText('Ongoing')).toBeInTheDocument();
+    const panel = screen.getByRole('heading', { level: 1 }).closest('section')!;
+    expect(panel).toContainElement(screen.getByRole('button', { name: 'Start Reading' }));
     expect(screen.getByText('Story: Kentaro Miura')).toBeInTheDocument();
     expect(screen.getByText('Art: Kentaro Miura')).toBeInTheDocument();
+    // The stat tiles sit under the cover, and the body runs in the column beside it.
+    expect(screen.getByText('Rating')).toBeInTheDocument();
+    expect(screen.getByText('Updated')).toBeInTheDocument();
+    expect(panel.parentElement).toContainElement(screen.getByText('Body'));
     // Manga asks AniList too, as a manga.
     await waitFor(() =>
       expect(getTitleMetadataMock).toHaveBeenCalledWith(
@@ -261,82 +264,9 @@ describe('MangaDetailLayout hero styles', () => {
     expect(screen.getByText('Horror')).toBeInTheDocument();
   });
 
-  it('switches manga to the Panels layout from Settings › Appearance, chapters beside the cover', () => {
-    actions.setSetting('titlePageLayout', 'Panels');
-    try {
-      render(
-        <MangaDetailLayout
-          manga={makeManga()}
-          backHref="/"
-          backLabel="library"
-          actions={<button type="button">Start Reading</button>}
-        >
-          <div>Body</div>
-        </MangaDetailLayout>,
-      );
-
-      const panel = screen.getByRole('heading', { level: 1 }).closest('section')!;
-      expect(panel).toContainElement(screen.getByRole('button', { name: 'Start Reading' }));
-      // The stat tiles sit under the cover, and the body runs in the column beside it.
-      expect(screen.getByText('Rating')).toBeInTheDocument();
-      expect(screen.getByText('Updated')).toBeInTheDocument();
-      expect(panel.parentElement).toContainElement(screen.getByText('Body'));
-    } finally {
-      actions.setSetting('titlePageLayout', 'Classic');
-    }
-  });
-
-  it('uses Panels for anime too, filling the score, studio and synopsis from AniList', async () => {
+  it('uses Panels for anime by default, filling the score, studio, trailer and synopsis from AniList', async () => {
     fixture.animeMetadata = sampleAnimeMetadata;
-    actions.setSetting('titlePageLayout', 'Panels');
-    try {
-      render(
-        <MangaDetailLayout
-          manga={makeManga({
-            id: 'a-1',
-            slug: 'frieren',
-            title: 'Sousou no Frieren',
-            kind: 'anime',
-            source: 'aniwatch',
-            authors: null,
-            synopsis: '',
-            rating: null,
-            tags: [],
-          })}
-          backHref="/anime"
-          backLabel="anime"
-          actions={<button type="button">Start Watching</button>}
-        >
-          <div>Episodes</div>
-        </MangaDetailLayout>,
-      );
-
-      const panel = screen.getByRole('heading', { level: 1 }).closest('section')!;
-      expect(panel).toContainElement(screen.getByRole('button', { name: 'Start Watching' }));
-      expect(screen.queryByText(/^Story:/)).not.toBeInTheDocument();
-      // Studios sit with the other facts in the side panel's Details card.
-      expect((await screen.findAllByText('Madhouse')).length).toBeGreaterThan(0);
-      // The same AniList strip the cinematic header shows.
-      expect(
-        screen.getByText("Frieren: Beyond Journey's End · 葬送のフリーレン"),
-      ).toBeInTheDocument();
-      expect(screen.getByText('Fall 2023')).toBeInTheDocument();
-      expect(screen.getByText('24 min')).toBeInTheDocument();
-      expect(screen.getByText('Fantasy')).toBeInTheDocument();
-      expect(screen.getByRole('link', { name: /Trailer/ })).toHaveAttribute(
-        'href',
-        'https://www.youtube.com/watch?v=Iwr1aLEDpe4',
-      );
-      expect(screen.getAllByText('9.1').length).toBeGreaterThan(0);
-    } finally {
-      actions.setSetting('titlePageLayout', 'Classic');
-    }
-  });
-
-  it('renders the cinematic AnimeHero with enriched AniList metadata for anime titles', async () => {
-    fixture.animeMetadata = sampleAnimeMetadata;
-
-    const { container } = render(
+    render(
       <MangaDetailLayout
         manga={makeManga({
           id: 'a-1',
@@ -346,6 +276,7 @@ describe('MangaDetailLayout hero styles', () => {
           source: 'aniwatch',
           authors: null,
           synopsis: '',
+          rating: null,
           tags: [],
         })}
         backHref="/anime"
@@ -356,26 +287,29 @@ describe('MangaDetailLayout hero styles', () => {
       </MangaDetailLayout>,
     );
 
-    const hero = container.querySelector('section');
-    expect(hero).not.toBeNull();
-    expect(hero?.className).not.toContain('bg-card');
-    expect(hero?.className).not.toContain('rounded-3xl');
-    // Full-bleed backdrop spans the top outside the hero section (not cut off inside a card).
+    const panel = screen.getByRole('heading', { level: 1 }).closest('section')!;
+    expect(panel).toContainElement(screen.getByRole('button', { name: 'Start Watching' }));
+    expect(screen.queryByText(/^Story:/)).not.toBeInTheDocument();
+    // Full-bleed backdrop spans the top outside the info panel.
     const backdrop = screen.getByTestId('anime-top-backdrop');
     expect(backdrop.className).toContain('inset-x-0');
-    expect(hero).not.toContainElement(backdrop);
-    await waitFor(() => {
-      expect(screen.getByText('9.1')).toBeInTheDocument();
-    });
-    expect(screen.getByText('TV')).toBeInTheDocument();
+    expect(panel).not.toContainElement(backdrop);
+    // Studios sit with the other facts in the side panel's Details card.
+    expect((await screen.findAllByText('Madhouse')).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText("Frieren: Beyond Journey's End · 葬送のフリーレン"),
+    ).toBeInTheDocument();
     expect(screen.getByText('Fall 2023')).toBeInTheDocument();
-    expect(screen.getByText('24m')).toBeInTheDocument();
-    expect(screen.getByText(/Madhouse/)).toBeInTheDocument();
+    expect(screen.getByText('24 min')).toBeInTheDocument();
+    expect(screen.getByText('Fantasy')).toBeInTheDocument();
     expect(
       screen.getByText('An elf mage reflects on the meaning of time and companionship.'),
     ).toBeInTheDocument();
-    const trailer = screen.getByRole('link', { name: /Trailer/i });
-    expect(trailer).toHaveAttribute('href', 'https://www.youtube.com/watch?v=Iwr1aLEDpe4');
+    expect(screen.getByRole('link', { name: /Trailer/ })).toHaveAttribute(
+      'href',
+      'https://www.youtube.com/watch?v=Iwr1aLEDpe4',
+    );
+    expect(screen.getAllByText('9.1').length).toBeGreaterThan(0);
   });
 });
 
@@ -407,32 +341,6 @@ describe('ChapterList and SourceChapterList grid toggle', () => {
     ).toBeInTheDocument();
     expect(screen.getAllByText('The Journey').length).toBeGreaterThan(0);
     expect(getMangaChaptersMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('toggles SourceChapterList between List and Grid views', async () => {
-    const user = userEvent.setup();
-    render(
-      <SourceChapterList
-        chapters={[makeSourceChapter(1), makeSourceChapter(2)]}
-        mangaSlug="berserk"
-        sourceMangaId="berserk"
-        sourceId="mangadex"
-        mangaTitle="Berserk"
-        readChapterIds={new Set(['src-ch-1'])}
-        chapterProgress={new Map()}
-        readerHref={(n) => `/discover/preview/mangadex/berserk/read?ch=${n}`}
-        onDownload={vi.fn(async () => undefined)}
-      />,
-    );
-
-    const toggle = screen.getByRole('button', { name: 'List view. Switch to grid view' });
-    await user.click(toggle);
-    expect(toggle).toHaveAccessibleName('Grid view. Switch to list view');
-
-    const list = screen.getByRole('list', { name: 'Chapters' });
-    expect(list.className).toContain('grid');
-    expect(screen.getAllByText('Prelude').length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Bookmark chapter 2' })).toBeInTheDocument();
   });
 });
 

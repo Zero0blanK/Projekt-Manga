@@ -5,50 +5,20 @@ import type { BulkMarkResult } from '@projekt-manga/api-client';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
 
-/**
- * Marking chapters read and unread from a chapter list: one chapter, or everything up to
- * one. The list shows the change at once and this keeps it honest afterwards.
- *
- * Both chapter lists (a library title's, and a source's) use it, so the rules are the same
- * in each:
- * - A mark that fails puts back only its own chapters, and only those no newer mark has
- *   touched since. Restoring a whole earlier snapshot would erase marks made meanwhile.
- * - A bulk mark the server applied in part keeps what was saved, puts back what was not,
- *   and says how many failed instead of offering an undo for a result it did not get.
- * - Nothing is written, shown or toasted for a list that has since moved to another title
- *   or another account.
- *
- * What differs between the lists is how rows are held and what else a mark sets off; each
- * says so through {@link ChapterMarkingAdapter}.
- */
+/** Adapter connecting optimistic single/bulk chapter read-marking to a chapter list. */
 export interface ChapterMarkingAdapter<Row> {
-  /**
-   * Called as a mark starts. Null refuses it (busy, signed-out mid-switch). Otherwise the
-   * returned function answers, later, whether the list is still showing the same title to
-   * the same account.
-   */
   begin: () => (() => boolean) | null;
-  /** The rows as the list holds them now. */
   rows: () => readonly Row[];
-  /** What a row is tracked by, for telling one chapter's marks apart. */
   id: (row: Row) => string;
-  /** The source's key for the chapter, as the server names the ones a bulk mark missed. */
   sourceKey: (row: Row) => string;
   chapterNumber: (row: Row) => number;
   isRead: (row: Row) => boolean;
-  /** Shows the given chapters (by `id`) as read or unread. */
   setRead: (changes: ReadonlyMap<string, boolean>) => void;
-  /** Saves one chapter's read state. */
   mark: (row: Row, read: boolean) => Promise<unknown>;
-  /** Saves many at once. */
   markMany: (rows: Row[], read: boolean) => Promise<BulkMarkResult | void>;
-  /** After one chapter was saved. Runs even if the list has moved on: check `still()`. */
   onMarked?: (row: Row, read: boolean, still: () => boolean) => void;
-  /** After a bulk mark was saved, in whole or in part. */
   onManyMarked?: () => void;
-  /** Takes back a bulk mark of exactly these rows. A rejection tells the reader. */
   undoMany: (rows: Row[], read: boolean, still: () => boolean) => Promise<void>;
-  /** Optional kind-specific unit & completion labels for toasts. */
   labels?: {
     unit: string;
     units: string;
@@ -57,14 +27,13 @@ export interface ChapterMarkingAdapter<Row> {
   };
 }
 
+/** Optimistic single and bulk chapter read-marking with per-chapter version ownership. */
 export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
-  // The adapter closes over the list's latest state; a mark must read it as it is when the
-  // mark runs, not as it was when this hook last rendered.
+  // Read latest adapter on invocation rather than capturing a stale render closure.
   const adapterRef = useRef(adapter);
   adapterRef.current = adapter;
 
-  // Every mark takes the next version for each chapter it touches. A chapter belongs to
-  // whichever mark holds its latest version, and only that mark may put it back.
+  // Per-chapter version prevents an older failed request from reverting a newer mark.
   const nextVersion = useRef(0);
   const latest = useRef(new Map<string, number>());
   const claim = (ids: string[]): Map<string, number> => {
@@ -82,13 +51,8 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
     for (const id of owned(versions)) latest.current.delete(id);
   };
 
-  /** Forgets marks in flight: for a list that now shows another title or account. */
   const reset = useCallback(() => latest.current.clear(), []);
 
-  /**
-   * Flips one chapter. Resolves true once saved, false when it failed (and was put back)
-   * or the list moved on; undefined when it was refused at the start.
-   */
   const toggleRead = (row: Row): Promise<boolean> | undefined => {
     const a = adapterRef.current;
     const still = a.begin();
@@ -117,12 +81,6 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
       .then(() => saved);
   };
 
-  /**
-   * Marks the chapter and every one below it in the list: inclusive, matching "I've read
-   * up to here". Below is older in a newest-first list (`'older'`) and newer in an
-   * oldest-first one (`'newer'`). Only chapters that would change are sent, so going over
-   * an already-read run is a no-op and not a burst of redundant writes.
-   */
   const markPrevious = (row: Row, read: boolean, direction: 'older' | 'newer' = 'older'): void => {
     const a = adapterRef.current;
     const still = a.begin();
@@ -151,7 +109,6 @@ export function useChapterMarking<Row>(adapter: ChapterMarkingAdapter<Row>) {
 
     const versions = claim(targets.map(a.id));
     a.setRead(new Map(targets.map((target) => [a.id(target), read])));
-    // Every target was in the other state, or it would not be one.
     const putBack = (ids: string[]) => {
       if (ids.length > 0) a.setRead(new Map(ids.map((id) => [id, !read])));
     };

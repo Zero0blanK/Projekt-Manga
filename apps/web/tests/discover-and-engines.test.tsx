@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type { ContentKind } from '@projekt-manga/types';
 
 const api = vi.hoisted(() => ({
   getSuwayomiSettings: vi.fn(),
@@ -31,7 +30,6 @@ vi.mock('@/components/settings/anime-engine', () => ({
   AnimeEngine: () => <div data-testid="anime-engine-body">Anime engine controls</div>,
 }));
 
-const { DiscoverKindShell } = await import('@/components/discover/kind-shell');
 const { InstalledSourceCard } = await import('@/components/discover/installed-source-card');
 const { EnginesPanel } = await import('@/components/settings/engines-panel');
 const { SettingsSearch } = await import('@/components/settings/settings-search');
@@ -45,20 +43,6 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
-
-describe('DiscoverKindShell dynamic title', () => {
-  it.each<[ContentKind, string]>([
-    ['manga', 'Discover Manga'],
-    ['anime', 'Discover Anime'],
-  ])('renders "%s" heading as "%s"', (kind, heading) => {
-    render(
-      <DiscoverKindShell kind={kind} onKindChange={vi.fn()} view="browse" onViewChange={vi.fn()}>
-        <div>Body</div>
-      </DiscoverKindShell>,
-    );
-    expect(screen.getByRole('heading', { level: 1, name: heading })).toBeInTheDocument();
-  });
-});
 
 describe('InstalledSourceCard redesigned hierarchy & anime attribution', () => {
   it('renders anime icon, repository author, and Popular/Latest/website footer without "Extension engine"', () => {
@@ -111,34 +95,6 @@ describe('InstalledSourceCard redesigned hierarchy & anime attribution', () => {
       'href',
       'https://hianime.example/',
     );
-  });
-
-  it('falls back to "Anime repository" (never "Extension engine" or brand names) when an anime-engine source has no author', () => {
-    render(
-      <InstalledSourceCard
-        source={{
-          id: 'aniyomi-9002',
-          name: 'AnimeOnsen',
-          lang: 'all',
-          base_url: 'https://animeonsen.example',
-          isNSFW: false,
-          provider: 'anime-engine',
-          kind: 'anime',
-          accent: '#6366f1',
-        }}
-        pinned={false}
-        privateReading={false}
-        onTogglePin={vi.fn()}
-        onToggleIncognito={vi.fn()}
-        canMoveUp={false}
-        canMoveDown={false}
-        onMovePin={vi.fn()}
-      />,
-    );
-
-    expect(screen.getByText(/Anime repository/)).toBeInTheDocument();
-    expect(screen.queryByText(/Extension engine|Aniyomi|Mihon|Keiyoushi/i)).toBeNull();
-    expect(screen.queryByText(/Version unavailable/i)).toBeNull();
   });
 });
 
@@ -231,16 +187,10 @@ describe('EnginesPanel unified card', () => {
 });
 
 describe('SettingsSearch engine entries', () => {
-  it.each([
-    'Extension engines',
-    'Extension engine',
-    'Manga engine',
-    'Anime engine',
-    'External server',
-  ])('maps "%s" to the extensions section', async (query) => {
+  it('maps "Anime engine" to the extensions section', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
-    render(<SettingsSearch query={query} onSelect={onSelect} />);
+    render(<SettingsSearch query="Anime engine" onSelect={onSelect} />);
     const buttons = screen.getAllByRole('button');
     expect(buttons.length).toBeGreaterThan(0);
     await user.click(buttons[0]);

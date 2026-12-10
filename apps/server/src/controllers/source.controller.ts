@@ -270,8 +270,14 @@ const getChapterPages = async (req: Request, res: Response, next: NextFunction) 
 const getEpisodeStreams = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { source_id, episode_id } = req.params as { source_id: string; episode_id: string };
-    const { manga_slug } = req.validated as SourceEpisodeStreamsQuery;
-    const streams = await sourceService.getEpisodeStreams(source_id, episode_id, manga_slug);
+    const { manga_slug, first } = req.validated as SourceEpisodeStreamsQuery;
+    const options = first === '1' || first === 'true' ? { firstOnly: true } : undefined;
+    const streams = await sourceService.getEpisodeStreams(
+      source_id,
+      episode_id,
+      manga_slug,
+      options,
+    );
     res.setHeader('Cache-Control', 'no-store');
     return HTTPSuccessResponse(
       res,
@@ -340,8 +346,22 @@ const getLibraryUpdateStatus = (_req: Request, res: Response) => {
   );
 };
 
+const CLIENT_DISCONNECT_CODES = new Set([
+  'ERR_STREAM_UNABLE_TO_PIPE',
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ECONNRESET',
+  'EPIPE',
+]);
+
+function isClientDisconnected(res: Response, error?: unknown): boolean {
+  if (res.writableEnded || res.destroyed) return true;
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && CLIENT_DISCONNECT_CODES.has(code);
+}
+
 const proxySuwayomiImage = async (req: Request, res: Response, url: string) => {
   try {
+    if (res.writableEnded || res.destroyed) return;
     const { stream, size } = await openSuwayomiImage(url);
     if (size !== null && size > MAX_PROXY_IMAGE_BYTES) {
       stream.destroy();
@@ -363,10 +383,6 @@ const proxySuwayomiImage = async (req: Request, res: Response, url: string) => {
       stream.destroy();
       return proxyError(req, res, 502, 'Suwayomi did not return an image');
     }
-    res.setHeader('Content-Type', contentType);
-    if (size !== null) res.setHeader('Content-Length', String(size));
-    res.setHeader('Cache-Control', 'private, max-age=86400');
-    res.status(200);
     const body = Readable.from(
       (async function* () {
         yield* head;
@@ -377,11 +393,29 @@ const proxySuwayomiImage = async (req: Request, res: Response, url: string) => {
         }
       })(),
     );
-    await pipeline(
-      body,
-      createByteLimitStream(MAX_PROXY_IMAGE_BYTES, 'Image response is too large'),
-      res,
-    );
+    if (res.writableEnded || res.destroyed) {
+      stream.destroy();
+      body.destroy();
+      return;
+    }
+    res.setHeader('Content-Type', contentType);
+    if (size !== null) res.setHeader('Content-Length', String(size));
+    res.setHeader('Cache-Control', 'private, max-age=86400');
+    try {
+      res.status(200);
+      await pipeline(
+        body,
+        createByteLimitStream(MAX_PROXY_IMAGE_BYTES, 'Image response is too large'),
+        res,
+      );
+    } catch (error) {
+      if (isClientDisconnected(res, error)) {
+        stream.destroy();
+        body.destroy();
+        return;
+      }
+      throw error;
+    }
   } catch (error) {
     if (!(error instanceof SuwayomiError)) throw error;
     if (error.code === 'NOT_FOUND') return proxyError(req, res, 404, MISSING_IMAGE_MESSAGE);
@@ -419,6 +453,7 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
 
     // Held until the image has been streamed out, so the cap covers the whole transfer.
     return await imageProxyLimiter.run(new URL(targetUrl).hostname, async () => {
+      if (res.writableEnded || res.destroyed) return;
       const requestUpstream = (fresh: boolean, extraHeaders: Record<string, string> = {}) =>
         axios.get(targetUrl, {
           responseType: 'stream',
@@ -442,16 +477,22 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
           },
         });
 
-      let upstream;
-      try {
-        upstream = await requestUpstream(false);
-      } catch (error) {
-        // No HTTP answer at all: the host refused the connection or its TLS handshake.
-        if (!axios.isAxiosError(error) || error.response) throw error;
-        unreachableImages.delete(targetUrl);
-        unreachableImages.set(targetUrl, Date.now() + UNREACHABLE_IMAGE_TTL_MS);
-        while (unreachableImages.size > MISSING_IMAGE_LIMIT)
-          unreachableImages.delete(unreachableImages.keys().next().value!);
+      const fetchUpstream = async (fresh: boolean, extraHeaders?: Record<string, string>) => {
+        try {
+          return await requestUpstream(fresh, extraHeaders);
+        } catch (error) {
+          // No HTTP answer at all: the host refused the connection or its TLS handshake.
+          if (!axios.isAxiosError(error) || error.response) throw error;
+          unreachableImages.delete(targetUrl);
+          unreachableImages.set(targetUrl, Date.now() + UNREACHABLE_IMAGE_TTL_MS);
+          while (unreachableImages.size > MISSING_IMAGE_LIMIT)
+            unreachableImages.delete(unreachableImages.keys().next().value!);
+          return null;
+        }
+      };
+
+      let upstream = await fetchUpstream(false);
+      if (!upstream) {
         return proxyError(req, res, 502, UNREACHABLE_IMAGE_MESSAGE);
       }
       // A CDN that has started refusing the pooled connection keeps refusing it; one retry
@@ -462,7 +503,10 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         // Many image CDNs only serve hotlinks that come from their own site, so the retry
         // also presents the installed source's site as the Referer when the server has no
         // hand-tuned Referer for it.
-        upstream = await requestUpstream(true, await sourceReferer(sourceId));
+        upstream = await fetchUpstream(true, await sourceReferer(sourceId));
+        if (!upstream) {
+          return proxyError(req, res, 502, UNREACHABLE_IMAGE_MESSAGE);
+        }
       }
 
       const contentLength = upstream.headers['content-length'];
@@ -514,6 +558,7 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         }
         prefixChunks.push(bytes);
       }
+      const hasPrivateAuth = Boolean(sessionHeaders?.Cookie ?? sessionHeaders?.cookie);
       const contentType = detectRasterImageType(Buffer.concat(prefixChunks, prefixSize));
       if (!contentType) {
         // An SVG (some sources' icons) is drawn to a PNG rather than refused: the SVG itself
@@ -521,6 +566,10 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         if (looksLikeSvg(Buffer.concat(prefixChunks, prefixSize))) {
           const chunks = [...prefixChunks];
           let size = prefixSize;
+          if (size > MAX_SVG_BYTES) {
+            upstreamStream.destroy();
+            return proxyError(req, res, 413, 'Image response is too large');
+          }
           for (;;) {
             const part = await iterator.next();
             if (part.done) break;
@@ -537,7 +586,10 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
           const png = await rasterizeSvg(Buffer.concat(chunks, size));
           if (png) {
             res.setHeader('Content-Type', 'image/png');
-            res.setHeader('Cache-Control', 'public, max-age=86400');
+            res.setHeader(
+              'Cache-Control',
+              hasPrivateAuth ? 'private, no-store' : 'public, max-age=86400',
+            );
             return res.status(200).send(png);
           }
         }
@@ -560,6 +612,12 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         })(),
       );
 
+      if (res.writableEnded || res.destroyed) {
+        upstreamStream.destroy();
+        imageBody.destroy();
+        return;
+      }
+
       // Never reflect a remote HTML/SVG response onto the API's authenticated origin.
       res.setHeader('Content-Type', contentType);
       const isCompressedUpstream = Boolean(upstream.headers['content-encoding']);
@@ -571,7 +629,6 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
       ) {
         res.setHeader('Content-Length', contentLength);
       }
-      const hasPrivateAuth = Boolean(sessionHeaders?.cookie);
       if (hasPrivateAuth) {
         res.setHeader('Cache-Control', 'private, no-store');
       } else if (
@@ -600,12 +657,24 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
       };
       res.once('close', onClientClose);
       try {
+        if (res.writableEnded || res.destroyed) {
+          upstreamStream.destroy();
+          imageBody.destroy();
+          return;
+        }
         res.status(upstream.status);
         await pipeline(
           imageBody,
           createByteLimitStream(MAX_PROXY_IMAGE_BYTES, 'Image response is too large'),
           res,
         );
+      } catch (error) {
+        if (isClientDisconnected(res, error)) {
+          upstreamStream.destroy();
+          imageBody.destroy();
+          return;
+        }
+        throw error;
       } finally {
         res.off('close', onClientClose);
       }

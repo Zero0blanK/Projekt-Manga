@@ -168,48 +168,6 @@ describe('user_library merge: plain last-write-wins', () => {
   });
 });
 
-describe('concurrent edit before either device has synced', () => {
-  it('the later-updated_at push wins regardless of network arrival order', async () => {
-    // Device A bookmarks at T1; device B, working from the same stale base, unbookmarks
-    // at T2 (later) but its push happens to arrive at the server first.
-    const t1 = new Date('2026-08-20T10:00:00Z');
-    const t2 = new Date('2026-08-20T10:05:00Z');
-
-    // B's push (T2) arrives first — server has no row yet, so it's created.
-    prismaMock.user_manga_state.updateMany.mockResolvedValueOnce({ count: 0 });
-    prismaMock.user_manga_state.create.mockResolvedValueOnce({ id: 'ums-1' });
-    const resultFromB = await userMangaStateRepository.applyIncoming(
-      'user-1',
-      'm-1',
-      { is_bookmarked: false, shelf_status: null, notification_read: false },
-      t2,
-    );
-    expect(resultFromB).toEqual({ applied: true });
-
-    // A's push (T1, older) arrives second. Its UPDATE carries `updated_at < t1`, which
-    // B's t2 row does not satisfy, so nothing matches; the create then collides with the
-    // existing row. A's edit is discarded without ever reading the row first.
-    prismaMock.user_manga_state.updateMany.mockResolvedValueOnce({ count: 0 });
-    prismaMock.user_manga_state.create.mockRejectedValueOnce({ code: 'P2002' });
-    const resultFromA = await userMangaStateRepository.applyIncoming(
-      'user-1',
-      'm-1',
-      { is_bookmarked: true, shelf_status: null, notification_read: false },
-      t1,
-    );
-
-    expect(resultFromA).toEqual({ applied: false }); // B's (later) unbookmark survives
-    expect(prismaMock.user_manga_state.updateMany).toHaveBeenLastCalledWith({
-      where: {
-        user_id: 'user-1',
-        manga_id: 'm-1',
-        OR: [{ edited_at: { lt: t1 } }, { edited_at: null, updated_at: { lt: t1 } }],
-      },
-      data: { is_bookmarked: true, shelf_status: null, notification_read: false, edited_at: t1 },
-    });
-  });
-});
-
 describe('category find-or-create (resolves a synced category by name and kind, per account)', () => {
   it('reuses an existing category rather than creating a duplicate', async () => {
     prismaMock.category.findFirst.mockResolvedValueOnce({

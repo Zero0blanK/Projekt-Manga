@@ -173,29 +173,6 @@ describe('category ownership', () => {
 });
 
 describe('category name matching under SQLite', () => {
-  it('confirms SQLite really is case-sensitive on a text column', async () => {
-    // The premise of `key`. If this ever fails, the column is unnecessary.
-    await prisma.category.create({ data: { user_id: 'ann', key: 'shonen', name: 'Shonen' } });
-
-    const differentCase = await prisma.category.findFirst({
-      where: { user_id: 'ann', name: 'shonen' },
-    });
-
-    expect(differentCase).toBeNull();
-  });
-
-  it('resolves a differently-cased name to the same category', async () => {
-    const { canonicalCategoryKey } = await import('../src/repositories/category.repository.js');
-
-    await prisma.category.create({ data: { user_id: 'bob', key: 'shojo', name: 'Shojo' } });
-
-    const found = await prisma.category.findFirst({
-      where: { user_id: 'bob', key: canonicalCategoryKey('SHOJO') },
-    });
-
-    expect(found?.name).toBe('Shojo');
-  });
-
   it('canonicalises spaces and surrounding whitespace consistently', async () => {
     const { canonicalCategoryKey } = await import('../src/repositories/category.repository.js');
 

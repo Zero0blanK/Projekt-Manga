@@ -2,7 +2,8 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
-import { buildImageProxyUrl } from '@projekt-manga/api-client';
+import { buildApiUrl } from '@projekt-manga/api-client';
+import { KIND_META } from '@/lib/content-kinds';
 import { formatRelative } from '@/lib/manga-data';
 import { useLibraryState, libraryActions, applyLibraryAction } from '@/lib/library-store';
 import {
@@ -15,7 +16,7 @@ import { Cover } from '@/components/cover';
 import { EmptyState, RowList } from '@/components/page-shell';
 import { LoadError } from '@/components/load-error';
 import { RowListSkeleton } from '@/components/skeletons';
-import { BookOpen, Check, ChevronDown } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, Play } from 'lucide-react';
 
 /** Marking-read is incidental to following the link, so it stays fire-and-forget — but it
  * still routes through `applyLibraryAction` so a failed write rolls back and says so,
@@ -33,14 +34,28 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
   const [open, setOpen] = useState(false);
   const newest = update.chapters[0];
   const count = update.chapters.length;
+  const meta = KIND_META[update.kind];
+  const detailHref = meta.detailHref(update.mangaId);
+  const openUnitHref = (chapter: MangaUpdate['chapters'][number]) =>
+    meta.openUnit(update.mangaId, {
+      id: chapter.id,
+      number: chapter.chapter_number,
+      read: false,
+      lastPage: 0,
+    });
+  const unitLabel = meta.unit;
+  const unitsLabel = meta.units;
+  const actionLabel = meta.verb;
+  const isPlayback = meta.progressMode === 'playback';
 
   return (
     <li className={unread ? 'bg-primary/[0.04]' : undefined}>
       <div className="group flex items-center gap-4 p-4 transition hover:bg-accent/40">
         <span className="relative h-16 w-12 shrink-0">
           <Cover
+            sourceId={update.sourceId}
             mangaId={update.mangaId}
-            src={update.thumbnailUrl ? buildImageProxyUrl(update.thumbnailUrl) : null}
+            src={buildApiUrl(`/cache/thumbnail/${encodeURIComponent(update.mangaId)}`)}
             alt={update.title}
             className="h-full w-full"
           />
@@ -49,9 +64,9 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
 
         <div className="min-w-0 flex-1">
           <Link
-            href={`/manga/${update.mangaId}`}
+            href={detailHref}
             onClick={() => markRead(update.mangaId)}
-            className={`truncate text-sm font-semibold group-hover:text-primary ${
+            className={`block truncate text-sm font-semibold group-hover:text-primary ${
               unread ? 'text-foreground' : 'text-muted-foreground'
             }`}
           >
@@ -59,8 +74,8 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
           </Link>
           <p className="mt-0.5 truncate text-xs text-muted-foreground">
             {count === 1
-              ? `Chapter ${newest.chapter_number}`
-              : `Chapters ${update.chapters[count - 1].chapter_number}–${newest.chapter_number}`}
+              ? `${unitLabel} ${newest.chapter_number}`
+              : `${unitsLabel} ${update.chapters[count - 1].chapter_number}–${newest.chapter_number}`}
           </p>
         </div>
 
@@ -75,7 +90,7 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
             aria-expanded={open}
             className="flex shrink-0 items-center gap-1 rounded-full border border-border/60 px-3 py-1.5 text-[11px] font-medium text-foreground transition hover:bg-accent"
           >
-            {count} chapters
+            {count} {unitsLabel.toLowerCase()}
             <ChevronDown className={`h-3 w-3 opacity-60 transition ${open ? 'rotate-180' : ''}`} />
           </button>
         ) : null}
@@ -90,17 +105,18 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
                   "Couldn't mark this update as unread — try again.",
                 )
           }
-          className="shrink-0 rounded-full border border-border/60 px-2.5 py-1 text-[10px] font-medium text-muted-foreground opacity-0 transition hover:text-foreground group-hover:opacity-100"
+          className="shrink-0 rounded-full border border-border/60 px-2.5 py-1 text-[10px] font-medium text-muted-foreground opacity-0 transition hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
         >
           {unread ? 'Mark read' : 'Mark unread'}
         </button>
 
         <Link
-          href={`/reader/${update.mangaId}?ch=${newest.chapter_number}`}
+          href={openUnitHref(newest)}
           onClick={() => markRead(update.mangaId)}
           className="flex shrink-0 items-center gap-1.5 rounded-full bg-foreground px-3 py-1.5 text-[11px] font-semibold text-background transition hover:opacity-90"
         >
-          <BookOpen className="h-3 w-3" /> Read
+          {isPlayback ? <Play className="h-3 w-3" /> : <BookOpen className="h-3 w-3" />}{' '}
+          {actionLabel}
         </Link>
       </div>
 
@@ -109,12 +125,12 @@ function UpdateRow({ update, unread }: { update: MangaUpdate; unread: boolean })
           {update.chapters.map((chapter) => (
             <li key={chapter.id}>
               <Link
-                href={`/reader/${update.mangaId}?ch=${chapter.chapter_number}`}
+                href={openUnitHref(chapter)}
                 onClick={() => markRead(update.mangaId)}
                 className="flex items-center justify-between gap-3 py-2 pl-20 pr-4 text-xs text-muted-foreground transition hover:bg-accent/40 hover:text-foreground"
               >
                 <span className="min-w-0 truncate">
-                  Chapter {chapter.chapter_number}
+                  {unitLabel} {chapter.chapter_number}
                   {chapter.name ? ` · ${chapter.name}` : ''}
                 </span>
                 <span className="shrink-0 text-xs">

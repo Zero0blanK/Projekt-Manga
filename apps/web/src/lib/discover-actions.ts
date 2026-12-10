@@ -26,14 +26,14 @@ export async function addSourceMangaToLibrary(
   const created = await addManga({
     in_library: inLibrary,
     source: sourceId,
-    title: details.title,
+    title: details.title.trim().slice(0, 1000),
     slug: details.slug,
     author: (details.author ?? []).join(', ') || 'Unknown',
-    thumbnail_url: details.thumbnail_url,
+    thumbnail_url: details.thumbnail_url ?? '',
     artist: (details.artist ?? []).join(', ') || undefined,
-    description: details.description,
+    description: details.description ?? '',
     genres: details.genres.join(', '),
-    status: details.status,
+    status: details.status || 'UNKNOWN',
     chapters: details.chapters,
   });
 

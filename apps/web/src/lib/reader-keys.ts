@@ -21,6 +21,7 @@ export const READER_ACTIONS = [
   { id: 'chapterList', label: 'Chapter list' },
   { id: 'bookmarkChapter', label: 'Bookmark chapter' },
   { id: 'autoScroll', label: 'Auto-scroll (long strip)' },
+  { id: 'readerSettings', label: 'Reader settings' },
   { id: 'shortcuts', label: 'Keyboard shortcuts' },
 ] as const;
 
@@ -51,6 +52,7 @@ export const DEFAULT_KEY_BINDINGS: KeyBindings = {
   chapterList: ['c'],
   bookmarkChapter: ['b'],
   autoScroll: ['a'],
+  readerSettings: ['s'],
   shortcuts: ['?'],
 };
 

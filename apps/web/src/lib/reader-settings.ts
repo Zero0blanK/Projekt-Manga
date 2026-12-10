@@ -1,7 +1,8 @@
 'use client';
 
-import { createContext, useContext, useSyncExternalStore } from 'react';
-import { useSetting, useNumberSetting } from '@/lib/app-store';
+import { createContext, useContext, useMemo, useSyncExternalStore } from 'react';
+import { getSetting, useSetting, useNumberSetting } from '@/lib/app-store';
+import type { SettingScope } from '@/components/settings/field-controls';
 import { useProfilePreference } from '@/lib/profile-preferences';
 import { parseReaderOverride, type ReaderPreset } from '@/lib/reader-preferences';
 import {
@@ -115,6 +116,81 @@ function useReaderOverride(sourceId?: string, mangaId?: string) {
     parseReaderOverride,
     null,
   )[0];
+}
+
+/** The settings a title's own override can hold, by their setting key. */
+export const TITLE_SETTING_KEYS = {
+  pageLayout: 'pageLayout',
+  readingDirection: 'readingDirection',
+  zoomBehavior: 'zoomBehavior',
+  readerBrightness: 'brightness',
+  stripGap: 'stripGap',
+  pagePrefetchAhead: 'pagePrefetchAhead',
+  chapterPrefetchCount: 'chapterPrefetchCount',
+  [READER_COLOR_FILTER]: 'colorFilter',
+  [READER_TINT]: 'tint',
+  [READER_TINT_STRENGTH]: 'tintStrength',
+} as const satisfies Record<string, keyof ReaderPreset>;
+
+/**
+ * A title's override with `key` set to `value`, started from `base` (the settings in
+ * effect) when the title has none yet; undefined when the key can't be set per title.
+ */
+export function withTitleSetting(
+  override: ReaderPreset | null,
+  key: string,
+  value: unknown,
+  base: () => ReaderPreset,
+): ReaderPreset | undefined {
+  const field = TITLE_SETTING_KEYS[key as keyof typeof TITLE_SETTING_KEYS];
+  if (!field) return undefined;
+  return { ...(override ?? base()), [field]: value };
+}
+
+/**
+ * Settings › fields scoped to one title (the reader side panel's "This title"): the keys
+ * in TITLE_SETTING_KEYS read and write the title's override, the rest stay global.
+ */
+export function useTitleSettingScope(sourceId: string, mangaId: string) {
+  const [override, setOverride] = useProfilePreference<ReaderPreset | null>(
+    `reader-override:${sourceId}:${mangaId}`,
+    parseReaderOverride,
+    null,
+  );
+  const scope = useMemo<SettingScope>(() => {
+    const number = (key: string, fallback: number) => {
+      const n = Number(getSetting(key, fallback));
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const base = (): ReaderPreset => ({
+      name: 'This title',
+      pageLayout: String(getSetting('pageLayout', 'Two-page spread')),
+      readingDirection: resolveReadingDirection(
+        String(getSetting('readingDirection', 'Right to left')),
+        String(getSetting(`readerDirection:${sourceId}`, 'Use default')),
+      ),
+      zoomBehavior: String(getSetting('zoomBehavior', 'Smart')),
+      brightness: number('readerBrightness', DEFAULT_BRIGHTNESS),
+      stripGap: number('stripGap', DEFAULT_STRIP_GAP),
+      pagePrefetchAhead: number('pagePrefetchAhead', DEFAULT_PAGE_PREFETCH),
+      chapterPrefetchCount: number('chapterPrefetchCount', DEFAULT_CHAPTER_PREFETCH),
+      colorFilter: String(getSetting(READER_COLOR_FILTER, 'None')),
+      tint: String(getSetting(READER_TINT, 'None')),
+      tintStrength: number(READER_TINT_STRENGTH, DEFAULT_TINT_STRENGTH),
+    });
+    return {
+      read: (key) => {
+        const field = TITLE_SETTING_KEYS[key as keyof typeof TITLE_SETTING_KEYS];
+        return field && override ? override[field] : undefined;
+      },
+      write: (key, value) => {
+        const next = withTitleSetting(override, key, value, base);
+        if (next) setOverride(next);
+        return next !== undefined;
+      },
+    };
+  }, [override, setOverride, sourceId]);
+  return { scope, hasOverride: override !== null, reset: () => setOverride(null) };
 }
 
 /**

@@ -1,24 +1,17 @@
-// Cached HTML fetching (axios first, then Playwright/Puppeteer fallback) and the
-// paginated list/chapter scraping helpers built on it.
-
-import * as cheerio from 'cheerio';
 import { fetchHtmlWithPuppeteer } from '../config/puppeteer.config.js';
 import { fetchHtmlWithPlaywright } from '../config/playwright.config.js';
 import { getSourceFetchMode, getBrowserFallbackTimeoutMs } from '../config/source.config.js';
 import { AxiosInstance } from 'axios';
-import { AnyNode } from 'domhandler';
 
 import { TTLCache } from './cache.js';
 import { getOrchestrator } from '../features/Orchestrator.js';
 import type { AntiDetectionContext } from '../features/Orchestrator.js';
 import { getLogger } from '../features/DetectionLogger.js';
 import { getSourceCircuitBreaker } from '../features/SourceCircuitBreaker.js';
-import { classifyRequestError, SourceError } from '../sourceError.js';
+import { SourceError } from '../sourceError.js';
 
 const htmlCache = new TTLCache<string, string>(5 * 60 * 1000, 300, {
   autoPruneIntervalMs: 60 * 1000,
-  // Serve stale HTML for up to 2 minutes past TTL while refreshing in the background, so
-  // callers after expiry don't block on a full scrape.
   staleTtlMs: 2 * 60 * 1000,
 });
 const clearanceWarmupCooldown = new Map<string, number>();
@@ -89,16 +82,9 @@ function buildWarmupKey(source: string, url: string, context: AntiDetectionConte
 }
 
 interface WarmupResult {
-  /** True if the axios cookie jar is now worth a retry — a cheap axios re-fetch can
-   * succeed even when `result` itself doesn't have usable HTML (e.g. it belongs to a
-   * different concurrent request; see `forUrl`). */
   warmed: boolean;
-  /** The browser-fallback outcome for `forUrl`. */
   result: BrowserFallbackResult;
-  /** The URL this warmup actually fetched. `buildWarmupKey` dedupes by source+host, not
-   * by path, so a request for a *different* path on the same host can piggyback on an
-   * in-flight warmup that was really fetching someone else's URL — a caller must check
-   * this equals its own `url` before treating `result` as the answer to its own request. */
+  // Warmup dedupes by source+host, so callers must check forUrl matches before reusing result.html.
   forUrl: string;
 }
 
@@ -115,8 +101,6 @@ async function warmupCloudflareClearance(
   const cooldownUntil = clearanceWarmupCooldown.get(key) || 0;
 
   if (cooldownUntil > now) {
-    // Warmed recently for this host — nothing was fetched just now, so there's no HTML
-    // to hand back, only the signal that an axios retry is worth trying.
     return { warmed: true, result: { html: null, blocked: false }, forUrl: url };
   }
 
@@ -154,10 +138,6 @@ async function warmupCloudflareClearance(
 
 interface BrowserFallbackResult {
   html: string | null;
-  /** True only when at least one attempt actually got HTML back and that HTML was
-   * classified as a challenge/CAPTCHA/ban page — i.e. we know *why* it failed, not just
-   * that it did. Kept separate from "no html at all" (timeout, crashed navigation, no
-   * network) so a genuine block can be reported as one instead of a generic failure. */
   blocked: boolean;
 }
 
@@ -207,10 +187,7 @@ async function fetchWithBrowserFallback(
                 }),
               });
 
-        // Only html that actually came back *and* matched a challenge/ban pattern counts
-        // as a confirmed block — html-less failures (timeout, crashed navigation) don't
-        // tell us that, and treating them as "blocked" would misreport a different fault
-        // as Cloudflare the next time this runs for any source, not just this one.
+        // Only classify as blocked when HTML was received and matched a challenge/ban pattern.
         if (result.html) {
           if (!isBlockedHtml(orchestrator, result.html)) {
             return { html: result.html, blocked: false };
@@ -267,7 +244,6 @@ export async function getHtmlCached(
 
     let shouldWarmup: boolean;
 
-    // 1) axios first; its instance already rate-limits.
     try {
       const axiosStart = Date.now();
       const res = await api.get(path);
@@ -304,10 +280,7 @@ export async function getHtmlCached(
         logger,
       );
 
-      // The warmup fetched exactly this URL, so its result is already the answer to step 2;
-      // don't rerun the browser-fallback chain. `forUrl` won't match when a concurrent
-      // request for another path on this host owns the in-flight warmup, in which case
-      // this falls through and fetches its own URL.
+      // Only reuse warmup.result if it fetched this exact URL (keyed by host, not path).
       const gotOwnResult = warmup.forUrl === url;
 
       if (gotOwnResult && warmup.result.html && !isBlockedHtml(orchestrator, warmup.result.html)) {
@@ -340,9 +313,6 @@ export async function getHtmlCached(
         }
       }
 
-      // Warmup already ran the full browser-fallback chain against exactly this URL and
-      // every attempt came back a confirmed challenge/CAPTCHA page — running that chain
-      // again immediately below would just reproduce the same result.
       if (gotOwnResult && warmup.result.blocked) {
         if (context) {
           orchestrator.reportFailure(context, new Error(`Browser fallback failed for ${url}`));
@@ -360,10 +330,6 @@ export async function getHtmlCached(
       }
     }
 
-    // 2) Browser fallback. Cloudflare-heavy sources prioritize Puppeteer first. Only
-    // reached when warmup wasn't attempted, was for a different concurrent URL, or
-    // failed without a confirmed cause (e.g. a plain network error) — a confirmed block
-    // against this exact URL already returned/threw above.
     const browserFallbackStart = Date.now();
     const fallback = await fetchWithBrowserFallback(
       source,
@@ -386,9 +352,6 @@ export async function getHtmlCached(
       orchestrator.reportFailure(context, new Error(`Browser fallback failed for ${url}`));
     }
 
-    // Every fallback attempt returned a challenge/CAPTCHA/ban page, so report it as a block
-    // instead of classifyRequestError's generic "unexpected data" guess, which would
-    // misreport a Cloudflare block as a layout change.
     if (fallback.blocked) {
       throw new SourceError(
         'BLOCKED',
@@ -402,7 +365,6 @@ export async function getHtmlCached(
       );
     }
 
-    // Throwing keeps failed results out of the cache.
     throw new Error(`Failed to fetch HTML for ${baseUrl}${path}`);
   }
 
@@ -429,361 +391,6 @@ export async function getHtmlCached(
     },
     ttlMs,
   );
-}
-
-export interface ScraperConfig<T> {
-  source?: string;
-  sourceName?: string;
-  baseUrl: string;
-  basePath: string;
-  pageParam: string;
-  waitSelector: string;
-  itemSelector: string;
-  api: AxiosInstance;
-  extractItem: (node: cheerio.Cheerio<AnyNode>) => T;
-  useAntiDetection?: boolean;
-}
-
-export async function scrapePageLimited<T>(
-  config: ScraperConfig<T>,
-  pageNum: number,
-  skip: number,
-  take: number,
-): Promise<T[]> {
-  if (take <= 0) {
-    return [];
-  }
-
-  const {
-    baseUrl,
-    basePath,
-    pageParam,
-    waitSelector,
-    itemSelector,
-    extractItem,
-    api,
-    useAntiDetection = true,
-  } = config;
-
-  const logger = getLogger();
-  const orchestrator = getOrchestrator();
-  const breaker = getSourceCircuitBreaker();
-  const sourceKey = config.source || 'unknown';
-
-  const openRemainingMs = breaker.getOpenRemainingMs(sourceKey);
-  if (openRemainingMs > 0) {
-    throw new SourceError(
-      'BLOCKED',
-      `${config.sourceName || sourceKey} has failed repeatedly and is temporarily paused — retrying in ${Math.ceil(openRemainingMs / 1000)}s.`,
-      sourceKey,
-    );
-  }
-
-  const urlPath = `${basePath}${basePath.includes('?') ? '&' : '?'}${pageParam}=${pageNum}`;
-  let html: string | null = null;
-  let lastError: unknown = null;
-
-  let context = null;
-  if (useAntiDetection && orchestrator.isEnabled()) {
-    await orchestrator.waitRandomDelay();
-    context = await orchestrator.getContext();
-  }
-
-  try {
-    const res = await api.get(urlPath);
-    if (typeof res.data === 'string' && !isBlockedHtml(orchestrator, res.data, res.status)) {
-      html = res.data;
-    }
-  } catch (error) {
-    lastError = error;
-    logger.debug(`Axios fetch failed for page ${pageNum}`, {
-      error: (error as Error).message,
-    });
-  }
-
-  if (!html) {
-    const pageFetchStart = Date.now();
-    const pageUrl = `${baseUrl}${urlPath}`;
-    try {
-      const fallback = await fetchWithBrowserFallback(
-        config.source || 'unknown',
-        pageUrl,
-        waitSelector,
-        getBrowserFallbackTimeoutMs(),
-        context,
-        orchestrator,
-        logger,
-      );
-      html = fallback.html;
-
-      if (context && html) {
-        orchestrator.reportSuccess(context, Date.now() - pageFetchStart);
-      } else if (fallback.blocked) {
-        // Every attempt returned a challenge/CAPTCHA page: report that instead of leaving
-        // `lastError` as whatever axios saw, which would reach classifyRequestError's
-        // generic "unexpected data" guess below.
-        lastError = new SourceError(
-          'BLOCKED',
-          `${sourceKey} is blocking automated requests (Cloudflare). Try again later.`,
-          sourceKey,
-          {
-            reason: 'Cloudflare managed challenge',
-            detail: `Every fetch attempt for ${pageUrl} returned a challenge/CAPTCHA page instead of content.`,
-            url: pageUrl,
-          },
-        );
-      }
-    } catch (error) {
-      lastError = error;
-      if (context) {
-        orchestrator.reportFailure(context, error as Error);
-      }
-      logger.error(`Error fetching page ${pageNum} with Puppeteer`, error as Error);
-    }
-  }
-
-  // A real fetch failure (both axios and the browser fallback couldn't get the page)
-  // must be surfaced — it's not the same as a legitimately empty results page.
-  if (!html) {
-    breaker.recordFailure(sourceKey);
-    throw classifyRequestError(
-      lastError,
-      sourceKey,
-      config.sourceName || sourceKey || 'the source',
-    );
-  }
-
-  breaker.recordSuccess(sourceKey);
-
-  const $ = cheerio.load(html);
-  const collected: T[] = [];
-
-  let skipped = 0;
-  let taken = 0;
-
-  $(itemSelector).each((_, el) => {
-    if (skipped < skip) {
-      skipped++;
-      return;
-    }
-
-    if (taken >= take) {
-      return false; // Stop cheerio iteration
-    }
-
-    try {
-      const item = extractItem($(el));
-      if (item) {
-        collected.push(item);
-        taken++;
-      }
-    } catch (error) {
-      logger.error('Error extracting item', error as Error);
-    }
-  });
-
-  return collected;
-}
-
-export interface PaginatedScrapeOptions {
-  sitePageSize: number;
-  limit: number;
-  offset: number;
-}
-
-export async function scrapePaginated<T>(
-  config: ScraperConfig<T>,
-  options: PaginatedScrapeOptions,
-): Promise<T[]> {
-  const { sitePageSize, limit, offset } = options;
-
-  const startSitePage = Math.floor(offset / sitePageSize) + 1;
-  const offsetInStartPage = offset % sitePageSize;
-
-  const needNextPage = offsetInStartPage + limit > sitePageSize;
-
-  if (needNextPage) {
-    const takeFromFirstPage = Math.max(sitePageSize - offsetInStartPage, 0);
-    const takeFromNextPage = Math.max(limit - takeFromFirstPage, 0);
-
-    const [firstResult, nextResult] = await Promise.allSettled([
-      scrapePageLimited(config, startSitePage, offsetInStartPage, takeFromFirstPage),
-      scrapePageLimited(config, startSitePage + 1, 0, takeFromNextPage),
-    ]);
-    if (firstResult.status === 'rejected') throw firstResult.reason;
-    const nextBatch = nextResult.status === 'fulfilled' ? nextResult.value : [];
-
-    return [...firstResult.value, ...nextBatch].slice(0, limit);
-  }
-
-  const firstBatch = await scrapePageLimited(config, startSitePage, offsetInStartPage, limit);
-
-  if (firstBatch.length >= limit) {
-    return firstBatch;
-  }
-
-  const remain = limit - firstBatch.length;
-  try {
-    const nextBatch = await scrapePageLimited(config, startSitePage + 1, 0, remain);
-    return [...firstBatch, ...nextBatch];
-  } catch (error) {
-    if (firstBatch.length > 0) return firstBatch;
-    throw error;
-  }
-}
-
-export interface ChapterPagesConfig<T> {
-  source: string;
-  sourceName?: string;
-  baseUrl: string;
-  chapterUrl: string;
-  waitSelector: string;
-  itemSelector: string;
-  api: AxiosInstance;
-  extractItem?: (node: cheerio.Cheerio<AnyNode>, index: number) => T;
-  extractItemOnConfig?: (
-    item: T,
-    index: number,
-  ) => Promise<T | null | undefined> | T | null | undefined;
-  useAntiDetection?: boolean;
-}
-
-export interface ChapterPagesPaginationOptions {
-  limit: number;
-  offset: number;
-}
-
-export interface ChapterPagesResult<T> {
-  items: T[];
-  total: number;
-}
-
-export async function scrapeChapterPages<T>(
-  config: ChapterPagesConfig<T>,
-  options: ChapterPagesPaginationOptions,
-): Promise<ChapterPagesResult<T>> {
-  const {
-    source,
-    sourceName,
-    baseUrl,
-    chapterUrl,
-    waitSelector,
-    itemSelector,
-    extractItem,
-    extractItemOnConfig,
-    api,
-    useAntiDetection = true,
-  } = config;
-  const { limit, offset } = options;
-  const logger = getLogger();
-
-  const ttlMs = 5 * 60 * 1000; // 5 minutes
-
-  let html: string;
-  try {
-    html = await getHtmlCached(
-      source,
-      api,
-      baseUrl,
-      chapterUrl,
-      waitSelector,
-      ttlMs,
-      useAntiDetection,
-    );
-  } catch (error) {
-    logger.error(`[scraper] getHtmlCached failed`, error as Error);
-    throw classifyRequestError(error, source, sourceName || source);
-  }
-
-  const $ = cheerio.load(html);
-
-  const element = $(itemSelector).toArray();
-  const total = element.length;
-
-  if (total === 0) {
-    // The page loaded but no page images matched — almost certainly the site changed
-    // its markup rather than a genuinely empty chapter.
-    throw classifyRequestError(
-      new Error('no matching page elements'),
-      source,
-      sourceName || source,
-    );
-  }
-
-  const start = Math.min(offset, total);
-  const end = Math.min(total, start + limit);
-
-  const items: T[] = [];
-
-  for (let i = start; i < end; i++) {
-    const node = $(element[i]);
-    try {
-      const extracted = extractItem ? extractItem(node, i) : undefined;
-      const item = extractItemOnConfig ? await extractItemOnConfig(extracted!, i) : extracted;
-
-      if (item) {
-        items.push(item);
-      }
-    } catch (error) {
-      logger.error('Error extracting chapter page item', error as Error);
-    }
-  }
-
-  return { items, total };
-}
-
-export async function baseUrlPageScraper<T>(
-  source: string,
-  api: AxiosInstance,
-  baseUrl: string,
-  options: {
-    delayMs?: number;
-    ttlMs?: number;
-    buildPath: (item: T, index: number) => string;
-    waitSelector: string;
-    extractItem: (html: string, item: T, index: number) => T | null;
-    useAntiDetection?: boolean;
-  },
-  item: T,
-  index: number,
-): Promise<T | null> {
-  const {
-    delayMs = 250,
-    ttlMs = 5 * 60 * 1000,
-    buildPath,
-    waitSelector,
-    extractItem,
-    useAntiDetection = true,
-  } = options;
-  const logger = getLogger();
-  const orchestrator = getOrchestrator();
-
-  if (useAntiDetection && orchestrator.isEnabled()) {
-    await orchestrator.waitRandomDelay();
-  } else if (delayMs > 0) {
-    await new Promise((resolve) => setTimeout(resolve, delayMs));
-  }
-
-  const path = buildPath(item, index);
-
-  let html: string;
-
-  try {
-    html = await getHtmlCached(source, api, baseUrl, path, waitSelector, ttlMs, useAntiDetection);
-  } catch (e) {
-    logger.error(`[scraper] baseUrlPageScraper getHtmlCached failed`, e as Error);
-    return null;
-  }
-
-  return extractItem(html, item, index);
-}
-
-export function parseHtml(html: string): cheerio.CheerioAPI {
-  return cheerio.load(html);
-}
-
-export function clearHtmlCache(): void {
-  htmlCache.clear();
 }
 
 export function getCacheStats() {

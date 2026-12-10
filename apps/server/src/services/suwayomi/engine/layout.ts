@@ -2,47 +2,23 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
-/**
- * Where the extension engine lives, and the record of what is installed.
- *
- * Everything is in `suwayomi-engine/` beside the database, which on desktop is the app's
- * user-data folder:
- *   runtime/<version>/   the Java runtime
- *   server/<version>/    Suwayomi-Server's jar
- *   data/                the engine's own data: its extensions, their settings, server.conf
- *   staging/             downloads in progress; nothing in it is ever used to run
- *   logs/engine.log      the engine's output
- *   engine.json          what is installed (below)
- */
-
 export interface InstalledVersions {
   server: string;
   runtime: string;
 }
 
 export interface EngineRecord {
-  /** The versions the engine runs. */
   active: InstalledVersions;
-  /** The versions before the last update, kept until the new ones have started once. */
   previous: InstalledVersions | null;
-  /** Set by an update; cleared once the engine has started on the new versions. */
   unverified: boolean;
-  /** The engine's generated login, the password encrypted with tokenCrypto. */
   login: { username: string; password_encrypted: string };
-  /** Java heap limit, in MB. */
   memoryMb: number;
-  /** Start the engine when the server starts. */
   startWithServer: boolean;
-  /** Install newer versions as soon as a check finds them. */
   autoUpdate: boolean;
-  /** The installed FlareSolverr (the Cloudflare bypass), or null when it isn't installed. */
   flareSolverr: string | null;
-  /** FlareSolverr is installed but turned off: it doesn't start with the engine. */
   flareSolverrOff?: boolean;
-  /** Install a newer FlareSolverr as soon as a check finds one; on unless turned off. */
   flareSolverrAutoUpdate?: boolean;
-  /** The repositories the engine already had were copied into the app's repository list
-   * once, when there came to be one list; never again, so one removed there stays gone. */
+  /** Set once after migrating engine repos so deleted repos stay removed. */
   repositoriesAdopted?: boolean;
 }
 
@@ -52,7 +28,7 @@ export const MAX_MEMORY_MB = 8192;
 
 let overrideRoot: string | null = null;
 
-/** The engine folder, beside the database. */
+/** Returns the `suwayomi-engine` root directory beside the SQLite database. */
 export function engineRoot(): string {
   if (overrideRoot) return overrideRoot;
   const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
@@ -60,7 +36,7 @@ export function engineRoot(): string {
   return path.join(databaseDir, 'suwayomi-engine');
 }
 
-/** Test seam: puts the engine folder somewhere disposable. */
+/** Overrides the engine root directory (intended for tests). */
 export function setEngineRootForTests(root: string | null): void {
   overrideRoot = root;
 }
@@ -75,13 +51,9 @@ export const enginePaths = {
   logsDir: () => path.join(engineRoot(), 'logs'),
   logFile: () => path.join(engineRoot(), 'logs', 'engine.log'),
   pidFile: () => path.join(engineRoot(), 'engine.pid'),
-  /** Everything of FlareSolverr's: its versions, and `home/` below. */
   flareSolverrRoot: () => path.join(engineRoot(), 'flaresolverr'),
-  /** Its home folder, where it keeps the chromedriver it patches; its own, so it never
-   * shares one with another FlareSolverr on the machine. */
   flareSolverrHome: () => path.join(engineRoot(), 'flaresolverr', 'home'),
   flareSolverrDir: (version: string) => path.join(engineRoot(), 'flaresolverr', safeName(version)),
-  /** Its executable, in the `flaresolverr/` folder its archive unpacks. */
   flareSolverrExe: (version: string) =>
     path.join(
       engineRoot(),
@@ -95,7 +67,7 @@ export const enginePaths = {
   recordFile: () => path.join(engineRoot(), 'engine.json'),
 };
 
-/** A version as a folder name: only the characters a release tag uses. */
+/** Validates a release version string for safe use as a directory name. */
 export function safeName(version: string): string {
   if (!/^[\w.+-]{1,64}$/.test(version) || version === '.' || version === '..') {
     throw new Error(`Not a version: ${JSON.stringify(version)}`);
@@ -117,7 +89,7 @@ function isVersions(value: unknown): value is InstalledVersions {
   return typeof v.server === 'string' && typeof v.runtime === 'string';
 }
 
-/** Reads engine.json, keeping only a well-formed record. */
+/** Reads and validates `engine.json`, returning null if missing or malformed. */
 export function readRecord(): EngineRecord | null {
   let raw: unknown;
   try {
@@ -155,8 +127,7 @@ export function readRecord(): EngineRecord | null {
   };
 }
 
-// Record writes run one at a time: two at once shared the temp file, and a slow
-// read-modify-write could put back fields another write had just changed.
+// Serialize record writes so concurrent updates don't clobber each other or share the temp file.
 let recordWrites: Promise<unknown> = Promise.resolve();
 function queueRecordWrite(task: () => Promise<void>): Promise<void> {
   const run = recordWrites.then(task, task);
@@ -164,12 +135,12 @@ function queueRecordWrite(task: () => Promise<void>): Promise<void> {
   return run;
 }
 
-/** Writes engine.json whole and renames it into place, so a crash never leaves half. */
+/** Atomically writes `engine.json` via temp file and rename. */
 export function writeRecord(record: EngineRecord | null): Promise<void> {
   return queueRecordWrite(() => putRecord(record));
 }
 
-/** Changes some fields of the record as it is when the write runs, not when it was asked for. */
+/** Applies a partial update to the current `engine.json` record atomically. */
 export function patchRecord(patch: Partial<EngineRecord>): Promise<void> {
   return queueRecordWrite(async () => {
     const current = readRecord();
@@ -189,7 +160,7 @@ async function putRecord(record: EngineRecord | null): Promise<void> {
   await fsp.rename(temporary, file);
 }
 
-/** Total size of a folder, for "disk use". Missing folders count as 0. */
+/** Returns recursive byte size of `dir` (0 if missing; ignores files deleted mid-walk). */
 export async function folderSize(dir: string): Promise<number> {
   let total = 0;
   let entries: fs.Dirent[];
@@ -201,16 +172,12 @@ export async function folderSize(dir: string): Promise<number> {
   for (const entry of entries) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) total += await folderSize(full);
-    // A download moves and deletes files while this walks; a vanished one counts as 0.
     else if (entry.isFile()) total += (await fsp.stat(full).catch(() => null))?.size ?? 0;
   }
   return total;
 }
 
-/**
- * Options to delete a folder a program just stopped running from: Windows keeps its files
- * locked for a moment after it exits, so Node retries for a few seconds on EBUSY/EPERM.
- */
+/** Recursive `rm` options with retries for Windows transient file locks after process exit. */
 export const REMOVE_FOLDER = {
   recursive: true,
   force: true,
@@ -218,10 +185,7 @@ export const REMOVE_FOLDER = {
   retryDelay: 100,
 } as const;
 
-/**
- * Renames, retrying for a few seconds while Windows reports the files busy: antivirus
- * scans freshly unpacked files and holds them open, which fails a rename with EPERM.
- */
+/** Renames `from` to `to`, retrying on Windows `EPERM`/`EBUSY`/`EACCES` (e.g. AV scans). */
 export async function renameWithRetry(from: string, to: string): Promise<void> {
   for (let attempt = 0; ; attempt++) {
     try {

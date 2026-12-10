@@ -218,7 +218,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
                   <span className="sr-only">Storage limit in GB</span>
                   <input
                     type="number"
-                    min={1 / 1024 ** 3}
+                    min={0.01}
                     step="any"
                     value={limitGb}
                     disabled={!stats || savingLimit}

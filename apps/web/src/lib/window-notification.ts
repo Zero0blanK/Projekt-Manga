@@ -35,7 +35,7 @@ export function showWindowNotification({
   try {
     const notification = new window.Notification(privateText ? 'ProjektManga' : title, {
       body: privateText ? 'You have a notification. Open the app for details.' : body,
-      icon: new URL('/brand/ProjektManga.logo.png', window.location.origin).href,
+      icon: new URL('/assets/ProjektManga.icon.png', window.location.origin).href,
       tag: `projekt-manga:${tag}`,
       lang: document.documentElement.lang || 'en',
     });

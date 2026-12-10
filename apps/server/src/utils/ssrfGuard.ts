@@ -4,12 +4,6 @@ import net from 'net';
 import http from 'http';
 import https from 'https';
 
-/**
- * Blocks requests to private, loopback, link-local, and other non-public IP ranges so
- * client-suppliable URLs (image proxy, thumbnail sync) can't be used to reach internal
- * network services or cloud metadata endpoints. Public image hosts are unaffected.
- */
-
 export class UnsafeUrlError extends Error {
   constructor(message = 'URL resolves to a disallowed address') {
     super(message);
@@ -17,13 +11,7 @@ export class UnsafeUrlError extends Error {
   }
 }
 
-/**
- * An IPv4-mapped IPv6 address as its four dotted octets, or null.
- *
- * Both spellings have to be handled: `::ffff:127.0.0.1` and `::ffff:7f00:1` are the same
- * loopback address, and Node's `net.isIPv6` accepts both. Decoding only the dotted form
- * would leave the hex form unrecognised and classified as "public", bypassing the guard.
- */
+// Decode both dotted (::ffff:127.0.0.1) and hex (::ffff:7f00:1) forms so hex isn't misclassified as public.
 function unmapIpv4(normalized: string): string | null {
   if (!normalized.startsWith('::ffff:')) {
     return null;
@@ -34,7 +22,7 @@ function unmapIpv4(normalized: string): string | null {
     return suffix;
   }
 
-  // Hex form: one or two groups encoding the 32 bits, e.g. 7f00:1 or 7f00:0001.
+  // Hex form: one or two groups encoding the 32 bits.
   const groups = suffix.split(':');
   if (groups.length !== 2 || !groups.every((g) => /^[0-9a-f]{1,4}$/.test(g))) {
     return null;
@@ -114,14 +102,12 @@ function isInRange(ip: string, range: string, family: 4 | 6): boolean {
   return addressValue(ip, family) >> shift === addressValue(network, family) >> shift;
 }
 
-/** Shared by URL preflight and the socket lookup used for the actual connection. */
+/** Returns true if the IP is in a private, loopback, link-local, or reserved range. */
 export function isDisallowedIpAddress(ip: string): boolean {
   if (net.isIPv4(ip)) return IPV4_NON_PUBLIC_RANGES.some((range) => isInRange(ip, range, 4));
   if (!net.isIPv6(ip)) return true;
 
-  // A zone id ("fe80::1%eth0") only exists on link-local addresses, which are never public.
-  // It also can't be parsed as hex, and this runs inside a socket lookup callback where a
-  // throw would escape the request — so anything unparsable is refused, not thrown.
+  // Zone IDs only exist on link-local addresses and fail hex parsing; refuse without throwing inside lookup.
   if (ip.includes('%')) return true;
   const normalized = ip.toLowerCase();
   try {
@@ -137,37 +123,19 @@ function isPrivateOrReservedIp(ip: string): boolean {
   return isDisallowedIpAddress(ip);
 }
 
-/** `URL.hostname` keeps the brackets around an IPv6 literal (`[::1]`), which `net.isIP`
- * does not accept. */
 function unbracketHost(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
 
-/** Synchronous check usable in axios's `beforeRedirect` hook: blocks a redirect hop
- * that points straight at a private/reserved IP literal. It only catches literals; the
- * authoritative check is `guardedHttpAgent`, which validates the address each connection
- * actually uses. */
+/** Synchronous check for axios `beforeRedirect` to reject private/reserved IP literals. */
 export function isDisallowedRedirectHost(rawHostname: string): boolean {
   const hostname = unbracketHost(rawHostname);
   return net.isIP(hostname) ? isPrivateOrReservedIp(hostname) : hostname === 'localhost';
 }
 
 /**
- * A `lookup` implementation for Node's HTTP agents that rejects any resolved address in a
- * private or reserved range.
- *
- * This is the only check in this file that can't be bypassed, because it runs when the
- * socket is about to connect, on the exact address being connected to. It covers what
- * `assertPublicHttpUrl` cannot:
- *
- * - **Redirects.** `beforeRedirect` only sees a hostname, so a redirect to a hostname that
- *   resolves to 127.0.0.1 would pass it.
- * - **TOCTOU.** A hostname validated by `assertPublicHttpUrl` can resolve differently by
- *   request time (DNS rebinding). Validating during lookup removes that window.
- *
- * Pass the agents below as axios's `httpAgent`/`httpsAgent`, with `proxy: false` (an
- * `HTTP_PROXY` would resolve DNS itself, past this check), on any request whose URL came
- * from outside this app.
+ * HTTP agent `lookup` that rejects private/reserved IPs at socket connect time,
+ * preventing DNS rebinding (TOCTOU) and redirect bypasses. Callers must set `proxy: false`.
  */
 export const guardedLookup: net.LookupFunction = (hostname, options, callback) => {
   dnsCallback.lookup(hostname, options, (err, address, family) => {
@@ -202,8 +170,7 @@ function assertConnectHostPublic(options: { host?: string; hostname?: string }):
   }
 }
 
-/** `http.Agent` that validates BOTH DNS resolutions (`lookup`) AND direct IP literals
- * (`createConnection`), closing the Node `net.connect` gap where IP literals skip `lookup`. */
+// Validate both DNS lookup and direct IP literals (net.connect skips lookup for literals).
 class GuardedHttpAgent extends http.Agent {
   override createConnection(
     options: http.ClientRequestArgs,
@@ -239,12 +206,7 @@ class GuardedHttpsAgent extends https.Agent {
 export const guardedHttpAgent: http.Agent = new GuardedHttpAgent({ lookup: guardedLookup });
 export const guardedHttpsAgent: https.Agent = new GuardedHttpsAgent({ lookup: guardedLookup });
 
-/**
- * One-off agents that open a brand-new connection and close it afterwards. Some CDNs
- * (Cloudflare in particular) start refusing a pooled keep-alive connection after a burst
- * of requests and keep refusing it for as long as it is reused; a retry on a fresh
- * connection is what gets through. Same address guard as the shared agents.
- */
+/** Returns non-pooled guarded agents to bypass CDN keep-alive connection blocks. */
 export function freshGuardedAgents(): { httpAgent: http.Agent; httpsAgent: https.Agent } {
   return {
     httpAgent: new GuardedHttpAgent({ lookup: guardedLookup, keepAlive: false }),
@@ -252,9 +214,7 @@ export function freshGuardedAgents(): { httpAgent: http.Agent; httpsAgent: https
   };
 }
 
-/** Throws UnsafeUrlError if the URL's protocol isn't http(s) or its host resolves to a
- * private/reserved IP. Callers should fetch the URL right after calling this — DNS can
- * change between calls (TOCTOU), so this is defense-in-depth, not an absolute guarantee. */
+/** Pre-flight URL check; defense-in-depth alongside `guardedLookup` (subject to DNS TOCTOU). */
 export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
   let parsed: URL;
   try {

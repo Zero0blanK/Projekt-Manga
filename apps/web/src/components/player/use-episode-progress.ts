@@ -36,7 +36,7 @@ export type EpisodeTarget = {
 export function useEpisodeProgress(target: EpisodeTarget | null) {
   const targetRef = useRef(target);
   const latest = useRef<{ position: number; duration?: number } | null>(null);
-  const lastSaved = useRef(0);
+  const lastSaved = useRef(Date.now());
   const takeElapsed = useReadingClock();
 
   const flush = useCallback(
@@ -58,7 +58,7 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
         source: episode.source,
         manga_slug: episode.mangaSlug,
         manga_id: episode.mangaId,
-        title: episode.title,
+        title: episode.title.trim().slice(0, 1000),
         source_chapter_key: episode.sourceChapterKey,
         pages_read: 0,
         time_read,
@@ -85,6 +85,7 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
   useEffect(() => {
     targetRef.current = target;
     latest.current = null;
+    lastSaved.current = Date.now();
     const activeTarget = target;
     return () => {
       flush(activeTarget);

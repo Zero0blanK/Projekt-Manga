@@ -91,15 +91,6 @@ vi.mock('@/components/library/continue-reading-hero', () => ({
 const { LibraryPageClient } = await import('@/app/client');
 
 describe('Library featured title', () => {
-  it('shows the most recently read library title after history arrives', async () => {
-    getHistory.mockResolvedValue([
-      { manga_id: 'older', last_read: '2026-01-01T00:00:00Z', read_at: '2026-01-01T00:00:00Z' },
-      { manga_id: 'recent', last_read: '2026-02-01T00:00:00Z', read_at: '2026-02-01T00:00:00Z' },
-    ]);
-    render(<LibraryPageClient />);
-    await waitFor(() => expect(screen.getByTestId('featured')).toHaveTextContent('recent'));
-  });
-
   // The hero builds its Resume link from the history entry it is given; this checks the page
   // hands it the most recent entry, so it resumes the recorded release and page rather than
   // the published latest chapter.

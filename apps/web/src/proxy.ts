@@ -23,18 +23,40 @@ import { NextResponse, type NextRequest } from 'next/server';
  * the web origin and this is inert. The matcher keeps it off every other route.
  */
 export function proxy(request: NextRequest) {
-  const apiPort = process.env.PROJEKT_MANGA_API_PORT ?? '4000';
+  const apiPort = process.env.PROJEKT_MANGA_API_PORT;
+
+  // Shikimori refuses `*.localhost` redirect URIs, so its app lists plain `localhost:<port>`.
+  // The session cookie lives on projektmanga.localhost, so send the callback there first.
+  if (
+    apiPort &&
+    request.nextUrl.hostname === 'localhost' &&
+    /^\/api\/trackers\/[^/]+\/callback$/.test(request.nextUrl.pathname)
+  ) {
+    const url = request.nextUrl.clone();
+    url.hostname = 'projektmanga.localhost';
+    return NextResponse.redirect(url);
+  }
 
   // `pathname + search` rather than passing `request.url` as the base: the incoming URL's
   // origin is projektmanga.localhost:<webPort>, and only the path and query should carry
   // over to the API's own origin.
   const target = new URL(
     `${request.nextUrl.pathname}${request.nextUrl.search}`,
-    `http://127.0.0.1:${apiPort}`,
+    `http://127.0.0.1:${apiPort ?? '4000'}`,
   );
 
-  return NextResponse.rewrite(target);
+  // Set only by the desktop app, whose web server listens on loopback alone. The Host check
+  // keeps a site that points its own name at 127.0.0.1 from borrowing the token.
+  const adminToken = process.env.PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN;
+  const host = (request.headers.get('host') ?? '').replace(/:\d+$/, '');
+  if (!adminToken || !DESKTOP_HOSTS.has(host)) return NextResponse.rewrite(target);
+
+  const headers = new Headers(request.headers);
+  headers.set('x-admin-token', adminToken);
+  return NextResponse.rewrite(target, { request: { headers } });
 }
+
+const DESKTOP_HOSTS = new Set(['projektmanga.localhost', 'localhost', '127.0.0.1']);
 
 export const config = {
   matcher: '/api/:path*',

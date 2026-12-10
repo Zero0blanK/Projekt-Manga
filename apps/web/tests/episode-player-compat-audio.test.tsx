@@ -212,4 +212,28 @@ describe('EpisodePlayer desktop compat audio handling', () => {
       await screen.findByText('Audio codec unsupported — install ffmpeg for desktop audio'),
     ).toBeInTheDocument();
   });
+
+  it('prefers hls.js over native HLS even when video.canPlayType reports maybe', async () => {
+    setMockMediaSource(() => true);
+    const canPlaySpy = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('maybe');
+
+    try {
+      render(
+        <EpisodePlayer
+          streams={hlsStreams}
+          startAt={0}
+          autoPlay={false}
+          onTime={() => {}}
+          onEnded={() => {}}
+        />,
+      );
+
+      await waitFor(() => expect(hlsMocks.instances).toHaveLength(1));
+      expect(hlsMocks.instances[0]!.loadSource).toHaveBeenCalledWith(
+        '/api/source/media-proxy?t=signed-ticket',
+      );
+    } finally {
+      canPlaySpy.mockRestore();
+    }
+  });
 });

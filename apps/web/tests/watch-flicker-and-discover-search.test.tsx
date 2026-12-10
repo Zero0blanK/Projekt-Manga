@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, render, waitFor } from '@testing-library/react';
 import { queryClient, queryKeys } from '@/lib/query-client';
-import { EpisodePlayer } from '@/components/player/episode-player';
 
 const { getMangaChapters, getEpisodeStreams, getDownloadedEpisodeMedia } = vi.hoisted(() => ({
   getMangaChapters: vi.fn(),
@@ -43,29 +42,6 @@ describe('watch player stability and skip popup removal', () => {
   afterEach(() => {
     queryClient.clear();
     clearEpisodeStreamCache();
-  });
-
-  it('does not show a floating Skip OP popup during the opening minutes', () => {
-    const { container } = render(
-      <EpisodePlayer
-        streams={{
-          streams: [{ url: 'https://cdn.example.com/ep1.mp4', type: 'mp4', quality: '1080p' }],
-          subtitles: [],
-        }}
-        startAt={0}
-        onTime={vi.fn()}
-        onEnded={vi.fn()}
-      />,
-    );
-
-    const video = container.querySelector('video')!;
-    Object.defineProperty(video, 'duration', { value: 1440, configurable: true });
-    Object.defineProperty(video, 'currentTime', { value: 15, writable: true, configurable: true });
-    fireEvent.durationChange(video);
-    fireEvent.timeUpdate(video);
-
-    expect(screen.queryByText(/Skip OP/i)).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Dismiss skip intro' })).not.toBeInTheDocument();
   });
 
   it('does not clear streams or reload the player when chaptersQuery refreshes with updated progress', async () => {
@@ -131,6 +107,6 @@ describe('watch player stability and skip popup removal', () => {
 
     await waitFor(() => expect(container.querySelector('video')).toBe(initialVideo));
     expect(getEpisodeStreams).toHaveBeenCalledTimes(1);
-    expect(getDownloadedEpisodeMedia).toHaveBeenCalledTimes(1);
+    expect(getDownloadedEpisodeMedia).not.toHaveBeenCalled();
   });
 });

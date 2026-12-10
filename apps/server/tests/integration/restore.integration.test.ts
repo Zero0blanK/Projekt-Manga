@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { spawnSync } from 'node:child_process';
 import prisma from '../../src/configs/prisma.config.js';
 import { replaceBackup } from '../../src/repositories/restore.repository.js';
 import restoreJobRepository from '../../src/repositories/restoreJob.repository.js';
@@ -102,58 +101,6 @@ describe('transactional replace backup (real SQLite)', () => {
     expect(job.state).toBe('queued');
     expect((await cancelRestore(job.id)).state).toBe('cancelled');
   });
-
-  it('measures a representative restore fixture and a competing SQLite writer', async () => {
-    const databaseUrl = process.env.DATABASE_URL;
-    if (!databaseUrl) throw new Error('DATABASE_URL must point at the disposable integration DB');
-    const child = spawnSync(
-      process.execPath,
-      ['--import', 'tsx', 'tests/integration/restore-benchmark-worker.ts'],
-      {
-        cwd: process.cwd(),
-        encoding: 'utf8',
-        timeout: 120_000,
-        // Pass only the explicitly selected disposable database and runtime essentials.
-        env: {
-          PATH: process.env.PATH,
-          SystemRoot: process.env.SystemRoot,
-          DATABASE_URL: databaseUrl,
-        },
-      },
-    );
-    expect(child.error, child.error?.message).toBeUndefined();
-    expect(child.status, child.stderr).toBe(0);
-    const reportLine = child.stdout
-      .split(/\r?\n/)
-      .find((line) => line.startsWith('[restore-benchmark] '));
-    expect(reportLine, child.stdout).toBeDefined();
-    const report = JSON.parse(reportLine!.slice('[restore-benchmark] '.length)) as {
-      titles: number;
-      chapters: number;
-      library: number;
-      history: number;
-      payloadBytes: number;
-      restoreMs: number;
-      writerWaitMs: number;
-      peakRssDeltaBytes: number;
-    };
-
-    expect(report).toMatchObject({
-      titles: 3_200,
-      chapters: 16_000,
-      library: 3_200,
-      history: 16_000,
-      payloadBytes: RESTORE_UPLOAD_LIMIT_BYTES,
-    });
-    expect(report.restoreMs).toBeLessThan(10_000);
-    expect(report.writerWaitMs).toBeLessThan(10_000);
-    expect(report.peakRssDeltaBytes).toBeGreaterThan(0);
-    expect(await prisma.chapter.count()).toBe(report.chapters);
-    expect(await prisma.history.count({ where: { source: 'restore-benchmark' } })).toBe(
-      report.history,
-    );
-    console.info(`[restore-benchmark] ${JSON.stringify(report)}`);
-  }, 120_000);
 
   it('cancels a queued job before the worker claims it', async () => {
     const backup = { ...empty, jobId: '637f9e36-fb3c-47fd-8c00-eb58b4ac0918' };

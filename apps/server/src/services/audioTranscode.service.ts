@@ -2,16 +2,10 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { detectFfmpeg } from './episodeDownload.service.js';
 
-/** Safety ceiling for a single transcoded MPEG-TS HLS segment in memory. */
 const MAX_TRANSCODED_SEGMENT_BYTES = 128 * 1024 * 1024;
-/** Upper bound on a single segment transcode so malformed bytes cannot hang a worker. */
 const SEGMENT_TRANSCODE_TIMEOUT_MS = 60_000;
 
-/**
- * Rewrites AAC audio codec identifiers (`mp4a.40.2`, `mp4a.40.5`, `mp4a.40.29`) inside HLS
- * `CODECS="..."` attributes to `mp4a.40.34` (MPEG-1/2 Layer III / MP3), which `hls.js` maps
- * to `audio/mpeg` so stock Electron builds without proprietary AAC codecs decode audio.
- */
+/** Rewrites AAC codec strings in HLS `CODECS="..."` to `mp4a.40.34` (MP3) for Electron playback. */
 export function rewritePlaylistCodecsForCompat(playlistText: string): string {
   return playlistText.replace(/CODECS="([^"]*)"/gi, (_match, codecs: string) => {
     const rewritten = codecs.replace(/\bmp4a\.40\.(?:2|5|29)\b/gi, 'mp4a.40.34');
@@ -19,11 +13,7 @@ export function rewritePlaylistCodecsForCompat(playlistText: string): string {
   });
 }
 
-/**
- * Finds the byte offset of the MPEG-TS sync byte (`0x47`), checking offset 0 first and then
- * scanning the first 512 bytes for a 188-byte-spaced sync pair (handles ID3 tags or
- * disguised headers prepended by some HLS hosts). Returns `-1` when not MPEG-TS.
- */
+/** Finds the MPEG-TS sync byte (`0x47`) offset within the first 512 bytes, or `-1`. */
 export function findMpegTsSyncOffset(buf: Buffer): number {
   if (buf.length < 1) return -1;
   if (buf[0] === 0x47 && (buf.length < 189 || buf[188] === 0x47)) return 0;
@@ -35,39 +25,25 @@ export function findMpegTsSyncOffset(buf: Buffer): number {
   return -1;
 }
 
-/**
- * Checks whether a buffer looks like an MPEG-TS transport stream: sync byte `0x47` at
- * offset 0 (with matching packet boundary at offset 188 when >= 189 bytes) or within the
- * first 512 bytes.
- */
+/** Returns true if `buf` contains an MPEG-TS sync pattern within the first 512 bytes. */
 export function isMpegTsBuffer(buf: Buffer): boolean {
   return findMpegTsSyncOffset(buf) >= 0;
 }
 
-/**
- * Checks whether a buffer starts with an ISO BMFF (MP4 / fMP4) box (`ftyp`, `styp`, `moof`)
- * at byte offset 4.
- */
+/** Returns true if `buf` starts with an ISO BMFF box (`ftyp`, `styp`, or `moof`). */
 export function isIsoBmffBuffer(buf: Buffer): boolean {
   if (buf.length < 8) return false;
   const boxType = buf.subarray(4, 8).toString('ascii');
   return boxType === 'ftyp' || boxType === 'styp' || boxType === 'moof';
 }
 
-/**
- * Checks whether a buffer starts with a complete standalone MP4 (`ftyp` box) rather than an
- * fMP4 HLS media fragment (`styp` / `moof`, which lacks a `moov` header and cannot be piped
- * standalone into `ffmpeg`).
- */
+/** Returns true if `buf` starts with a standalone MP4 `ftyp` box (not a fragment). */
 export function isStandaloneMp4Buffer(buf: Buffer): boolean {
   if (buf.length < 8) return false;
   return buf.subarray(4, 8).toString('ascii') === 'ftyp';
 }
 
-/**
- * Checks whether a buffer is a raw ADTS AAC audio segment (optionally preceded by an ID3v2
- * timestamp tag, as commonly served by demuxed HLS `#EXT-X-MEDIA:TYPE=AUDIO` playlists).
- */
+/** Returns true if `buf` is a raw ADTS AAC segment (with optional ID3v2 prefix). */
 export function isAdtsAacBuffer(buf: Buffer): boolean {
   if (buf.length < 2) return false;
   let offset = 0;
@@ -114,12 +90,7 @@ function killFfmpegProcess(child: ChildProcess): void {
   }
 }
 
-/**
- * Remuxes an MPEG-TS HLS segment with `-c:v copy` and transcodes its audio track to MP3
- * (`libmp3lame`), preserving timestamps (`-copyts -muxdelay 0`) for seamless `hls.js` stitching.
- * Returns `null` when `ffmpeg` is unavailable, the request is aborted, concurrency is saturated,
- * or transcoding fails.
- */
+/** Remuxes an MPEG-TS segment copying video and transcoding audio to MP3; returns null on failure/abort. */
 export async function transcodeTsSegmentAudioToMp3(
   input: Buffer,
   signal?: AbortSignal,
@@ -234,11 +205,7 @@ export async function transcodeTsSegmentAudioToMp3(
   });
 }
 
-/**
- * Transcodes a standalone demuxed HLS audio segment (e.g. raw ADTS `.aac` or ID3-prefixed
- * AAC) to MP3 (`audio/mpeg`) for stock Electron builds lacking AAC decoders.
- * Returns `null` when `ffmpeg` is unavailable, aborted, or transcoding fails.
- */
+/** Transcodes a demuxed ADTS AAC segment to MP3; returns null on failure/abort. */
 export async function transcodeAudioSegmentToMp3(
   input: Buffer,
   signal?: AbortSignal,
@@ -344,11 +311,7 @@ export async function transcodeAudioSegmentToMp3(
   });
 }
 
-/**
- * Pipes a direct video stream (MP4 / MKV / fMP4) through `ffmpeg`, copying video and
- * transcoding audio to Opus inside fragmented MP4 (`video/mp4`) for Electron playback.
- * Returns `null` when `ffmpeg` is unavailable or already aborted.
- */
+/** Pipes a video stream through `ffmpeg`, copying video and transcoding audio to Opus fMP4. */
 export async function transcodeStreamAudioToMp4Opus(
   input: Readable,
   signal?: AbortSignal,
@@ -400,11 +363,17 @@ export async function transcodeStreamAudioToMp4Opus(
   const stdin = child.stdin;
   const stdout = child.stdout;
   let cleaned = false;
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseTranscodeSlot();
+  };
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
-    releaseTranscodeSlot();
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     input.unpipe(stdin);
     if (!input.destroyed) input.destroy();
@@ -422,8 +391,9 @@ export async function transcodeStreamAudioToMp4Opus(
   input.on('error', () => {
     if (!stdin.destroyed) stdin.end();
   });
-  child.on('error', () => cleanup());
-  child.on('close', () => {
+  child.once('error', () => cleanup());
+  child.once('close', () => {
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });
 
@@ -436,10 +406,7 @@ export async function transcodeStreamAudioToMp4Opus(
   return { stream: stdout, cleanup };
 }
 
-/**
- * Transcodes an offline downloaded `.mp4` file's audio to Opus in a fragmented MP4 stream
- * while copying video untouched. Returns `null` when `ffmpeg` is unavailable or aborted.
- */
+/** Transcodes an offline `.mp4` file's audio to Opus fMP4 while copying video untouched. */
 export async function transcodeFileAudioToMp4Opus(
   filePath: string,
   signal?: AbortSignal,
@@ -447,6 +414,7 @@ export async function transcodeFileAudioToMp4Opus(
   if (signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
+  if (!tryAcquireTranscodeSlot()) return null;
 
   let child: ChildProcess;
   try {
@@ -477,20 +445,29 @@ export async function transcodeFileAudioToMp4Opus(
       { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true },
     );
   } catch {
+    releaseTranscodeSlot();
     return null;
   }
 
   if (!child.stdout) {
     killFfmpegProcess(child);
+    releaseTranscodeSlot();
     return null;
   }
 
   const stdout = child.stdout;
   let cleaned = false;
+  let slotReleased = false;
+  const releaseSlotOnce = () => {
+    if (slotReleased) return;
+    slotReleased = true;
+    releaseTranscodeSlot();
+  };
 
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     if (!stdout.destroyed) stdout.destroy();
     killFfmpegProcess(child);
@@ -499,8 +476,9 @@ export async function transcodeFileAudioToMp4Opus(
   const onAbort = () => cleanup();
   signal?.addEventListener('abort', onAbort, { once: true });
 
-  child.on('error', () => cleanup());
-  child.on('close', () => {
+  child.once('error', () => cleanup());
+  child.once('close', () => {
+    releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });
 

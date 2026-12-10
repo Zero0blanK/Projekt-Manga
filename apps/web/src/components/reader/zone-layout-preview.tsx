@@ -1,11 +1,30 @@
 import { zoneGrid, type Zone } from '@/lib/click-zones';
 import { cn } from '@/lib/utils';
 
-const ZONE_TINT: Record<Zone, string> = {
+export const ZONE_TINT: Record<Zone, string> = {
   left: 'bg-sky-400/35',
   center: 'bg-white/10',
   right: 'bg-amber-400/35',
 };
+
+/** A layout's zones as a small shaded page, with no legend. */
+export function ZoneThumb({ layout, className }: { layout: string; className?: string }) {
+  return (
+    <div
+      aria-hidden
+      className={cn(
+        'grid aspect-[3/4] grid-cols-6 overflow-hidden rounded-[3px] border border-foreground/20 bg-background/60',
+        className,
+      )}
+    >
+      {zoneGrid(layout)
+        .flat()
+        .map((zone, index) => (
+          <div key={index} className={zone ? ZONE_TINT[zone] : undefined} />
+        ))}
+    </div>
+  );
+}
 
 /** What a click-zone action does, in the reader's own direction. */
 export function describeZoneAction(action: string, rtl: boolean): string {
@@ -25,17 +44,20 @@ export function ZoneLayoutPreview({
   layout,
   labels,
   className,
+  /** A thumbnail with the legend beside it, for narrow places (the reader's side panel). */
+  compact = false,
 }: {
   layout: string;
   labels: Record<Zone, string>;
   className?: string;
+  compact?: boolean;
 }) {
   const grid = zoneGrid(layout);
   return (
-    <div className={cn('flex flex-col gap-2', className)}>
+    <div className={cn(compact ? 'flex items-center gap-4' : 'flex flex-col gap-2', className)}>
       <div
         aria-hidden
-        className="grid aspect-[3/4] w-full grid-cols-6 overflow-hidden rounded-md border border-white/20"
+        className={`grid aspect-[3/4] ${compact ? 'w-14 shrink-0' : 'w-full'} grid-cols-6 overflow-hidden rounded-md border border-white/20`}
       >
         {grid.flat().map((zone, index) => (
           <div key={index} className={zone ? ZONE_TINT[zone] : 'bg-transparent'} />

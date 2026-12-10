@@ -1,4 +1,4 @@
-import { MODEL_FILES, TEXT_DETECTOR_REPO, localPath } from './translationModels.service.js';
+import { BASE_FILES, TEXT_DETECTOR_REPO, localPath } from './translationModels.service.js';
 
 /**
  * Finding the text on a manga page with a model trained for it (RT-DETR-v2 fine-tuned on
@@ -32,10 +32,15 @@ export interface DetectedBox {
 
 type Rect = Pick<DetectedBox, 'x0' | 'y0' | 'x1' | 'y1'>;
 
-/** Where a piece of text is read from, and where its translation goes, in page pixels. */
+/**
+ * Where a piece of text is read from, and where its translation goes, in page pixels. A
+ * bubble whose text the detector found as several columns is read column by column, in
+ * reading order, as one line. `free` is text outside any bubble.
+ */
 export interface TextPlacement {
-  crop: Rect;
+  crops: Rect[];
   place: Rect;
+  free: boolean;
 }
 
 type Ort = typeof import('onnxruntime-node');
@@ -46,7 +51,7 @@ let detector: Promise<{ ort: Ort; session: Session }> | null = null;
 function loadDetector() {
   detector ??= (async () => {
     const ort = (await import('onnxruntime-node')) as unknown as Ort;
-    const file = MODEL_FILES.find((entry) => entry.repo === TEXT_DETECTOR_REPO)!;
+    const file = BASE_FILES.find((entry) => entry.repo === TEXT_DETECTOR_REPO)!;
     const session = await ort.InferenceSession.create(localPath(file), {
       graphOptimizationLevel: 'all',
     });
@@ -110,37 +115,57 @@ export function placeText(
 
   const holds = (bubble: Rect, text: Rect) =>
     overlap(text, bubble) / Math.max(1, area(text)) >= 0.6;
-  return texts.map((text) => {
-    // The smallest bubble holding most of this text, when it is the only text there: a
-    // "bubble" holding several (a burst, a flash behind a whole panel) gives each its own
-    // spot, or one translation would cover the others.
-    const bubble = bubbles
-      .filter((candidate) => holds(candidate, text))
-      .sort((a, b) => area(a) - area(b))
-      .find((candidate) => texts.filter((other) => holds(candidate, other)).length === 1);
+  const cropOf = (text: Rect) => {
     const pad = Math.max(4, Math.min(text.x1 - text.x0, text.y1 - text.y0) * 0.08);
-    const crop = clamp({
-      x0: text.x0 - pad,
-      y0: text.y0 - pad,
-      x1: text.x1 + pad,
-      y1: text.y1 + pad,
-    });
-    let place: Rect;
-    if (bubble) {
-      const insetX = (bubble.x1 - bubble.x0) * 0.13;
-      const insetY = (bubble.y1 - bubble.y0) * 0.13;
-      place = {
-        x0: Math.min(bubble.x0 + insetX, text.x0),
-        y0: Math.min(bubble.y0 + insetY, text.y0),
-        x1: Math.max(bubble.x1 - insetX, text.x1),
-        y1: Math.max(bubble.y1 - insetY, text.y1),
-      };
-    } else {
-      const grow = (text.x1 - text.x0) * 0.15;
-      place = { x0: text.x0 - grow, y0: text.y0, x1: text.x1 + grow, y1: text.y1 };
+    return clamp({ x0: text.x0 - pad, y0: text.y0 - pad, x1: text.x1 + pad, y1: text.y1 + pad });
+  };
+  const alone = (text: DetectedBox): TextPlacement => {
+    const grow = (text.x1 - text.x0) * 0.15;
+    return {
+      crops: [cropOf(text)],
+      place: clamp({ x0: text.x0 - grow, y0: text.y0, x1: text.x1 + grow, y1: text.y1 }),
+      free: text.label === 'text_free',
+    };
+  };
+
+  // Each text's home: the smallest bubble holding most of it. A "bubble" over a third of the
+  // page is a burst or flash behind a whole panel, holding unrelated lines: no home.
+  const pageArea = width * height;
+  const homes = new Map<DetectedBox, DetectedBox[]>();
+  const placements: TextPlacement[] = [];
+  for (const text of texts) {
+    const bubble = bubbles
+      .filter((candidate) => area(candidate) <= pageArea * 0.35 && holds(candidate, text))
+      .sort((a, b) => area(a) - area(b))[0];
+    if (bubble) homes.set(bubble, [...(homes.get(bubble) ?? []), text]);
+    else placements.push(alone(text));
+  }
+
+  for (const [bubble, held] of homes) {
+    // Several pieces in one bubble are its columns (or lines), unless one is set free of
+    // it: then each gets its own spot, or one translation would cover the others.
+    if (held.length > 1 && held.some((text) => text.label !== 'text_bubble')) {
+      placements.push(...held.map(alone));
+      continue;
     }
-    return { crop, place: clamp(place) };
-  });
+    // Vertical Japanese reads its columns right to left; horizontal lines top to bottom.
+    const vertical = held.every((text) => text.y1 - text.y0 >= text.x1 - text.x0);
+    const ordered = [...held].sort((a, b) => (vertical ? b.x1 - a.x1 : a.y0 - b.y0));
+    const insetX = (bubble.x1 - bubble.x0) * 0.13;
+    const insetY = (bubble.y1 - bubble.y0) * 0.13;
+    placements.push({
+      crops: ordered.map(cropOf),
+      // The bubble's inner area (an ellipse's inner rectangle), never smaller than the text.
+      place: clamp({
+        x0: Math.min(bubble.x0 + insetX, ...held.map((text) => text.x0)),
+        y0: Math.min(bubble.y0 + insetY, ...held.map((text) => text.y0)),
+        x1: Math.max(bubble.x1 - insetX, ...held.map((text) => text.x1)),
+        y1: Math.max(bubble.y1 - insetY, ...held.map((text) => text.y1)),
+      }),
+      free: false,
+    });
+  }
+  return placements;
 }
 
 /** The page's text and bubbles, in its own pixels. */

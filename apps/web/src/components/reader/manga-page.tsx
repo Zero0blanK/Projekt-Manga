@@ -18,6 +18,7 @@ import {
   READER_AUTO_TRANSLATE,
   READER_TRANSLATE_TARGET,
   autoTranslatePage,
+  bindPage,
   fitFontSize,
   translateTargetFor,
   usePageTranslation,
@@ -44,6 +45,7 @@ export function MangaPage({
   cropAxis = 'both',
   onNaturalSize,
   onReady,
+  translationScope,
 }: {
   manga: Manga;
   pageNumber: number;
@@ -69,6 +71,8 @@ export function MangaPage({
   /** The image's real size once it loads, for spotting double pages. */
   onNaturalSize?: (width: number, height: number) => void;
   onReady?: () => void;
+  /** The chapter this page belongs to, for its saved translation (page-translation.ts). */
+  translationScope?: string;
 }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -90,6 +94,15 @@ export function MangaPage({
   const translation = usePageTranslation(imageUrl);
   const autoTranslate = useSetting(READER_AUTO_TRANSLATE, false) === true;
   const translateInto = useSetting(READER_TRANSLATE_TARGET, 'English') as string;
+  // A saved translation shows again on opening the chapter, translated by hand or not.
+  useEffect(() => {
+    if (translationScope && imageUrl)
+      void bindPage(
+        imageUrl,
+        { scope: translationScope, page: pageNumber },
+        translateTargetFor(translateInto),
+      );
+  }, [translationScope, imageUrl, pageNumber, translateInto]);
   // Settings › Reader › Translate pages automatically: as soon as the page has loaded.
   useEffect(() => {
     if (autoTranslate && natural && imageUrl)
@@ -108,6 +121,18 @@ export function MangaPage({
   useEffect(() => {
     if (!enhance) setEnhancedSrc(null);
   }, [enhance]);
+  // The page's box, for fitting a cropped page inside it (see `stage` below).
+  const wrapper = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<{ width: number; height: number } | null>(null);
+  useEffect(() => {
+    const element = wrapper.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [imageUrl]);
 
   if (!imageUrl) {
     return (
@@ -154,6 +179,27 @@ export function MangaPage({
     }),
   };
 
+  // A cropped or halved page is drawn in a stage of the visible part's own shape, fitted
+  // inside the box the layout gives the page: a spread or a fixed-height layout sets both
+  // sides of that box, and scaling the image to it would stretch the page.
+  let stage: CSSProperties = { display: 'contents' };
+  if (viewed) {
+    const shape = (view.w * natural.width) / (view.h * natural.height);
+    const width = box ? Math.min(box.width, box.height * shape) : 0;
+    const height = box ? width / shape : 0;
+    stage =
+      box && width > 0 && height > 0
+        ? {
+            position: 'absolute',
+            overflow: 'hidden',
+            width,
+            height,
+            left: (box.width - width) / 2,
+            top: (box.height - height) / 2,
+          }
+        : { position: 'absolute', inset: 0, overflow: 'hidden' };
+  }
+
   const imgSizeClass =
     fit === 'fixed'
       ? 'h-full w-full'
@@ -174,6 +220,7 @@ export function MangaPage({
         seamless ? '' : 'rounded-lg border border-white/5',
         className,
       )}
+      ref={wrapper}
       style={wrapperStyle}
       data-page={pageNumber}
       data-image-url={imageUrl}
@@ -202,90 +249,92 @@ export function MangaPage({
           </button>
         </div>
       )}
-      {/* eslint-disable-next-line @next/next/no-img-element -- arbitrary external hosts via the server's image proxy */}
-      <img
-        key={`${attempt}:${readPixels}`}
-        src={enhancedSrc ?? imageUrl}
-        crossOrigin={readPixels ? 'use-credentials' : undefined}
-        alt={`${manga.title} — page ${pageNumber} of ${totalPages}`}
-        onLoad={(event) => {
-          const img = event.currentTarget;
-          setNatural({ width: img.naturalWidth, height: img.naturalHeight });
-          onNaturalSize?.(img.naturalWidth, img.naturalHeight);
-          setContent(
-            readPixels && cropBorders
-              ? measureContentBounds(img, cropAxis === 'horizontal')
-              : FULL_VIEW,
-          );
-          if (onPanels) onPanels(readPixels ? measurePanels(img, panelsRtl ?? true) : []);
-          // A page smaller than it's shown gets the enhanced copy once it's ready; the
-          // copy's own load lands here too, and is left alone.
-          if (
-            enhance &&
-            readPixels &&
-            !enhancedSrc &&
-            shouldEnhance(
-              img.naturalWidth,
-              img.naturalHeight,
-              img.parentElement?.getBoundingClientRect().width ?? 0,
-              window.devicePixelRatio || 1,
-            )
-          ) {
-            const key = pageKey.current;
-            void enhancedPageUrl(img).then((url) => {
-              if (url && pageKey.current === key) setEnhancedSrc(url);
-            });
-          }
-          setLoaded(true);
-          setFailed(false);
-          onReady?.();
-        }}
-        onError={() => {
-          if (readPixels) {
-            setCorsRefused(true);
-            return;
-          }
-          setFailed(true);
-          setLoaded(false);
-        }}
-        loading={seamless ? 'lazy' : 'eager'}
-        className={cn(viewed || turned ? '' : imgSizeClass, 'object-contain')}
-        style={imgStyle}
-      />
-      {/* Translate page: each translation over the text it replaces, in page fractions
+      <div style={stage} data-page-stage>
+        {/* eslint-disable-next-line @next/next/no-img-element -- arbitrary external hosts via the server's image proxy */}
+        <img
+          key={`${attempt}:${readPixels}`}
+          src={enhancedSrc ?? imageUrl}
+          crossOrigin={readPixels ? 'use-credentials' : undefined}
+          alt={`${manga.title} — page ${pageNumber} of ${totalPages}`}
+          onLoad={(event) => {
+            const img = event.currentTarget;
+            setNatural({ width: img.naturalWidth, height: img.naturalHeight });
+            onNaturalSize?.(img.naturalWidth, img.naturalHeight);
+            setContent(
+              readPixels && cropBorders
+                ? measureContentBounds(img, cropAxis === 'horizontal')
+                : FULL_VIEW,
+            );
+            if (onPanels) onPanels(readPixels ? measurePanels(img, panelsRtl ?? true) : []);
+            // A page smaller than it's shown gets the enhanced copy once it's ready; the
+            // copy's own load lands here too, and is left alone.
+            if (
+              enhance &&
+              readPixels &&
+              !enhancedSrc &&
+              shouldEnhance(
+                img.naturalWidth,
+                img.naturalHeight,
+                wrapper.current?.getBoundingClientRect().width ?? 0,
+                window.devicePixelRatio || 1,
+              )
+            ) {
+              const key = pageKey.current;
+              void enhancedPageUrl(img).then((url) => {
+                if (url && pageKey.current === key) setEnhancedSrc(url);
+              });
+            }
+            setLoaded(true);
+            setFailed(false);
+            onReady?.();
+          }}
+          onError={() => {
+            if (readPixels) {
+              setCorsRefused(true);
+              return;
+            }
+            setFailed(true);
+            setLoaded(false);
+          }}
+          loading={seamless ? 'lazy' : 'eager'}
+          className={cn(viewed || turned ? '' : imgSizeClass, 'object-contain')}
+          style={imgStyle}
+        />
+        {/* Translate page: each translation over the text it replaces, in page fractions
           mapped through the visible part. A turned page shows the original. */}
-      {translation?.status === 'done' && translation.shown && natural && !turned && (
-        <div
-          className="pointer-events-none absolute inset-0"
-          style={{ containerType: 'inline-size' }}
-          aria-label={`Translation of page ${pageNumber}`}
-        >
-          {translation.regions.map((region, index) => (
-            <FittedText
-              key={index}
-              text={region.text}
-              lang={translation.target}
-              // Never larger than the estimate, and never above dialogue size (about 3% of
-              // the page's width): the fit then shrinks it into the bubble.
-              maxSize={Math.min(
-                3,
-                fitFontSize(
-                  region.text,
-                  region.w / view.w,
-                  region.h / view.h,
-                  (view.h * natural.height) / (view.w * natural.width),
-                ) * 100,
-              )}
-              style={{
-                left: `${((region.x - view.x) / view.w) * 100}%`,
-                top: `${((region.y - view.y) / view.h) * 100}%`,
-                width: `${(region.w / view.w) * 100}%`,
-                height: `${(region.h / view.h) * 100}%`,
-              }}
-            />
-          ))}
-        </div>
-      )}
+        {translation?.status === 'done' && translation.shown && natural && !turned && (
+          <div
+            className="pointer-events-none absolute inset-0"
+            style={{ containerType: 'inline-size' }}
+            aria-label={`Translation of page ${pageNumber}`}
+          >
+            {translation.regions.map((region, index) => (
+              <FittedText
+                key={index}
+                text={region.text}
+                lang={translation.target}
+                // Never larger than the estimate, and never above dialogue size (about 3% of
+                // the page's width): the fit then shrinks it into the bubble.
+                maxSize={Math.min(
+                  3,
+                  fitFontSize(
+                    region.text,
+                    region.w / view.w,
+                    region.h / view.h,
+                    (view.h * natural.height) / (view.w * natural.width),
+                  ) * 100,
+                )}
+                style={{
+                  left: `${((region.x - view.x) / view.w) * 100}%`,
+                  top: `${((region.y - view.y) / view.h) * 100}%`,
+                  width: `${(region.w / view.w) * 100}%`,
+                  height: `${(region.h / view.h) * 100}%`,
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
       {translation?.status === 'working' && (
         <div
           role="status"

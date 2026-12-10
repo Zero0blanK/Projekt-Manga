@@ -200,12 +200,13 @@ export function UpdateLog() {
 
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const [limit, setLimit] = useState(50);
 
   useEffect(() => {
     const controller = new AbortController();
     setFailure(null);
     setLoading(true);
-    getUpdateLog(undefined, controller.signal)
+    getUpdateLog(limit, controller.signal)
       .then((entries) => setLog(entries.map(decode)))
       // This log is the whole screen; empty otherwise reads as "nothing has happened".
       // Said on the screen itself, so a toast would only repeat it.
@@ -216,7 +217,7 @@ export function UpdateLog() {
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [attempt]);
+  }, [attempt, limit]);
 
   const keyOf = (entry: DecodedEntry): FilterKey =>
     entry.diagnostic ? entry.diagnostic.category : SUCCESS_KEY;
@@ -298,8 +299,11 @@ export function UpdateLog() {
   return (
     <div className="space-y-4">
       <p className="text-xs text-muted-foreground">
-        {log.length} events from the last library check ·{' '}
-        <span className={errorCount > 0 ? 'text-destructive' : ''}>{errorCount} errors</span> ·{' '}
+        {log.length} event{log.length === 1 ? '' : 's'} from recent library checks ·{' '}
+        <span className={errorCount > 0 ? 'text-destructive' : ''}>
+          {errorCount} error{errorCount === 1 ? '' : 's'}
+        </span>{' '}
+        ·{' '}
         <Link href="/discover" className="text-primary hover:opacity-80">
           Manage extensions →
         </Link>
@@ -419,6 +423,18 @@ export function UpdateLog() {
             </SourceSection>
           );
         })
+      )}
+      {log.length >= limit && limit < 500 && (
+        <div className="flex justify-center pt-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => setLimit((prev) => Math.min(500, prev + 100))}
+            className="rounded-full border border-border/60 bg-surface/40 px-4 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
+          >
+            {loading ? 'Loading more…' : 'Load more events'}
+          </button>
+        </div>
       )}
     </div>
   );

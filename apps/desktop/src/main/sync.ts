@@ -1,16 +1,3 @@
-/**
- * Desktop's half of the delta-sync protocol — pushes local changes made since
- * the last successful push, then pulls the server's already-merged state and applies it
- * to the local DB (see local-store.ts's applyPulledChanges: the server is the merge
- * authority, this side never re-resolves a conflict itself).
- *
- * Runs in the main process, which has no browser cookie jar — the session cookie header
- * is built by hand from the cached session (auth-cache.ts), the same offline identity
- * that lets this device know which account owns its local DB in the first place. The
- * renderer populates that cache via DESKTOP_CHANNELS.authSyncCachedSession right after a
- * successful login (see ipc.ts) — this module only ever reads it. The renderer invokes
- * runSync() through IPC for scheduled and user-requested synchronization.
- */
 import { halve, pushableRows, splitIntoBatches } from './sync-rows';
 import type { PendingSyncPush } from './db/local-store';
 import type { SyncConflictCode } from '@projekt-manga/api-client' with {
@@ -25,9 +12,7 @@ import { requireSecureAccountTransport } from './secure-transport';
 
 export interface DomainPushResult {
   applied: number;
-  /** Ids of rows that failed to apply — one bad row no longer aborts the rest of the
-   * push (see sync.service.ts on the server), so this is how a caller learns something
-   * didn't fully land. */
+  /** Row IDs rejected by the server; non-empty prevents advancing the push cursor. */
   failed: string[];
 }
 
@@ -61,7 +46,6 @@ interface ResponseEnvelope<T> {
 
 class SyncHttpError extends Error {
   status: number;
-  /** The server's machine-readable reason, when it gave one. */
   code?: string;
   constructor(message: string, status: number, code?: string) {
     super(message);
@@ -71,12 +55,8 @@ class SyncHttpError extends Error {
   }
 }
 
-/** `SYNC_CONFLICT.resetRequired` in packages/types, which this CommonJS build can only
- * import as a type: the annotation is what keeps the two the same. */
 const SYNC_RESET_REQUIRED: SyncConflictCode = 'SYNC_RESET_REQUIRED';
 
-/** The server took a restore since this device last synced: adopt it before pushing. A
- * server from before the code was sent says so only in its message. */
 const isSyncResetRequired = (error: unknown): boolean =>
   error instanceof SyncHttpError &&
   error.status === 409 &&
@@ -108,7 +88,6 @@ async function callJson<T>(
   return envelope.data as T;
 }
 
-/** Ceiling on pages fetched in one sync run — see the pull loop below. */
 const MAX_PULL_PAGES = 50;
 
 let activeSync: {
@@ -117,8 +96,7 @@ let activeSync: {
   promise: Promise<SyncResult | null>;
 } | null = null;
 
-/** A single Electron main process can serve several renderer windows. Share one run and
- * abort it before the cached session changes, so two windows cannot race the same cursor. */
+/** Aborts any in-flight sync so concurrent windows or account switches cannot race the cursor. */
 export function cancelActiveSync(): void {
   activeSync?.controller.abort();
 }
@@ -157,8 +135,6 @@ function addPushCounts(total: PushCounts | null, next: PushCounts): PushCounts {
   };
 }
 
-/** Returns null (rather than throwing) when no account is cached locally — "not logged
- * in" is an expected, common state, not a sync failure. */
 async function runSyncOnce(
   apiBaseUrl: string,
   resetRetried = false,
@@ -204,16 +180,12 @@ async function runSyncOnce(
 
     let pushed: PushCounts | null = null;
     if (hasPending) {
-      // Captured before the request, on the same principle as the server's own pull
-      // cursor: a local write that lands between this timestamp and the request actually
-      // completing is still guaranteed to be picked up by the *next* push (its updated_at
-      // will be >= this cursor), so nothing is silently dropped.
+      // Captured before the request so concurrent local writes during push are picked up next time.
       const pushStartedAt = new Date().toISOString();
       const { rows, rejected } = pushableRows(pending);
       if (rejected > 0) console.warn(`[sync] Skipped ${rejected} local rows the server can't take`);
 
-      /** One batch, narrowed down if the server refuses it: a row it won't take shouldn't
-       * hold back the rows around it, or every sync after this one. */
+      // Halve on 400 so a single bad row doesn't block valid rows in the same batch.
       const pushBatch = async (batch: PendingSyncPush): Promise<void> => {
         try {
           const counts = await callJson<PushCounts>(
@@ -241,8 +213,6 @@ async function runSyncOnce(
       };
 
       for (const batch of splitIntoBatches(rows)) await pushBatch(batch);
-      // A 200 response can still contain row-level failures. Keep the old cursor so
-      // those rows are retried; successful rows are idempotent on the server.
       if (
         Object.values((pushed ?? {}) as Partial<PushCounts>).every(
           (domain) => domain.failed.length === 0,
@@ -250,8 +220,7 @@ async function runSyncOnce(
       ) {
         localStore.setSyncCursor({ last_pushed_at: pushStartedAt });
       } else {
-        // Pull would overwrite a rejected local row with the server's older copy.
-        // Retry the push first; successful rows are safe to replay.
+        // Skip pull when rows failed so the server's older copy doesn't overwrite them.
         return {
           pushed,
           pulled: { library: 0, manga_state: 0, chapter_state: 0, manga_category: 0, history: 0 },
@@ -259,16 +228,6 @@ async function runSyncOnce(
       }
     }
 
-    /**
-     * The server caps each domain per response and reports `has_more`, so one pull is no
-     * longer necessarily the whole delta — this loops until the server says it is caught
-     * up. Without the loop the cursor would advance past rows that were never sent, and the delta query only looks
-     * forward, so they would be lost permanently.
-     *
-     * Bounded so a server that always reports `has_more` (a bug, or a device generating
-     * changes faster than it can drain them) cannot spin here forever; whatever is left
-     * is picked up by the next scheduled sync.
-     */
     const totals: PullCounts = {
       library: 0,
       manga_state: 0,
@@ -284,7 +243,6 @@ async function runSyncOnce(
         : `${apiBaseUrl}/sync/pull`;
       const pulled = await callJson<{
         server_time: string;
-        /** Absent on a server predating paged pull — fall back to server_time. */
         next_since?: string;
         has_more?: boolean;
         library: unknown[];
@@ -306,25 +264,16 @@ async function runSyncOnce(
       totals.manga_category += pulled.manga_category.length;
       totals.history += pulled.history.length;
 
-      // Never advance past a row this pass couldn't apply (its manga/chapter isn't cached
-      // locally yet) — otherwise the server's `updated_at > cursor` delta query would drop
-      // it from every future pull for good. Once the missing catalog entry does get
-      // cached (e.g. after a seed/re-seed), the next pull will pick this row up again.
+      // Don't advance past skipped rows (missing local catalog) so future delta pulls still see them.
       const serverCursor = pulled.next_since ?? pulled.server_time;
-      const nextCursor =
-        minSkippedUpdatedAt && minSkippedUpdatedAt < serverCursor
-          ? minSkippedUpdatedAt
-          : serverCursor;
+      const { nextCursor, clamped } = clampPullCursor(
+        serverCursor,
+        minSkippedUpdatedAt,
+        pullCursor,
+      );
       localStore.setSyncCursor({ last_pulled_at: nextCursor });
 
-      if (!pulled.has_more) {
-        break;
-      }
-
-      // A skipped row pins the cursor behind the page the server just sent, so asking
-      // again would return the same page forever. Stop and let the next sync retry, once
-      // the missing catalog rows have had a chance to arrive.
-      if (minSkippedUpdatedAt && minSkippedUpdatedAt < serverCursor) {
+      if (!pulled.has_more || clamped) {
         break;
       }
     }
@@ -341,19 +290,79 @@ async function runSyncOnce(
       error.status === 401 &&
       getCachedSession()?.session_id === session.session_id
     ) {
-      // The cached session is no longer valid server-side (expired, or revoked via
-      // "sign out other devices") — keeping it around would just fail the same way on
-      // every future sync attempt with no way for the user to recover short of manually
-      // deleting the cache file. Clearing it means the next sync attempt cleanly reports
-      // "not logged in" instead, and the next successful sign-in can populate a fresh one.
+      // Clear revoked/expired cached session and its cookie so future syncs don't loop on 401.
       cancelActiveSync();
       clearCachedSession();
-      // The renderer's cookie lives on the web app's origin as often as the API's, so
-      // clear it everywhere ipc.ts's rendererSessionCookie would look for it.
       for (const origin of sessionCookieOrigins(apiBaseUrl, resolveWebUrl())) {
         await electronSession.defaultSession.cookies.remove(origin, SESSION_COOKIE_NAME);
       }
     }
     throw error;
+  }
+}
+
+/** Clamps an ISO or composite `v1.<base64url>` pull cursor so it never passes skipped rows. */
+export function clampPullCursor(
+  serverCursor: string,
+  minSkippedUpdatedAt: string | null | undefined,
+  previousCursor?: string | null,
+): { nextCursor: string; clamped: boolean } {
+  if (!minSkippedUpdatedAt) {
+    return { nextCursor: serverCursor, clamped: false };
+  }
+  const parsedSkipped = Date.parse(minSkippedUpdatedAt);
+  if (!Number.isFinite(parsedSkipped)) {
+    return { nextCursor: serverCursor, clamped: false };
+  }
+  const skippedIso = new Date(parsedSkipped).toISOString();
+
+  if (!serverCursor.startsWith('v1.')) {
+    const parsedServer = Date.parse(serverCursor);
+    if (Number.isFinite(parsedServer) && parsedSkipped < parsedServer) {
+      return { nextCursor: skippedIso, clamped: true };
+    }
+    return { nextCursor: serverCursor, clamped: false };
+  }
+
+  try {
+    const decoded: unknown = JSON.parse(
+      Buffer.from(serverCursor.slice(3), 'base64url').toString('utf8'),
+    );
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) {
+      throw new Error('Invalid composite cursor');
+    }
+    const entries = Object.entries(decoded as Record<string, unknown>);
+    let clamped = false;
+    const nextPositions: Record<string, { at: string; id: string }> = {};
+    for (const [domain, value] of entries) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        throw new Error('Invalid cursor domain entry');
+      }
+      const { at, id } = value as Record<string, unknown>;
+      if (typeof at !== 'string' || typeof id !== 'string') {
+        throw new Error('Invalid cursor domain fields');
+      }
+      const parsedAt = Date.parse(at);
+      if (!Number.isFinite(parsedAt)) {
+        throw new Error('Invalid cursor domain timestamp');
+      }
+      if (parsedAt > parsedSkipped || (parsedAt === parsedSkipped && id !== '')) {
+        nextPositions[domain] = { at: skippedIso, id: '' };
+        clamped = true;
+      } else {
+        nextPositions[domain] = { at, id };
+      }
+    }
+    if (!clamped) {
+      return { nextCursor: serverCursor, clamped: false };
+    }
+    return {
+      nextCursor: `v1.${Buffer.from(JSON.stringify(nextPositions)).toString('base64url')}`,
+      clamped: true,
+    };
+  } catch {
+    // Unknown or malformed composite cursor: retain the previous cursor rather than
+    // replacing it with a bare ISO string that could jump earlier domains forward.
+    return { nextCursor: previousCursor || serverCursor, clamped: true };
   }
 }

@@ -175,7 +175,6 @@ export function FilterPills({
     [customCategories, deleting],
   );
 
-  const activeShelf = visibleShelves.find((s) => s.value === filter);
   const activeCustomCategory = customCategories.includes(filter) ? filter : null;
 
   return (
@@ -201,7 +200,7 @@ export function FilterPills({
         const count = mangaLibrary.filter((m) => shelfOf(m) === s.value).length;
         const on = filter === s.value;
         return (
-          <ContextMenu key={s.value}>
+          <ContextMenu key={s.value} modal={false}>
             <ContextMenuTrigger asChild>
               <button
                 type="button"
@@ -241,7 +240,7 @@ export function FilterPills({
         const on = filter === c;
         const count = categoryMembers[c]?.length ?? 0;
         return (
-          <ContextMenu key={c}>
+          <ContextMenu key={c} modal={false}>
             <ContextMenuTrigger asChild>
               <button
                 type="button"
@@ -337,27 +336,6 @@ export function FilterPills({
             onClick={() => openDeleteCategory(activeCustomCategory)}
           >
             Delete category
-          </Button>
-        </div>
-      )}
-
-      {activeShelf && (
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => openEditShelf(activeShelf.value, activeShelf.label)}
-          >
-            Rename shelf
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => openDeleteShelf(activeShelf.value, activeShelf.label)}
-          >
-            Delete shelf
           </Button>
         </div>
       )}

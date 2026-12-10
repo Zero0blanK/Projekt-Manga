@@ -12,7 +12,7 @@
  *
  * Bump VERSION when this file's caching rules change; older caches are then deleted.
  */
-const VERSION = 'v1';
+const VERSION = 'v2';
 const STATIC_CACHE = `pm-static-${VERSION}`;
 const PAGES_CACHE = `pm-pages-${VERSION}`;
 /** Keep in step with DATA_CACHES in src/lib/service-worker.ts, which clears them when the account changes. */
@@ -146,7 +146,7 @@ self.addEventListener('fetch', (event) => {
 
   if (url.origin !== self.location.origin) return;
 
-  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/brand/')) {
+  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/assets/')) {
     event.respondWith(cacheFirst(request, STATIC_CACHE));
     return;
   }

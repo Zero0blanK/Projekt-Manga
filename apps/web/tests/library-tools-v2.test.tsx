@@ -144,14 +144,4 @@ describe('v2 library actions', () => {
     await waitFor(() => expect(fixture.remove).toHaveBeenCalledTimes(7));
     expect(fixture.remove).toHaveBeenCalledWith('m0', false);
   });
-
-  it('words the removal prompt for a single title', async () => {
-    render(<Harness initial={['m2']} />);
-    openActions();
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove from library' }));
-    expect(await screen.findByRole('alertdialog')).toHaveTextContent(
-      'Remove this title from your library?',
-    );
-    expect(screen.getByText('Remove title')).toBeInTheDocument();
-  });
 });

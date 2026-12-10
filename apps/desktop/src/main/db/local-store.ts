@@ -1,14 +1,5 @@
-/**
- * Local-first data operations against the SQLite DB (connection.ts). This is the
- * implementation behind the `desktop:data:invoke` IPC channel (see ../ipc.ts) — every
- * function here is synchronous (node:sqlite's DatabaseSync API), matching the
- * request/response shape IPC calls need.
- *
- * Covers the manga/chapter catalog cache, per-chapter read state, per-manga library/shelf
- * state, and history — enough to browse the library, mark chapters read, and survive a
- * restart with no server running.
- */
 import { getDb } from './connection';
+import { cachedStatement } from './statement-cache';
 import {
   adoptPulledChapterState,
   foldChapterState,
@@ -28,7 +19,6 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-/** Mirrors ContentKind in @projekt-manga/types, which this CommonJS build doesn't import. */
 export type LocalContentKind = 'manga' | 'anime';
 
 const isValidContentKind = (value: unknown): value is LocalContentKind =>
@@ -44,9 +34,6 @@ export interface LocalCategory {
   updated_at: string;
 }
 
-// ─── Types (mirroring packages/api-client's shapes closely enough to seed from/serve
-// them without a translation layer at the IPC boundary) ───────────────────────────────
-
 export interface LocalMangaInput {
   id: string;
   slug: string;
@@ -61,9 +48,7 @@ export interface LocalMangaInput {
   kind?: string | null;
 }
 
-/** How the renderer, sync and the server name a chapter: the source's own id for it,
- * within its title. Row ids are each database's own — this one's match the server's for
- * chapters that came from it, and are minted here for chapters read before that. */
+/** Chapter identity scoped by source and manga slug rather than local row id. */
 export interface LocalChapterRef {
   source: string;
   manga_slug: string;
@@ -85,10 +70,6 @@ export interface LocalChapterInput extends LocalChapterRef {
 }
 
 export interface LocalHistoryInput {
-  /** Optional — generated locally via cuid2 (format-compatible with the server's Prisma
-   * cuid() ids) when omitted, e.g. for a fresh local write. The seed step passes the
-   * server's own id explicitly instead, so a later sync recognizes it as
-   * the same row rather than creating a duplicate. */
   id?: string;
   source: string;
   manga_id?: string | null;
@@ -96,27 +77,14 @@ export interface LocalHistoryInput {
   source_manga_id?: string | null;
   title?: string | null;
   thumbnail_url?: string | null;
-  /** The source's id for the chapter, within `source` + `manga_slug`. */
   source_chapter_key?: string | null;
   pages_read?: number;
   time_read?: number;
 }
 
-// ─── Manga + chapter catalog cache (write side, used by the seed step and by "add to
-// library" while online) ───────────────────────────────────────────────────────────────
-
-/** How a catalog write treats library membership. `ifMissing` (the default) only gives a
- * title with no local state a library row — a catalog refresh or seed must not resurrect a
- * title the user removed here, nor bump `updated_at` so the row re-pushes. `add` is for the
- * caller that is explicitly adding the title to the library. */
 type LibraryMembership = 'add' | 'ifMissing';
 
-/**
- * `updated_at` for state copied down from the server. Pending changes are the rows edited
- * since the last push, so stamping these "now" would send what the server just said straight
- * back as new edits. Older than any cursor, they count as already pushed, and a real local
- * edit stamps its own time.
- */
+// Sentinel timestamp older than any sync cursor so server-pulled rows aren't re-pushed.
 const FROM_SERVER = '1970-01-01T00:00:00.000Z';
 
 function upsertManga(input: LocalMangaInput, membership: LibraryMembership = 'ifMissing'): void {
@@ -157,30 +125,22 @@ function upsertManga(input: LocalMangaInput, membership: LibraryMembership = 'if
   ).run(input.id, FROM_SERVER);
 }
 
-/**
- * Writes a chapter the server sent, under the server's row id.
- *
- * A row this device stood up for the same key before the server's arrived (a read from a
- * source, or a pulled state for a title not synced yet) is the same chapter: it is folded
- * into the server's row, so its state and history follow and nothing is duplicated. A
- * server relink arrives as a new key on an id this device already has, and just updates it.
- */
 function upsertChapter(input: LocalChapterInput): void {
   const db = getDb();
-  const stub = db
-    .prepare(
-      `SELECT id FROM chapter WHERE source = ? AND manga_slug = ? AND source_chapter_key = ? AND id <> ?`,
-    )
-    .get(input.source, input.manga_slug, input.source_chapter_key, input.id) as
+  const stub = cachedStatement(
+    db,
+    `SELECT id FROM chapter WHERE source = ? AND manga_slug = ? AND source_chapter_key = ? AND id <> ?`,
+  ).get(input.source, input.manga_slug, input.source_chapter_key, input.id) as
     { id: string } | undefined;
   if (stub) {
-    // Frees the key for the server's row; the stub is folded in and deleted below.
+    // Frees the key before inserting the server row; the stub is folded and deleted below.
     db.prepare(
       `UPDATE chapter SET source_chapter_key = source_chapter_key || char(0) || id WHERE id = ?`,
     ).run(stub.id);
   }
 
-  db.prepare(
+  cachedStatement(
+    db,
     `INSERT INTO chapter (id, source, manga_slug, source_chapter_key, manga_id, url, name, scanlator, chapter_number, release_date, page_count, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
@@ -204,26 +164,14 @@ function upsertChapter(input: LocalChapterInput): void {
     nowIso(),
   );
 
-  // Read state is only ever written by seedChapterState (first sight, "adopt whatever
-  // the server said") or the local mark-read/progress calls below — a catalog re-upsert
-  // must never clobber it, so this only creates the row if it doesn't exist yet.
   seedChapterState(db, input.id, input, FROM_SERVER);
 
   if (stub) mergeChapterInto(stub.id, input.id);
 }
 
-/**
- * Folds chapter row `fromId` into `intoId` and deletes it. State merges as the server's
- * does — read/bookmark as "either", progress as the furthest — and is stamped only when
- * the merge changes something, so a state the server already has is not pushed back as a
- * fresh edit, while a local edit it lacks is. History follows the chapter.
- */
 function mergeChapterInto(fromId: string, intoId: string): void {
   const db = getDb();
   foldChapterStateInto(db, fromId, intoId, nowIso());
-  // One live history row per chapter: a row the other chapter already has takes this
-  // one's reading, and this one becomes a tombstone (as deleteHistory leaves it, with
-  // last_read bumped so the next push carries it) for the server and other devices.
   const kept = db
     .prepare(`SELECT id FROM history WHERE chapter_id = ? AND deleted_at IS NULL LIMIT 1`)
     .get(intoId) as { id: string } | undefined;
@@ -256,35 +204,18 @@ function mergeChapterInto(fromId: string, intoId: string): void {
   db.prepare(`DELETE FROM chapter WHERE id = ?`).run(fromId);
 }
 
-// ─── Reads ─────────────────────────────────────────────────────────────────────────────
-
 export interface LocalMangaListItem {
   id: string;
   slug: string;
   title: string;
-  // Non-null to match api-client's Manga, which mirrors the server's own columns (all
-  // three are NOT NULL there). The local table allows null because a partially-seeded row
-  // can lack them; the coercion happens at this boundary rather than being pushed onto
-  // the renderer, which cannot tell which transport answered.
   author: string;
   source: string;
   thumbnail_url: string;
-  /** Mirrors ContentKind in @projekt-manga/types, which this CommonJS build doesn't import. */
   kind: 'manga' | 'anime';
   in_library: boolean;
   chapter_count: number;
   unread_count: number;
-  /** Not tracked locally (no per-chapter fetch timestamp cached yet) — always null.
-   * Matches packages/api-client's MangaListItem shape so callers don't need a
-   * local-specific type. */
   latest_chapter_date: string | null;
-  /**
-   * Mirrors MangaListItem.manga_detail. The web app reads status, genres, description,
-   * artist and rating *only* from here (see manga-data.ts's `fromMangaListItem`), so
-   * omitting it made every card in the desktop build fall back to its defaults — most
-   * visibly a status pill reading "Unknown" on every title, while the same card was
-   * correct in a browser because that path goes over HTTP to the server instead.
-   */
   manga_detail: {
     status: string;
     genres: string;
@@ -303,10 +234,7 @@ function listLibrary(): LocalMangaListItem[] {
       `SELECT m.id, m.slug, m.title, m.author, m.source, m.thumbnail_url, m.updated_at, m.kind,
               m.artist, m.description, m.genres, m.status,
               COUNT(c.id) AS chapter_count,
-              -- The c.id IS NOT NULL guard covers the LEFT JOIN's placeholder row: a
-              -- manga with no chapters still produces one all-null row here, and without
-              -- it the NULL is_read counted as an unread chapter, so every title not yet
-              -- fetched wore a phantom "1 unread" badge.
+              -- Guard against LEFT JOIN placeholder rows on chapterless manga.
               SUM(CASE WHEN c.id IS NOT NULL AND (cs.is_read = 0 OR cs.is_read IS NULL) THEN 1 ELSE 0 END) AS unread_count
        FROM manga m
        JOIN manga_state ms ON ms.manga_id = m.id AND ms.in_library = 1
@@ -330,14 +258,10 @@ function listLibrary(): LocalMangaListItem[] {
     unread_count: (r.unread_count as number) ?? 0,
     latest_chapter_date: null,
     manga_detail: {
-      // 'UNKNOWN' rather than '' — it's the key STATUS_MAP looks up for "no status", so
-      // an empty string would miss the map and fall through to the same default by
-      // accident rather than by intent.
       status: (r.status as string | null) ?? 'UNKNOWN',
       genres: (r.genres as string | null) ?? '',
       description: (r.description as string | null) ?? '',
       artist: r.artist as string | null,
-      // No rating column locally — the seed has nowhere to read one from either.
       rating: null,
     },
     created_at: r.updated_at as string,
@@ -361,26 +285,17 @@ export interface LocalMangaChapter {
   last_position_sec: number;
   duration_sec: number | null;
   page_count: number | null;
-  /** Not tracked locally — always null. Matches MangaChapterRecord's shape. */
   fetched_at: string | null;
   release_date: string | null;
   created_at: string;
   updated_at: string;
 }
 
-/**
- * `manga_detail` is deliberately excluded: GET /manga/details/:id returns these fields
- * flat (see MangaWithDetails), and that's what `fromMangaDetails` reads. Carrying the
- * nested copy as well would mean two places to keep in step for no consumer.
- */
 export interface LocalMangaDetails extends Omit<LocalMangaListItem, 'manga_detail'> {
   artist: string | null;
-  // Non-null to match MangaWithDetails. 'UNKNOWN' is the key STATUS_MAP looks up for a
-  // missing status, so it round-trips to the same "Unknown" pill an absent value would.
   description: string;
   genres: string;
   status: string;
-  /** Not tracked locally — always null. Matches MangaWithDetails's shape. */
   rating: number | null;
   chapters: LocalMangaChapter[];
 }
@@ -450,10 +365,6 @@ function getMangaDetails(mangaId: string): LocalMangaDetails | null {
   };
 }
 
-// ─── Writes: reading state (the "mark chapters read" half of the local-first gate) ─────
-
-/** A chapter as the renderer names it, plus catalog fields for standing a row up when this
- * database has never seen it. */
 export interface LocalChapterStub extends LocalChapterRef {
   chapter_number?: number;
   name?: string | null;
@@ -462,15 +373,6 @@ export interface LocalChapterStub extends LocalChapterRef {
   manga_id?: string | null;
 }
 
-/**
- * The local counterpart of the server's `resolveChapter`: this database's row for the
- * chapter a key names, created when there is none. Returns its id.
- *
- * chapter_state references chapter, and foreign keys are enforced (see connection.ts), so
- * read state needs a row to hang off even for a chapter read straight from a source.
- * `manga_id` is left null when this database has no row for the title, which is exactly
- * the case the server's own nullable column exists for.
- */
 function ensureChapterRow(stub: LocalChapterStub): string {
   const db = getDb();
   const mangaId =
@@ -536,7 +438,6 @@ function updateChapterProgress(stub: LocalChapterStub, lastPageRead: number): vo
   setChapterPage(getDb(), chapterId, lastPageRead, nowIso());
 }
 
-/** Where an episode was left off; `watched` (decided by the caller) marks it read too. */
 function updateEpisodePosition(
   stub: LocalChapterStub,
   positionSec: number,
@@ -552,15 +453,6 @@ function updateEpisodePosition(
   if (watched) setChapterRead(db, chapterId, true, nowIso());
 }
 
-// ─── History ─────────────────────────────────────────────────────────────────────────
-
-/**
- * Mirrors api-client's HistoryEntry exactly, including its use of optional properties
- * rather than nullable ones — SQLite hands back null for an absent column, so every one
- * of these is coerced to undefined in `toHistoryEntry` rather than passed straight
- * through. The renderer reads this shape without knowing whether HTTP or this store
- * answered.
- */
 export interface LocalHistoryEntry {
   id: string;
   source: string;
@@ -586,10 +478,6 @@ export interface LocalHistoryEntry {
   page_count: number;
 }
 
-/** The chapter/chapter_state join both history reads need. Kept in one place so a row
- * returned by `addHistory` carries the same fields as one returned by `listHistory` —
- * they used to differ, and the `as unknown as` cast on the add path meant the compiler
- * reported a LocalHistoryEntry either way. */
 const HISTORY_SELECT = `SELECT h.*, c.source_chapter_key, c.chapter_number, c.name, c.page_count,
               c.duration_sec,
               COALESCE(m.kind, mf.kind) AS manga_kind,
@@ -608,8 +496,6 @@ const HISTORY_SELECT = `SELECT h.*, c.source_chapter_key, c.chapter_number, c.na
        LEFT JOIN chapter c ON c.id = h.chapter_id
        LEFT JOIN chapter_state cs ON cs.chapter_id = h.chapter_id`;
 
-/** Built field by field rather than spread-and-cast: the previous `as unknown as` hid
- * both the null/undefined mismatch above and the missing joined columns on the add path. */
 function toHistoryEntry(row: Record<string, unknown>): LocalHistoryEntry {
   const optional = <T>(value: unknown): T | undefined => (value ?? undefined) as T | undefined;
   const source = row.source as string;
@@ -645,9 +531,6 @@ function toHistoryEntry(row: Record<string, unknown>): LocalHistoryEntry {
   };
 }
 
-/** Matches GET /history's flattened shape (packages/api-client's HistoryEntry) — joins
- * in chapter/chapter_state the same way the server's query resolves them, rather than
- * leaving those fields off and letting callers silently get `undefined`. */
 function listHistory(): LocalHistoryEntry[] {
   const db = getDb();
   const rows = db
@@ -676,9 +559,7 @@ function addHistory(input: LocalHistoryInput): LocalHistoryEntry {
         manga_id: input.manga_id,
       })
     : null;
-  // Deliberately not filtered on deleted_at: the server matches the row regardless and
-  // then clears the tombstone, so filtering here would insert a second row for a chapter
-  // whose cleared entry is still on disk — and both would then sync.
+  // Include tombstones so re-reading clears deleted_at instead of inserting a duplicate.
   const existing = chapterId
     ? db
         .prepare(`SELECT id FROM history WHERE source = ? AND chapter_id = ? AND manga_slug = ?`)
@@ -686,13 +567,6 @@ function addHistory(input: LocalHistoryInput): LocalHistoryEntry {
     : null;
 
   if (existing) {
-    // Mirrors the server's own upsert (history.repository.ts's addHistory): pages_read is
-    // overwritten while time_read accumulates, deleted_at is cleared so re-reading a
-    // chapter undeletes a cleared entry, and title/thumbnail/manga_id are filled in when
-    // this call knows them but the stored row doesn't. Without those last three, a row
-    // first written straight from a source — before any manga row existed to name it —
-    // stayed untitled and coverless locally forever, while the same read through the
-    // server filled them in on the next visit.
     db.prepare(
       `UPDATE history
           SET pages_read = ?,
@@ -734,9 +608,6 @@ function addHistory(input: LocalHistoryInput): LocalHistoryEntry {
     chapterId,
     now,
     now,
-    // `|| 1` not `?? 0`, matching the server: a history row exists because a chapter was
-    // opened, so "zero pages read" understates it and would disagree with the same read
-    // recorded online.
     input.pages_read || 1,
     input.time_read ?? 0,
   );
@@ -746,12 +617,6 @@ function addHistory(input: LocalHistoryInput): LocalHistoryEntry {
   );
 }
 
-// ─── Seed: one-time/on-reconnect pull from the server (not a full sync — no push, no
-// conflict resolution, just "copy what's there" — see the Sync section below) ────
-
-/** Every request the seed makes. Without a deadline a server that accepts the connection
- * but never answers would hang the seed — and its floating promise — for the life of the
- * process. */
 const SEED_REQUEST_TIMEOUT_MS = 15_000;
 
 function fetchWithTimeout(url: string, session: CachedSession | null): Promise<Response> {
@@ -796,24 +661,6 @@ interface ServerMangaDetails {
   }>;
 }
 
-/**
- * Pulls one manga's details from the API and writes it, with its chapters, into the local
- * database. Resolves to whether anything was written.
- *
- * Shared by the startup seed and by the add-to-library path, and that sharing is the point.
- * The library list is served from *this* database (ipc.ts's `manga`/`listLibrary`), while
- * adding a title goes over HTTP to the API's own database — two stores, and nothing wrote
- * the second one back into the first except the startup seed. So a title added mid-session
- * was simply absent from the library until the app was restarted, and re-adding it failed
- * with "couldn't add" because the API already had the row. Re-reading the row from the API
- * rather than mirroring the client's payload keeps one authority for what a manga is: the
- * id the server assigned, and the fields it actually stored.
- */
-/**
- * Drops local chapters of a title the server no longer lists, when nothing hangs off them.
- * One with progress or history may be a local-first mark the server has not received yet,
- * so it stays. (A server relink keeps the row id, so it never shows up here.)
- */
 function dropUnlistedChapters(mangaId: string, listedIds: Set<string>): void {
   const db = getDb();
   const rows = db
@@ -826,7 +673,7 @@ function dropUnlistedChapters(mangaId: string, listedIds: Set<string>): void {
     )
     .all(mangaId) as { id: string }[];
   for (const row of rows) {
-    if (!listedIds.has(row.id)) db.prepare(`DELETE FROM chapter WHERE id = ?`).run(row.id);
+    if (!listedIds.has(row.id)) cachedStatement(db, `DELETE FROM chapter WHERE id = ?`).run(row.id);
   }
 }
 
@@ -837,8 +684,6 @@ async function syncMangaFromServer(
   membership: LibraryMembership = 'ifMissing',
 ): Promise<boolean> {
   if (session) requireSecureAccountTransport(apiBaseUrl);
-  // Encoded: an id containing a slash or '?' would otherwise reshape the request path
-  // into a different endpoint entirely.
   const detailsRes = await fetchWithTimeout(
     `${apiBaseUrl}/manga/details/${encodeURIComponent(mangaId)}`,
     session,
@@ -850,8 +695,6 @@ async function syncMangaFromServer(
   const { data: details } = (await detailsRes.json()) as { data: ServerMangaDetails };
   if (!details || typeof details.id !== 'string') return false;
 
-  // A details payload without a chapters array is still a usable manga row, so store it
-  // and skip the chapters rather than throwing.
   const db = getDb();
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -872,8 +715,6 @@ async function syncMangaFromServer(
     db.exec('ROLLBACK');
     throw error;
   }
-  // A source-only read can predate this library row. Keep its saved history attached
-  // after the title is added, just as the server's add path does for the same chapter ids.
   getDb()
     .prepare(
       `UPDATE history SET manga_id = ? WHERE manga_id IS NULL AND source = ? AND manga_slug = ?`,
@@ -882,32 +723,73 @@ async function syncMangaFromServer(
   return true;
 }
 
+const SEED_LIST_PAGE = 200;
+
+interface SeedListItem {
+  id?: string;
+  updated_at?: unknown;
+  chapter_count?: unknown;
+  latest_chapter_date?: unknown;
+}
+
+/** A title's listing as the server gave it; when it changes, the title is copied again.
+ * Null when the listing lacks the fields (an older server): then it is always copied. */
+function seedVersionOf(item: SeedListItem): string | null {
+  if (typeof item.updated_at !== 'string' || typeof item.chapter_count !== 'number') return null;
+  const latest = typeof item.latest_chapter_date === 'string' ? item.latest_chapter_date : '';
+  return `${item.updated_at}|${item.chapter_count}|${latest}`;
+}
+
 async function seedFromServer(
   apiBaseUrl: string,
 ): Promise<{ mangaCount: number; historyCount: number }> {
   const session = getCachedSession();
   if (session) requireSecureAccountTransport(apiBaseUrl);
-  const mangaRes = await fetchWithTimeout(`${apiBaseUrl}/manga`, session);
-  assertSeedAccount(session);
-  if (!mangaRes.ok) {
-    throw new Error(`Seed failed: GET /manga returned ${mangaRes.status}`);
+  // Paged: one unpaged request fails on the server for a library of a few thousand titles.
+  const listed: SeedListItem[] = [];
+  for (;;) {
+    const mangaRes = await fetchWithTimeout(
+      `${apiBaseUrl}/manga?limit=${SEED_LIST_PAGE}&offset=${listed.length}`,
+      session,
+    );
+    assertSeedAccount(session);
+    if (!mangaRes.ok) {
+      throw new Error(`Seed failed: GET /manga returned ${mangaRes.status}`);
+    }
+    const page = ((await mangaRes.json()) as { data?: SeedListItem[] }).data ?? [];
+    listed.push(...page);
+    if (page.length < SEED_LIST_PAGE) break;
   }
-  const mangaListEnvelope = (await mangaRes.json()) as { data?: Array<{ id?: string }> };
+
+  // Every launch used to fetch every title's details and rewrite all its chapters, in the
+  // main process: about 40s and frequent window stalls for a library of 2,700. A title
+  // whose listing hasn't changed since it was last copied here is skipped.
+  const db = getDb();
+  const copied = new Map(
+    (
+      db.prepare('SELECT id, server_version FROM manga').all() as Array<{
+        id: string;
+        server_version: string | null;
+      }>
+    ).map((row) => [row.id, row.server_version]),
+  );
+  const markCopied = db.prepare('UPDATE manga SET server_version = ? WHERE id = ?');
 
   let mangaCount = 0;
 
-  // The envelope is a parsed HTTP body, not a guaranteed shape: an error page or an
-  // envelope without `data` would make this `for...of` throw "undefined is not iterable"
-  // and abort the whole seed, rather than seeding nothing and moving on.
-  for (const item of mangaListEnvelope.data ?? []) {
+  for (const item of listed) {
     if (typeof item?.id !== 'string' || item.id.length === 0) continue;
+    const version = seedVersionOf(item);
+    if (version !== null && copied.get(item.id) === version) {
+      mangaCount++;
+      continue;
+    }
     try {
       if (await syncMangaFromServer(apiBaseUrl, item.id, session)) {
         mangaCount++;
+        if (version !== null) markCopied.run(version, item.id);
       }
     } catch (error) {
-      // One title clashing with a local row (the same source and slug under another id)
-      // shouldn't cost every title after it. Anything else is a real failure.
       if (!(error instanceof Error) || !error.message.includes('UNIQUE constraint')) throw error;
       console.warn('[seed] Skipped a title that clashes with a local row');
     }
@@ -933,7 +815,6 @@ async function seedFromServer(
         time_read: number;
       }>;
     };
-    const db = getDb();
     db.exec('BEGIN IMMEDIATE');
     try {
       for (const row of historyRows ?? []) {
@@ -948,7 +829,6 @@ async function seedFromServer(
               manga_id: row.manga_id,
             })
           : null;
-        // The server's own times: "now" would reorder the whole list, and read as new edits.
         const lastRead = row.last_read ?? FROM_SERVER;
         db.prepare(
           `INSERT OR IGNORE INTO history (id, source, manga_id, manga_slug, source_manga_id, title, thumbnail_url, chapter_id, read_at, last_read, pages_read, time_read)
@@ -956,11 +836,7 @@ async function seedFromServer(
         ).run(
           row.id,
           row.source,
-          // node:sqlite's parameter binding only accepts null, not undefined — the server
-          // omits these keys entirely for a source-only read rather than sending an
-          // explicit null (see packages/api-client's HistoryEntry: manga_id?, title?,
-          // thumbnail_url? are all optional, not nullable), so every one of these needs
-          // the same `?? null` coercion.
+          // node:sqlite rejects undefined bindings; coerce absent optional keys to null.
           row.manga_id ?? null,
           row.manga_slug,
           row.source_manga_id ?? null,
@@ -981,30 +857,14 @@ async function seedFromServer(
     }
   }
 
-  const db = getDb();
   db.prepare(
     `INSERT INTO sync_meta (domain, last_pulled_at) VALUES ('seed', ?)
      ON CONFLICT(domain) DO UPDATE SET last_pulled_at = excluded.last_pulled_at`,
   ).run(nowIso());
 
-  // Counts rows actually written, not rows the list mentioned: entries whose details
-  // fetch 404s or comes back malformed are skipped above, and reporting them as seeded
-  // made a partial seed look like a complete one.
   return { mangaCount, historyCount };
 }
 
-/** Rebuilds this identity's local view after an authoritative server-side replacement.
- * Fetch everything first, then swap local state atomically so an interrupted renderer
- * cannot leave a half-cleared offline library. Catalog rows may remain as harmless cache. */
-/**
- * Reading done on this device that the server hasn't been sent yet: what a restore that
- * replaces the library must not wipe.
- *
- * A restore runs in the background, so the reader can keep going while it does; their
- * progress is saved here and waits, since the server refuses pushes until the restore is
- * done. Replacing this database's copy with the restored one then deleted it. Collected by
- * source key, which survives the replace, unlike a row's place in these tables.
- */
 interface UnsentLocalChanges {
   chapterStates: Array<{
     source: string;
@@ -1067,13 +927,6 @@ function collectUnsentLocalChanges(since: string): UnsentLocalChanges {
   };
 }
 
-/**
- * Puts unsent reading back on top of the restored copy, stamped `at` (after the restore's
- * own snapshot) so the next sync sends it.
- *
- * History is sent by its `last_read` time, so a re-applied entry's moves up to `at`: off
- * by at most how long the restore took, rather than never reaching the server.
- */
 function reapplyUnsentLocalChanges(changes: UnsentLocalChanges, at: string): void {
   const db = getDb();
   for (const state of changes.chapterStates) {
@@ -1089,7 +942,6 @@ function reapplyUnsentLocalChanges(changes: UnsentLocalChanges, at: string): voi
     overwriteChapterState(db, chapterId, state, at);
   }
   for (const state of changes.mangaStates) {
-    // A title the restore left without a row here has nothing to attach the state to.
     if (!db.prepare(`SELECT 1 FROM manga WHERE id = ?`).get(state.manga_id)) continue;
     db.prepare(
       `INSERT INTO manga_state (manga_id, in_library, is_bookmarked, shelf_status, notification_read, updated_at)
@@ -1146,7 +998,6 @@ function reapplyUnsentLocalChanges(changes: UnsentLocalChanges, at: string): voi
 async function reconcileRestoreFromServer(
   apiBaseUrl: string,
   mode: 'merge' | 'replace' = 'replace',
-  /** When the restore started; reading after it is kept. Defaults to the last push. */
   keepChangesSince?: string,
 ): Promise<void> {
   const session = getCachedSession();
@@ -1228,10 +1079,6 @@ async function reconcileRestoreFromServer(
           ).map((row) => row.manga_id)
         : [],
     );
-    // Read before the replace wipes it: reading the server hasn't been sent, which a restore
-    // in the background (or on another device) must not take away.
-    // Kept: what is both unsent and, when this device started the restore, newer than its
-    // start. Reading from before it is what the restore replaces.
     const sendSince = getSyncCursor().last_pushed_at;
     const keepSince =
       keepChangesSince && sendSince
@@ -1323,15 +1170,11 @@ async function reconcileRestoreFromServer(
         row.time_read,
       );
     }
-    // The sync protocol has one combined cursor. Mark the downloaded snapshot as
-    // already pushed, then force a full pull on the next sync rather than trusting
-    // this device's clock as a server watermark.
     if (effectiveMode === 'replace')
       db.prepare(
         `INSERT INTO sync_meta (domain, last_pulled_at, last_pushed_at) VALUES ('sync', NULL, ?)
        ON CONFLICT(domain) DO UPDATE SET last_pulled_at = NULL, last_pushed_at = excluded.last_pushed_at`,
       ).run(stamped);
-    // After the snapshot and the push cursor, so the next sync sends it.
     if (unsent) reapplyUnsentLocalChanges(unsent, new Date(Date.parse(stamped) + 1).toISOString());
     if (syncState) setSyncGeneration(syncState.generation);
     db.exec('COMMIT');
@@ -1340,12 +1183,6 @@ async function reconcileRestoreFromServer(
     throw error;
   }
 }
-
-// ─── Sync: push local changes since the last successful push, then apply the
-// server's merged state onto the local DB. One cursor row ("sync"), matching the
-// server's own single server_time cursor for every domain together — the push and pull
-// endpoints both operate on all domains in one round trip, so per-domain cursors would
-// just be extra bookkeeping with nothing to key them off. ───────────────────────────────
 
 export interface SyncCursor {
   last_pulled_at: string | null;
@@ -1429,11 +1266,6 @@ export interface PendingSyncPush {
   }[];
 }
 
-/** Reads every local row changed since the last successful push. manga_state doubles as
- * the source for both the library and manga_state push domains — in_library is this
- * table's own column (see migrate.ts's doc comment on why there's no separate local
- * user_library table: one account's data at a time locally, so the distinction the
- * server needs between two tables doesn't buy anything on this side). */
 function getPendingChanges(): PendingSyncPush {
   const db = getDb();
   const since = getSyncCursor().last_pushed_at ?? '1970-01-01T00:00:00.000Z';
@@ -1452,8 +1284,6 @@ function getPendingChanges(): PendingSyncPush {
     updated_at: string;
   }[];
 
-  // Named by source key: this device's row ids are its own. A stub with no title yet
-  // (source '') has nothing the server could file it under, so it waits.
   const chapterStateRows = db
     .prepare(
       `SELECT c.source, c.manga_slug, c.source_chapter_key,
@@ -1528,8 +1358,7 @@ function getPendingChanges(): PendingSyncPush {
 
 export interface PulledSyncData {
   server_time: string;
-  /** `updated_at` is the server's write time (what the pull cursor walks); `edited_at`,
-   * when present, is when the change was made on the device that made it. */
+  /** `updated_at` is server write time (cursor); `edited_at` is device edit time. */
   library: {
     manga_id: string;
     deleted_at: string | null;
@@ -1576,26 +1405,11 @@ export interface PulledSyncData {
 }
 
 export interface ApplyPulledChangesResult {
-  /** How many rows across every domain were skipped because they reference a manga/
-   * chapter this device hasn't cached locally yet. */
   skippedCount: number;
-  /** The earliest `updated_at` among skipped rows, or null if nothing was skipped. The
-   * caller (sync.ts) must not advance its pull cursor past this — a skipped row's
-   * updated_at is <= the pull's own server_time, and the server's delta query is a
-   * strict `updated_at > cursor`, so once the cursor passes it that row is gone from
-   * every future pull for good, with no way to notice or retry it. */
+  /** Earliest `updated_at` among skipped rows; caller must not advance pull cursor past this. */
   minSkippedUpdatedAt: string | null;
 }
 
-/** Applies the server's already-merged state onto the local DB. This never runs its own
- * conflict resolution — the server is the merge authority (see sync.service.ts on the
- * server), so a pulled row simply overwrites the local one. A row referencing a manga/
- * chapter this device hasn't cached locally is skipped rather than inserted — sync only
- * covers existing data, so there's no scraper here to backfill a catalog entry this device has never seen — but the skip is reported
- * back (see ApplyPulledChangesResult) so the caller doesn't lose that row forever. */
-/** The local copy keeps the original edit time, not the server's write time: the next push
- * sends rows changed after the last push, so stamping pulled rows with the (later) server
- * time sent every pulled change straight back as if this device had made it. */
 const editedAt = (row: { updated_at: string; edited_at?: string | null }) =>
   row.edited_at ?? row.updated_at;
 
@@ -1605,9 +1419,7 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
   const mangaExists = (manga_id: string) =>
     !!db.prepare(`SELECT 1 FROM manga WHERE id = ?`).get(manga_id);
 
-  // manga_state backs two pulled domains (library and manga_state) that share one local
-  // updated_at, so "is the local row newer" is judged against the value from before this
-  // pass started — otherwise applying one domain would make the other look stale.
+  // Snapshot updated_at before applying because manga_state backs both library and manga_state.
   const originalStateStamp = new Map<string, string | null>();
   const localStateIsNewer = (manga_id: string, incoming: string) => {
     if (!originalStateStamp.has(manga_id)) {
@@ -1629,14 +1441,10 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
     }
   };
 
-  // One transaction: a failure part-way (or a crash) must not leave some domains pulled and
-  // the rest not while the caller's cursor is still behind them.
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const cat of pulled.categories) {
-      // Names are unique within a kind here, and a server that moved to per-account
-      // categories sends a new id for a (kind, name) this device already holds. Without
-      // this the insert below would fail the transaction, and with it every pull from then on.
+      // Rename existing (kind, name) row temporarily to avoid UNIQUE violation on id change.
       const kind = normalizeContentKind(cat.kind);
       const renumbered = db
         .prepare(`SELECT id FROM category WHERE kind = ? AND name = ? AND id <> ?`)
@@ -1659,8 +1467,6 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
       }
     }
 
-    // A pulled row never overwrites a local row edited after it: that local edit has not
-    // been pushed yet (or the server would have returned it), and the next push carries it.
     for (const row of pulled.manga_state) {
       if (!mangaExists(row.manga_id)) {
         noteSkipped(row.updated_at);
@@ -1694,10 +1500,6 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
       ).run(row.manga_id, row.deleted_at ? 0 : 1, editedAt(row));
     }
 
-    // Unlike the other domains the server keeps no separate edit time for chapter_state
-    // (it merges progress monotonically on push), so `updated_at` is all there is to compare.
-    // A chapter this device has not stored yet gets a stub by its key, like a local read
-    // would, rather than being skipped: the key is all a row needs.
     for (const row of pulled.chapter_state) {
       const chapterId = ensureChapterRow(row);
       adoptPulledChapterState(db, chapterId, row, row.updated_at);
@@ -1773,15 +1575,6 @@ function applyPulledChanges(pulled: PulledSyncData): ApplyPulledChangesResult {
   return { skippedCount, minSkippedUpdatedAt };
 }
 
-/**
- * Sets (or clears) a manga's library membership locally.
- *
- * The counterpart to `syncMangaFromServer` for the remove side: removing keeps the catalog
- * row and everything hanging off it, exactly as the server's own
- * `setMangaInLibrary` does — membership is the flag, not the row's existence. Writing no
- * row when there is nothing to update keeps a remove for an unknown id a no-op rather than
- * standing up a half-populated `manga_state` row for a manga this database has never seen.
- */
 function setMangaInLibrary(mangaId: string, inLibrary: boolean): void {
   const db = getDb();
   db.prepare(

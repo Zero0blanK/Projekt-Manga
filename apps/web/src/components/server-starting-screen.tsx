@@ -29,6 +29,8 @@ export function ServerStartingScreen({ startedAt }: { startedAt: number | null }
       aria-live="polite"
     >
       <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+        {/* eslint-disable-next-line @next/next/no-img-element -- static brand tile, no optimizer needed */}
+        <img src="/assets/ProjektManga.icon.png" alt="" width={72} height={72} className="mb-1" />
         <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" aria-hidden="true" />
         <p className="text-sm font-medium text-foreground">Starting Projekt Manga…</p>
         {slow && (

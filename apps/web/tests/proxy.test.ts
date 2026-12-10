@@ -1,0 +1,43 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NextRequest } from 'next/server';
+import { proxy } from '@/proxy';
+
+const call = (url: string) => proxy(new NextRequest(url));
+
+describe('proxy', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('bounces a plain-localhost tracker callback to the app host in the desktop app', () => {
+    vi.stubEnv('PROJEKT_MANGA_API_PORT', '5123');
+    const res = call('http://localhost:47811/api/trackers/shikimori/callback?code=c&state=s');
+    expect(res.status).toBe(307);
+    expect(res.headers.get('location')).toBe(
+      'http://projektmanga.localhost:47811/api/trackers/shikimori/callback?code=c&state=s',
+    );
+  });
+
+  it('proxies everything else, and leaves dev (no API port) alone', () => {
+    vi.stubEnv('PROJEKT_MANGA_API_PORT', '5123');
+    const rewritten = call('http://projektmanga.localhost:47811/api/trackers/shikimori/callback');
+    expect(rewritten.headers.get('x-middleware-rewrite')).toBe(
+      'http://127.0.0.1:5123/api/trackers/shikimori/callback',
+    );
+
+    vi.unstubAllEnvs();
+    vi.stubEnv('PROJEKT_MANGA_API_PORT', '');
+    const dev = call('http://localhost:3000/api/trackers/shikimori/callback');
+    expect(dev.headers.get('location')).toBeNull();
+  });
+
+  it("vouches for the desktop app's own window, and for no other host", () => {
+    const sent = (host: string) =>
+      proxy(
+        new NextRequest(`http://${host}/api/downloads/directory`, { headers: { host } }),
+      ).headers.get('x-middleware-request-x-admin-token');
+
+    expect(sent('projektmanga.localhost:47811')).toBeNull();
+    vi.stubEnv('PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN', 'launch-token');
+    expect(sent('projektmanga.localhost:47811')).toBe('launch-token');
+    expect(sent('rebound.example:47811')).toBeNull();
+  });
+});

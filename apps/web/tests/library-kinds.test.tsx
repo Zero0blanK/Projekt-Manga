@@ -184,7 +184,7 @@ describe('Unified Library media kinds & per-kind categories', () => {
     expect(screen.queryByRole('button', { name: /^Plan to Read/ })).toBeNull();
     // Sort menu shows Latest Episode & Last Watched for anime.
     await user.click(screen.getByRole('button', { name: /Latest Episode/ }));
-    expect(screen.getByRole('button', { name: 'Last Watched' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitemradio', { name: 'Last Watched' })).toBeInTheDocument();
   });
 
   it('hides the kind switch when only one kind has titles', async () => {

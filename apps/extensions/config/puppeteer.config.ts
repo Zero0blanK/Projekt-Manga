@@ -1,8 +1,4 @@
-// Puppeteer-based HTML fetcher used as a browser fallback, with proxy, fingerprint and
-// session support.
-
-// puppeteer-extra's default export doesn't resolve cleanly through Node16/ESM interop with
-// this package's CJS build; addExtra() is the documented alternative.
+// addExtra() is used because puppeteer-extra's default export fails Node16/ESM interop.
 import { addExtra, PuppeteerExtra } from 'puppeteer-extra';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import vanillaPuppeteer from 'puppeteer';
@@ -23,21 +19,17 @@ import {
   createFallbackFingerprint,
 } from '../features/FingerprintManager.js';
 
-// puppeteer-extra's VanillaPuppeteer type still requires createBrowserFetcher, which
-// puppeteer v22+ removed. It is never called here, so the cast is safe.
+// Cast needed because puppeteer-extra's VanillaPuppeteer still expects removed createBrowserFetcher.
 const puppeteer: PuppeteerExtra = addExtra(
   vanillaPuppeteer as unknown as Parameters<typeof addExtra>[0],
 );
 
 puppeteer.use(StealthPlugin());
 
-// Pooled by proxy identity ('direct' for no proxy). UA/viewport/fingerprint are applied
-// per page (see applyFingerprint()), so only the proxy, a launch-time-only Chromium flag,
-// requires a separate browser.
+// Pooled by proxy identity ('direct' when unproxied) because proxy is a launch-time Chromium flag.
 const MAX_POOLED_BROWSERS = 4;
 const browserPool = new Map<string, Browser>();
-// Dedupes concurrent launches for the same new proxy key; otherwise the second launch
-// would overwrite and orphan the first in browserPool.
+// Deduplicate concurrent launches for the same proxy key to avoid orphaning browsers.
 const launchesInFlight = new Map<string, Promise<Browser>>();
 
 function buildLaunchArgs(proxy?: ProxyConfig | null): string[] {
@@ -63,8 +55,6 @@ function buildLaunchArgs(proxy?: ProxyConfig | null): string[] {
   return args;
 }
 
-/** Evicts the least-recently-used pooled browser(s) once over capacity. ensureBrowser()
- *  re-inserts on every reuse, so the first Map key is always the LRU entry. */
 async function evictExcessBrowsers(): Promise<void> {
   while (browserPool.size > MAX_POOLED_BROWSERS) {
     const oldestKey = browserPool.keys().next().value;
@@ -83,7 +73,6 @@ async function evictExcessBrowsers(): Promise<void> {
   }
 }
 
-/** Gets or launches the pooled browser for this proxy identity. */
 async function ensureBrowser(
   proxy?: ProxyConfig | null,
   viewport?: { width: number; height: number },
@@ -111,9 +100,7 @@ async function ensureBrowser(
       headless: true,
       args: buildLaunchArgs(proxy),
       defaultViewport: viewport || { width: 1920, height: 1080 },
-      // Chromium flags itself as automated through this switch; navigator.webdriver is
-      // patched by the injected script, but some checks read the switch-derived state
-      // before page scripts run.
+      // Omit --enable-automation so Chromium doesn't expose automation state before page scripts run.
       ignoreDefaultArgs: ['--enable-automation'],
     });
     browserPool.set(key, newBrowser);
@@ -153,8 +140,7 @@ async function applyFingerprint(page: Page, fingerprint: BrowserFingerprint): Pr
     deviceScaleFactor: fingerprint.pixelRatio,
   });
 
-  // Intl overrides only affect scripts that construct formatters; the real timezone and
-  // locale also drive Date offsets and Accept-Language behavior, so set them via CDP too.
+  // Set timezone/locale via CDP too so Date offsets and Accept-Language match Intl overrides.
   try {
     const client = await page.createCDPSession();
     await client.send('Emulation.setTimezoneOverride', { timezoneId: fingerprint.timezone });
@@ -168,11 +154,6 @@ async function applyFingerprint(page: Page, fingerprint: BrowserFingerprint): Pr
   await page.evaluateOnNewDocument(buildFingerprintInjectionScript(fingerprint));
 }
 
-/**
- * Detects Cloudflare or similar challenges. A plain "Access Denied" page is also waited
- * out, but that phrase is not a Cloudflare signature, so it stays out of
- * CLOUDFLARE_PATTERNS (shared with sourceError.ts).
- */
 function isChallengePage(html: string): boolean {
   return matchesAny(CLOUDFLARE_PATTERNS, html) || /access\s*denied/i.test(html);
 }
@@ -230,8 +211,7 @@ export async function fetchHtmlWithPuppeteer(
 
     await applyFingerprint(page, effectiveFingerprint);
 
-    // Session cookies are scoped to the visited host: sessions are keyed by proxy and
-    // shared across sources, so an unfiltered jar would leak another source's cookies.
+    // Scope session cookies to target host so proxy-shared jars don't leak across sources.
     const scopedCookies = session?.cookies?.length ? cookiesForUrl(session.cookies, url) : [];
     if (scopedCookies.length) {
       const puppeteerCookies = scopedCookies.map((c) => ({
@@ -247,7 +227,6 @@ export async function fetchHtmlWithPuppeteer(
       await br.setCookie(...puppeteerCookies);
     }
 
-    // Optionally block heavy resources.
     if (blockImages) {
       await page.setRequestInterception(true);
       page.on('request', (req: HTTPRequest) => {
@@ -261,9 +240,7 @@ export async function fetchHtmlWithPuppeteer(
     }
 
     let solved = false;
-    // Set once a managed challenge goes unclearable (full wait, no clearance cookie). A
-    // same-fingerprint retry almost never clears it, so only one more attempt is made
-    // instead of paying the ~12s wait for the whole `retries` budget.
+    // Stop early after an unclearable managed challenge instead of burning the full retry budget.
     let sawUnclearedChallenge = false;
 
     for (let attempt = 0; attempt < retries; attempt++) {

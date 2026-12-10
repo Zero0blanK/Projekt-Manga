@@ -68,7 +68,6 @@ const { setPreviousLocation, getPreviousLocation, setLastVisitedPath, getLastVis
 const { MangaDetailBackLink } = await import('@/components/manga-detail/back-link');
 const { HistoryPageClient } = await import('@/app/history/client');
 const { StatisticsPanel } = await import('@/components/settings/statistics-panel');
-const { PlayerPanel } = await import('@/components/settings/player-panel');
 const { queryClient } = await import('@/lib/query-client');
 const { actions } = await import('@/lib/app-store');
 
@@ -252,25 +251,5 @@ describe('StatisticsPanel kind switching', () => {
       'href',
       '/year?kind=anime',
     );
-  });
-});
-
-describe('PlayerPanel settings', () => {
-  it('renders all shared watch-* player preference controls and persists toggles', async () => {
-    const user = userEvent.setup();
-    render(<PlayerPanel />);
-
-    expect(screen.getByText('Autoplay episodes')).toBeInTheDocument();
-    expect(screen.getByText('Autoplay next episode')).toBeInTheDocument();
-    expect(screen.getByText('Automatic stream fallback')).toBeInTheDocument();
-    expect(screen.getByText('Default playback speed')).toBeInTheDocument();
-    expect(screen.getByText('Intro skip length')).toBeInTheDocument();
-    expect(screen.getByText('Video aspect mode')).toBeInTheDocument();
-    expect(screen.getByText('Subtitle size')).toBeInTheDocument();
-
-    const autoplaySwitch = screen.getByRole('switch', { name: 'Autoplay episodes' });
-    expect(autoplaySwitch).toHaveAttribute('aria-checked', 'true');
-    await user.click(autoplaySwitch);
-    expect(autoplaySwitch).toHaveAttribute('aria-checked', 'false');
   });
 });

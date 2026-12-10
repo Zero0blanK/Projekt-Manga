@@ -51,6 +51,34 @@ describe('requireAdmin', () => {
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
   });
 
+  it('rejects proxied requests arriving over loopback even when trust proxy is enabled', () => {
+    const withTrustProxy = (
+      trustProxy: unknown,
+      remoteAddress: string,
+      extraHeaders: Record<string, string>,
+    ) => {
+      const req = {
+        ip: '127.0.0.1',
+        socket: { remoteAddress },
+        headers: extraHeaders,
+        app: { get: (key: string) => (key === 'trust proxy' ? trustProxy : undefined) },
+      } as unknown as Request;
+      const next = vi.fn() as unknown as NextFunction & ReturnType<typeof vi.fn>;
+      requireAdmin(req, {} as Response, next);
+      return next;
+    };
+
+    expect(
+      withTrustProxy('loopback', '127.0.0.1', { 'x-real-ip': '203.0.113.9' }),
+    ).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(
+      withTrustProxy('loopback', '127.0.0.1', { forwarded: 'for=203.0.113.9' }),
+    ).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+    expect(
+      withTrustProxy(true, '203.0.113.9', { 'x-forwarded-for': '127.0.0.1' }),
+    ).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 403 }));
+  });
+
   it('admits a remote client with the configured token and rejects a wrong one', () => {
     process.env.ADMIN_TOKEN = 'a-sixteen-char-token';
     expect(run('203.0.113.9', 'a-sixteen-char-token')).toHaveBeenCalledWith();

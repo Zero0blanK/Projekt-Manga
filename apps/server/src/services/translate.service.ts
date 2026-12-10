@@ -46,6 +46,8 @@ interface Config {
   /** Where it came from: the reader's own settings, the host's environment, or this server's
    * own models. */
   origin: 'account' | 'server' | 'local';
+  /** Translates a page as a whole, so a line's translation depends on the lines around it. */
+  pageAware?: boolean;
 }
 
 const LOCAL: Config = { provider: 'local', url: 'local', origin: 'local' };
@@ -78,7 +80,11 @@ function serverConfig(): Config | null {
 async function config(user_id: string | null): Promise<Config | null> {
   const saved = await translationSettings.resolve(user_id);
   const own = saved && complete(saved.provider, saved.url ?? undefined, saved.key, 'account');
-  return own ?? serverConfig() ?? (localTranslationEnabled() ? LOCAL : null);
+  const chosen = own ?? serverConfig() ?? (localTranslationEnabled() ? LOCAL : null);
+  if (chosen !== LOCAL) return chosen;
+  // Keyed by the model, so switching models doesn't answer from the last one's cache.
+  const { id, pageAware } = await localTranslation.activeModel();
+  return { ...LOCAL, url: `local:${id}`, pageAware };
 }
 
 /** Sends to a reader-supplied address only with the public-address checks. */
@@ -150,14 +156,13 @@ function endpoint(base: string, path: string): URL {
   return url;
 }
 
-async function call(service: Config, texts: string[], target: TranslateTarget): Promise<string[]> {
-  if (service.provider === 'local') {
-    if (target !== 'en')
-      throw new ServiceUnavailableError(
-        'Translation on this computer is English only. For other languages, add DeepL or LibreTranslate in Settings › Reader › Page translation',
-      );
-    return localTranslation.translate(texts);
-  }
+async function call(
+  service: Config,
+  texts: string[],
+  target: TranslateTarget,
+  context: readonly string[] = [],
+): Promise<string[]> {
+  if (service.provider === 'local') return localTranslation.translate(texts, target, context);
   const deepl = service.provider === 'deepl';
   const url = endpoint(service.url, deepl ? '/v2/translate' : '/translate');
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -231,6 +236,16 @@ export default {
       throw new ServiceUnavailableError(
         'Translation is not set up. Add a service in Settings › Reader › Page translation',
       );
+    if (service.pageAware) {
+      // The whole page is one entry: the same line reads differently on another page.
+      const key = cacheKey(service, body.target, JSON.stringify([body.context ?? [], body.texts]));
+      const known = cache.get(key);
+      if (known) return { translations: JSON.parse(known) as string[] };
+      checkRate(identity);
+      const translations = await call(service, body.texts, body.target, body.context);
+      remember(key, JSON.stringify(translations));
+      return { translations };
+    }
     const missing = [
       ...new Set(body.texts.filter((text) => !cache.has(cacheKey(service, body.target, text)))),
     ];

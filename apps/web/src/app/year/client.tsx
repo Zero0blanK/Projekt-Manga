@@ -376,7 +376,7 @@ export function YearInMangaClient() {
               title={`${meta.verbIng} calendar`}
               icon={CalendarDays}
               // A year's 53 weeks need the full width; a month fits beside Highlights.
-              className={scope === 'year' ? 'lg:col-span-3' : 'lg:col-span-2'}
+              className={scope === 'year' ? 'min-w-0 lg:col-span-3' : 'min-w-0 lg:col-span-2'}
             >
               <ReadingCalendar
                 stats={stats}

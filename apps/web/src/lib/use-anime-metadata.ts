@@ -26,7 +26,7 @@ export function useTitleMetadata(
   }: { title: string | null | undefined; kind: ContentKind; mangaId?: string },
   enabled = true,
 ) {
-  const trimmed = title?.trim() ?? '';
+  const trimmed = (title?.trim() ?? '').slice(0, 1000);
   return useQuery<AnimeMetadata | null>(
     {
       queryKey: queryKeys.titleMetadata(kind, trimmed, mangaId),

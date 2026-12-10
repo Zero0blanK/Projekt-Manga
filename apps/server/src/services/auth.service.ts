@@ -17,33 +17,16 @@ import { removeOwnerBackups } from '../utils/backupStore.js';
 import type { RegisterBody, LoginBody, ChangePasswordBody } from '@projekt-manga/schemas';
 
 const BCRYPT_COST_FACTOR = 12;
-/** A fixed, valid-shaped bcrypt hash of no real password, compared against when the
- * looked-up account doesn't exist — without this, an unknown email returns instantly
- * (no bcrypt call) while a known one always pays the ~cost-12 compare before rejecting,
- * and that timing difference lets an attacker enumerate which emails have accounts
- * despite the identical error message either way. */
+// Constant-time bcrypt target for unknown emails to prevent account enumeration via timing.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync(
   'not-a-real-password-just-for-timing',
   BCRYPT_COST_FACTOR,
 );
-// 90 days: the desktop's offline auto-auth (apps/desktop) relies on not having to re-login
-// often. Activity extends it (see the sliding renewal in auth.middleware.ts).
+// 90 days; sliding renewal in auth.middleware.ts extends active sessions.
 export const SESSION_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 export { SESSION_COOKIE_NAME };
 
-/**
- * The session token is a bearer credential: whoever holds it is the account, so it gets
- * the same treatment as a password — the raw value goes to the browser and nowhere else,
- * and only its hash is stored.
- *
- * Storing the raw token as the `session` primary key would let anyone who can read the
- * database (a backup, a dump, a snapshot) impersonate every live session.
- *
- * SHA-256 with no salt or stretching is the right choice here, unlike for passwords: the
- * input is 32 bytes of CSPRNG output, so there is no dictionary to attack and nothing a
- * work factor would buy — while a slow hash would be paid on every authenticated
- * request.
- */
+// Hash 32-byte CSPRNG tokens with SHA-256 so DB leaks don't expose live bearer tokens.
 function generateSessionToken(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
@@ -66,14 +49,7 @@ function toPublicUser(user: {
   };
 }
 
-/** One-time atomic copy of the shared anonymous state onto a brand-new account — only ever
- * runs for the very first account this server has had (see register's isFirstAccount
- * check), so the person who's been using the app anonymously doesn't lose their library
- * the moment they create an account.
- *
- * Runs inside a single Prisma transaction so a mid-claim failure rolls back everything
- * cleanly (in particular, anonymous `history` rows can never be half-claimed and then
- * cascade-deleted when rolling back the user row). */
+// One-time atomic migration of anonymous library/reading data onto the first host-registered account.
 const claimExistingAnonymousData = async (user_id: string) => {
   await prisma.$transaction(
     async (tx) => {
@@ -237,13 +213,9 @@ const claimExistingAnonymousData = async (user_id: string) => {
   );
 };
 
-/** `REGISTRATION=closed` leaves sign-up to the server's own machine or an `ADMIN_TOKEN`
- * holder, so an exposed server can't be joined by anyone who finds it. */
 const registrationOpen = () => process.env.REGISTRATION?.trim().toLowerCase() !== 'closed';
 
-/** `fromHost` is whether the request came from the server machine or an admin. The first
- * account only inherits the anonymous library then: on an exposed server, the first
- * stranger to register would otherwise walk away with the owner's data. */
+/** Registers a user; `fromHost` gates `REGISTRATION=closed` and first-account data claiming. */
 const register = async (body: RegisterBody, fromHost: boolean, userAgent?: string) => {
   if (!registrationOpen() && !fromHost) {
     throw new ForbiddenError('Registration is closed on this server');
@@ -273,8 +245,7 @@ const register = async (body: RegisterBody, fromHost: boolean, userAgent?: strin
     try {
       await claimExistingAnonymousData(user.id);
     } catch (error) {
-      // Belt-and-suspenders: release any history rows before deleting the user so
-      // `history.user` ON DELETE CASCADE can never destroy anonymous reading history.
+      // Release history rows before deleting user so ON DELETE CASCADE cannot wipe anonymous history.
       await prisma.history
         .updateMany({ where: { user_id: user.id }, data: { user_id: null } })
         .catch(() => undefined);
@@ -289,9 +260,6 @@ const register = async (body: RegisterBody, fromHost: boolean, userAgent?: strin
 
 const login = async (body: LoginBody, userAgent?: string) => {
   const user = await userRepository.getByEmail(body.email);
-  // Always runs a compare at the same cost factor, real account or not — see
-  // DUMMY_PASSWORD_HASH's comment on why an early return here would leak account
-  // existence through timing despite the identical error message either way.
   const passwordMatches = await bcrypt.compare(
     body.password,
     user?.password_hash ?? DUMMY_PASSWORD_HASH,
@@ -304,12 +272,7 @@ const login = async (body: LoginBody, userAgent?: string) => {
   return { user: toPublicUser(user), session, token };
 };
 
-/** Returns the stored row *and* the raw token, which exists only in this return value
- * and the Set-Cookie header it ends up in — it is never persisted. */
 const createSession = async (user_id: string, userAgent?: string, device_id?: string) => {
-  // Opportunistic sweep rather than a scheduler: logins are infrequent and this is a single
-  // indexed delete, so it keeps the table bounded without another moving part. Never allowed
-  // to fail a login — the session below is what the caller actually asked for.
   await sessionRepository.deleteExpired().catch(() => 0);
 
   const token = generateSessionToken();
@@ -324,9 +287,7 @@ const createSession = async (user_id: string, userAgent?: string, device_id?: st
   return { session, token };
 };
 
-/** Returns null for a missing/expired/invalid session rather than throwing — this is the
- * "who is this request from, if anyone" check every route can safely call. Takes the raw
- * cookie value; the stored key is its hash. */
+/** Resolves a raw session cookie token to `{ user, session }`, or null if missing/expired. */
 const getSessionUser = async (sessionToken: string | undefined) => {
   if (!sessionToken) {
     return null;
@@ -338,8 +299,6 @@ const getSessionUser = async (sessionToken: string | undefined) => {
   }
 
   if (session.expires_at.getTime() <= Date.now()) {
-    // Self-healing: the row can never authenticate anything again, so drop it as it is
-    // encountered rather than leaving it for the next login's sweep.
     await sessionRepository.deleteById(session.id);
     return null;
   }
@@ -347,17 +306,14 @@ const getSessionUser = async (sessionToken: string | undefined) => {
   return { user: session.user, session };
 };
 
-/** Takes the raw cookie value rather than req.sessionId so a session that has already
- * expired — and therefore never reached req.sessionId — is still revoked on logout
- * instead of being left in the table. */
+/** Revokes a session by raw cookie token (even if already expired). */
 const logout = async (sessionToken: string | undefined) => {
   if (sessionToken) {
     await sessionRepository.deleteById(hashSessionToken(sessionToken));
   }
 };
 
-/** `currentSessionId` is the stored (hashed) id from req.sessionId, not a raw token —
- * it's compared against the primary key, so it must already be in stored form. */
+/** Revokes all sessions for `user_id` except `currentSessionId` (stored hashed ID). */
 const signOutOtherDevices = async (user_id: string, currentSessionId: string) => {
   return await sessionRepository.deleteAllExcept(user_id, currentSessionId);
 };
@@ -366,8 +322,7 @@ const registerDevice = async (user_id: string, label: string, platform: DevicePl
   return await deviceRepository.create({ user_id, label, platform });
 };
 
-/** Other sessions are revoked: changing a password is what someone does when they suspect
- * another device has it. The caller's own session stays signed in. */
+/** Changes password and revokes all other sessions for the user. */
 const changePassword = async (
   user_id: string,
   currentSessionId: string,
@@ -396,7 +351,6 @@ const deleteAccount = async (user_id: string, password: string) => {
     throw new UnauthorizedError('Incorrect password');
   }
   await userRepository.deleteById(user_id);
-  // The account's automatic backups are its reading history; they go with it.
   await removeOwnerBackups(user_id).catch((error) =>
     console.warn('[Backups] Could not remove backups for a deleted account:', error),
   );

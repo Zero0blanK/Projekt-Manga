@@ -12,6 +12,8 @@ export type LocalArchive = {
   writer?: string;
   /** Read in place from a library folder rather than copied into the app. */
   linked?: boolean;
+  /** The same for every import of the same file (newer desktop apps). */
+  contentKey?: string;
 };
 export type LibraryScan = { added: number; removed: number; failed: number };
 export type LocalArchiveBridge = {

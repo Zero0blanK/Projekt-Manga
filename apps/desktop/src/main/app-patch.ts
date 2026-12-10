@@ -1,16 +1,3 @@
-/**
- * Incremental app-code patch layer for the packaged desktop app.
- *
- * A full installer carries Electron, a Node 25 binary, native/runtime `node_modules` and
- * ~24 MB of static OCR assets — almost none of which change on typical UI or API releases.
- * When a release's `patch-manifest.json` matches this install's `runtime-manifest.json`
- * (same `runtimeFingerprint`, `platform`, and `arch`), this module downloads ONLY the small
- * verified app-code ZIP into `userData/app-patches/`, wires the shared runtime directories
- * with zero-privilege directory junctions, and activates the patch on restart or quit.
- *
- * Electron-free so the entire flow (ZIP extraction, zip-slip protection, SHA-256 verification,
- * junction linking, activation, and rollback) runs under `node --test`.
- */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -125,8 +112,7 @@ function canonicalManifestBytes(
   );
 }
 
-/** Verifies the Ed25519 signature of a patch manifest against the build-time public key.
- * Fails closed whenever no public key is embedded (unsigned builds fall back to full installers). */
+/** Verifies the Ed25519 signature of a patch manifest; fails closed if no public key is embedded. */
 export function verifyPatchManifestSignature(
   manifest: Pick<
     PatchManifest,
@@ -155,8 +141,7 @@ export function verifyPatchManifestSignature(
   }
 }
 
-/** Paths wired from the base install by `wireRuntimeLinks` (via junction or fallback copy).
- * Excluded from patch-file hashing so integrity checks match both junction and copy fallback. */
+// Paths wired from the base install by wireRuntimeLinks; excluded from integrity hashing.
 function isRuntimeLinkedRelPath(rel: string): boolean {
   if (
     rel === 'web/node_modules' ||
@@ -173,8 +158,7 @@ function isRuntimeLinkedRelPath(rel: string): boolean {
   return false;
 }
 
-/** Computes the deterministic SHA-256 digest of all regular (non-symlink/non-junction) files
- * under a patch version directory so boot-time integrity checks detect local tampering. */
+/** Computes the deterministic SHA-256 digest of all regular files under a patch directory. */
 export function computeInstalledPatchFilesSha256(patchDir: string): string {
   const lines: string[] = [];
   const walk = (dir: string) => {
@@ -246,11 +230,7 @@ export function readRuntimeManifest(resourcesPath: string): RuntimeManifest | nu
   }
 }
 
-/**
- * Returns the active patch record if it matches the currently installed base runtime,
- * satisfies SemVer upgrade & Ed25519 signature checks, and passes boot-time integrity
- * verification over its unpacked files. Automatically rolls back tampered/stale patches.
- */
+/** Returns the active patch if it matches the base runtime, signature, and file integrity checks. */
 export function readActivePatch(
   userDataDir: string,
   baseManifest: RuntimeManifest | null,
@@ -408,11 +388,7 @@ async function fetchFollowAllowed(
   throw new Error('Too many redirects while downloading patch');
 }
 
-/**
- * Fetches `patch-manifest.json` for `version` and returns it ONLY when it strictly matches
- * `baseManifest` (`runtimeFingerprint`, `platform`, `arch`). Returns null when unavailable
- * or incompatible so the updater falls back cleanly to the full installer.
- */
+/** Fetches `patch-manifest.json` if compatible with `baseManifest`, else returns null. */
 export async function fetchPatchManifest(
   version: string,
   baseManifest: RuntimeManifest,
@@ -475,7 +451,6 @@ export async function fetchPatchManifest(
   }
 }
 
-/** Maps ZIP entry paths into the unpacked patch directory, guarding against zip-slip. */
 function resolveEntryDestination(unpackedRoot: string, entryName: string): string | null {
   if (!entryName || entryName.endsWith('/')) return null;
   if (entryName.includes('\\') || entryName.startsWith('/') || /^[a-zA-Z]:/.test(entryName)) {
@@ -605,10 +580,6 @@ function linkDirectory(targetDir: string, linkPath: string): void {
   }
 }
 
-/**
- * Wires the rarely-changing runtime `node_modules` and static OCR directory from the
- * installed base app into the unpacked patch tree via zero-privilege directory junctions.
- */
 function wireRuntimeLinks(resourcesPath: string, unpackedRoot: string): void {
   const baseServerModules = path.join(resourcesPath, 'server', 'node_modules');
   const patchServerModules = path.join(unpackedRoot, 'server', 'node_modules');
@@ -648,10 +619,7 @@ export interface StagePatchOptions {
   fetchFn?: typeof globalThis.fetch;
 }
 
-/**
- * Downloads, SHA-256 verifies, unpacks, and runtime-links an incremental app-code patch
- * into `userData/app-patches/versions/<version>/` without activating it yet.
- */
+/** Downloads, verifies, unpacks, and runtime-links a patch into `userData/app-patches/versions/`. */
 export async function downloadAndStagePatch(
   options: StagePatchOptions,
 ): Promise<ActivePatchRecord> {

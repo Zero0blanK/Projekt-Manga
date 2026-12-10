@@ -1,6 +1,3 @@
-// Anti-detection configuration: types, defaults (user agent profiles, timezones, WebGL
-// pools), env-driven proxy/rotation loading, and the get/set/reset accessors.
-
 export type ProxyType = 'http' | 'https' | 'socks4' | 'socks5';
 
 export interface ProxyConfig {
@@ -387,8 +384,7 @@ export const defaultAntiDetectionConfig: AntiDetectionConfig = {
     rotateOnFailure: true,
   },
   delays: {
-    // Intentionally small: requests are already spaced by the axios rate-limit interceptor
-    // (with adaptive backoff) and burstProtection below, so this is only extra jitter.
+    // Small jitter only; axios rate-limiting and burstProtection handle primary pacing.
     minRequestDelay: 10,
     maxRequestDelay: 50,
     pageLoadDelay: { min: 10, max: 50 },
@@ -401,8 +397,8 @@ export const defaultAntiDetectionConfig: AntiDetectionConfig = {
   },
   session: {
     isolatePerProxy: true,
-    cookieRotationInterval: 3600000, // 1 hour
-    maxSessionAge: 86400000, // 24 hours
+    cookieRotationInterval: 3600000,
+    maxSessionAge: 86400000,
     persistSessions: true,
     sessionStoragePath: './data/sessions',
   },
@@ -416,7 +412,7 @@ export const defaultAntiDetectionConfig: AntiDetectionConfig = {
     strategy: 'round-robin',
     rotateOnFailure: true,
     failureThreshold: 3,
-    cooldownMs: 300000, // 5 minutes
+    cooldownMs: 300000,
   },
 };
 
@@ -439,9 +435,6 @@ function parseProxyEntry(raw: string): ProxyConfig | null {
   }
 }
 
-/** Loads a comma-separated proxy list from EXT_PROXY_LIST (e.g.
- *  "http://user:pass@host:1234,socks5://host:1080"). Without it the pool is empty
- *  and the orchestrator falls back to direct (proxy-less) requests. */
 function loadProxiesFromEnv(): ProxyConfig[] {
   const raw = process.env.EXT_PROXY_LIST?.trim();
   if (!raw) {

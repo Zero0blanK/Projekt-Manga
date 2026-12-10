@@ -1,64 +1,28 @@
-/**
- * Reader › Translate page, step one: finding and reading the Japanese text on a page.
- *
- * The text areas are always found on the device ({@link cropPageText}). Each is then read
- * by the server's manga-ocr when it has its models ({@link readPageTextWith}, local
- * translation), or else here by Tesseract (WASM) in a worker with its vertical-Japanese
- * model ({@link readPageText}), all served from this app's own `/ocr` folder
- * (scripts/copy-ocr-assets.mjs), so nothing loads from a CDN.
- *
- * Tesseract's own page layout finds nothing on a real manga page: the art around the
- * bubbles breaks it. So the text is found here first, and Tesseract reads one area at a
- * time as a single vertical block:
- *
- * - Speech bubbles and narration boxes: enclosed white areas with dark marks inside.
- *   Everything outside the bubble is whitened before reading, so art can't leak in.
- * - Text the bubble test misses (a bubble cut off by the page edge or running into the
- *   margin): clusters of glyph-sized marks set in solid white. Hatching and screentone
- *   are full of other lines and fail the "solid white" test.
- *
- * {@link findTextAreas} and {@link cleanText} are pure, and tested on synthetic pages.
- */
 import type { ViewRect } from '@/lib/page-image';
 
-/** A run of text on the page: where it is (fractions of the page) and what it says. */
 export interface TextRegion extends ViewRect {
   text: string;
 }
 
 type Box = { x0: number; y0: number; x1: number; y1: number };
 
-/** Where text was found on the scan, and which scan pixels belong to it. */
 export interface TextArea {
   box: Box;
-  /** A bubble (or box) found whole, or loose text found by its glyphs. */
   kind: 'bubble' | 'loose';
-  /** Whether a scan pixel is part of the area; anything else is whitened before reading. */
   keep: (x: number, y: number) => boolean;
 }
 
-/** Kana or kanji: what a Japanese speech bubble has and OCR noise on art mostly doesn't. */
 const JAPANESE = /[぀-ヿ㐀-䶿一-鿿ｦ-ﾟ]/g;
-/** Fewer Japanese characters than this is a sound effect or noise, not dialogue. */
 const MIN_CHARACTERS = 2;
-/** The longest side text is looked for at: enough to see glyphs, quick to label. */
 export const SCAN_SIZE = 600;
-/** The longest side the page is read at: big enough for small print. */
 const OCR_MAX_SIDE = 2200;
-/** Brighter than this (0–255) is paper: a bubble's inside, the margin. */
 const PAPER = 200;
-/** Glyph height the crops are scaled to: where Tesseract's model reads best. */
 const TARGET_GLYPH = 48;
 const CROP_PADDING = 24;
-/** Readings less sure than this are dropped: a bubble, or text found by its glyphs. */
 const MIN_CONFIDENCE = { bubble: 40, loose: 70 } as const;
-/** Text whose tops are this close (a share of the page's height) is on one row. */
 const ROW_TOLERANCE = 0.05;
 
-/**
- * The text areas on a page, from its RGBA pixels at scan size (see {@link SCAN_SIZE}),
- * in scan pixels.
- */
+/** Detects speech bubbles and loose vertical text areas in RGBA scan pixels. */
 export function findTextAreas(data: Uint8ClampedArray, width: number, height: number): TextArea[] {
   const w = width;
   const h = height;
@@ -269,27 +233,35 @@ export function findTextAreas(data: Uint8ClampedArray, width: number, height: nu
   return found;
 }
 
-/**
- * What Tesseract read, made fit to translate: no spaces (it puts them between Japanese
- * characters), no stray Latin letters or ASCII brackets (noise, on a Japanese-only
- * reading; Japanese dialogue uses full-width brackets), and its usual misreadings of
- * vertical punctuation put right.
- */
+/** Strips Tesseract spacing/ASCII noise and normalizes vertical Japanese punctuation. */
 export function cleanText(raw: string): string {
-  return (
-    raw
-      .replace(/\s+/g, '')
-      .replace(/[A-Za-z_|\\/()[\]{}<>=+*^`'"]+/g, '')
-      // A vertical ellipsis comes out as colons or dots.
-      .replace(/[:：.・]{2,}/g, '…')
-      // A vertical question mark after Japanese comes out as a 7 or a 2.
-      .replace(/(?<=[぀-ヿ㐀-鿿])[27](?=$|[…！？!?」』])/g, '？')
-  );
+  return raw
+    .replace(/\s+/g, '')
+    .replace(/[A-Za-z_|\\/()[\]{}<>=+*^`'"]+/g, '')
+    .replace(/[:：.・]{2,}/g, '…')
+    .replace(/(?<=[぀-ヿ㐀-鿿])[27](?=$|[…！？!?」』])/g, '？');
 }
 
-/** Reading order: columns starting at about the same height are one row, read right to
- * left; rows top to bottom. */
+/** Sorts regions in manga reading order: top-to-bottom rows, right-to-left within a row. */
 export function inReadingOrder<T extends ViewRect>(regions: readonly T[]): T[] {
+  if (regions.length < 2) return [...regions];
+  // A clear horizontal gap splits the page into bands, read top to bottom.
+  const byY = [...regions].sort((a, b) => a.y - b.y);
+  let bottom = byY[0].y + byY[0].h;
+  for (let i = 1; i < byY.length; i++) {
+    if (byY[i].y >= bottom)
+      return [...inReadingOrder(byY.slice(0, i)), ...inReadingOrder(byY.slice(i))];
+    bottom = Math.max(bottom, byY[i].y + byY[i].h);
+  }
+  // Else a clear vertical gap splits it into columns (panels side by side), read right to left.
+  const byRight = [...regions].sort((a, b) => b.x + b.w - (a.x + a.w));
+  let left = byRight[0].x;
+  for (let i = 1; i < byRight.length; i++) {
+    if (byRight[i].x + byRight[i].w <= left)
+      return [...inReadingOrder(byRight.slice(0, i)), ...inReadingOrder(byRight.slice(i))];
+    left = Math.min(left, byRight[i].x);
+  }
+  // Overlapping every way: rows top to bottom, right to left within a row.
   return [...regions].sort((a, b) => (Math.abs(a.y - b.y) < ROW_TOLERANCE ? b.x - a.x : a.y - b.y));
 }
 
@@ -319,8 +291,6 @@ function otsu(pixels: Uint8ClampedArray): number {
   return threshold;
 }
 
-/** The ink's extent in a crop, and its typical glyph size: the median width of the ink
- * columns (vertical text sits in columns one glyph wide). */
 function measureInk({ pixels, width, height }: Grey) {
   const threshold = otsu(pixels);
   const columns = new Array<number>(width).fill(0);
@@ -347,8 +317,6 @@ function measureInk({ pixels, width, height }: Grey) {
   return { glyph: runs.length ? runs[Math.floor(runs.length / 2)] : 30, ink };
 }
 
-/** The crop as Tesseract reads it best: grey, glyphs about {@link TARGET_GLYPH} pixels,
- * on a white margin. */
 function cropCanvas({ pixels, width, height }: Grey, glyph: number): HTMLCanvasElement {
   const source = document.createElement('canvas');
   source.width = width;
@@ -383,11 +351,10 @@ function ocrWorker(): Promise<TesseractWorker> {
         workerPath: at('/ocr/worker.min.js'),
         corePath: at('/ocr/core'),
         langPath: at('/ocr/lang'),
-        // A blob: worker would need the desktop app's CSP to allow blob: scripts.
+        // Avoid blob: workers so desktop CSP doesn't need blob: script-src.
         workerBlobURL: false,
         gzip: true,
       });
-      // Each crop is one bubble: a single block of vertical text.
       await created.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK_VERT_TEXT });
       return created;
     })
@@ -398,7 +365,6 @@ function ocrWorker(): Promise<TesseractWorker> {
   return worker;
 }
 
-/** Loads the page again with CORS so its pixels can be read. */
 function loadPixels(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -422,17 +388,13 @@ function pixelsOf(img: HTMLImageElement, longest: number) {
   return { data, width: canvas.width, height: canvas.height };
 }
 
-/** One text area cut out of the page, everything around it whitened, ready to read. */
 export interface PageCrop {
   kind: TextArea['kind'];
   grey: Grey;
-  /** Typical glyph size in the crop, in pixels. */
   glyph: number;
-  /** Where its translation goes, as fractions of the page. */
   region: ViewRect;
 }
 
-/** The text areas on the page at `url`, each cut out, in the order they were found. */
 export async function cropPageText(url: string): Promise<PageCrop[]> {
   const img = await loadPixels(url);
   const scan = pixelsOf(img, SCAN_SIZE);
@@ -484,15 +446,13 @@ export async function cropPageText(url: string): Promise<PageCrop[]> {
   return crops;
 }
 
-/** Dialogue rather than a sound effect or noise: enough kana or kanji. */
 export function isDialogue(text: string): boolean {
   return (text.match(JAPANESE)?.length ?? 0) >= MIN_CHARACTERS;
 }
 
-/** The longest side a crop is sent to the server at: the model reads it at 224px. */
 const SERVER_CROP_SIDE = 448;
 
-/** A crop as the server's manga-ocr takes it: grey on white, PNG, base64. */
+/** Encodes a grayscale crop as a base64 PNG (without data-URL prefix) for server OCR. */
 export async function cropAsPng({ grey }: PageCrop): Promise<string> {
   const scale = Math.min(1, SERVER_CROP_SIDE / Math.max(grey.width, grey.height));
   const source = document.createElement('canvas');
@@ -514,7 +474,7 @@ export async function cropAsPng({ grey }: PageCrop): Promise<string> {
   return out.toDataURL('image/png').slice('data:image/png;base64,'.length);
 }
 
-/** Reads the Japanese text on the page at `url` on the device (Tesseract), in reading order. */
+/** Runs client-side Tesseract OCR on `url` and returns dialogue regions in reading order. */
 export async function readPageText(url: string): Promise<TextRegion[]> {
   const crops = await cropPageText(url);
   if (crops.length === 0) return [];
@@ -535,10 +495,7 @@ export async function readPageText(url: string): Promise<TextRegion[]> {
   return inReadingOrder(withoutOverlaps(regions));
 }
 
-/**
- * Reads the Japanese text on the page at `url` with the server's manga-ocr, in reading
- * order. `read` takes the page's crops (PNG, base64) and returns their text in order.
- */
+/** Runs client-side bubble cropping with a caller-provided OCR callback. */
 export async function readPageTextWith(
   url: string,
   read: (images: string[]) => Promise<string[]>,
@@ -548,18 +505,13 @@ export async function readPageTextWith(
   const texts = await read(await Promise.all(crops.map(cropAsPng)));
   const regions: TextRegion[] = [];
   crops.forEach((crop, index) => {
-    // manga-ocr's own output: already tidy, unlike Tesseract's (see cleanText).
     const text = (texts[index] ?? '').trim();
     if (isDialogue(text)) regions.push({ text, ...crop.region });
   });
   return inReadingOrder(withoutOverlaps(regions));
 }
 
-/**
- * One reading per bubble: the same text can be found twice, as a bubble and as loose text
- * around it, and two overlays on one spot show one through the other. A region mostly
- * inside a larger one is dropped.
- */
+/** Drops regions that are >50% covered by a larger region. */
 export function withoutOverlaps<T extends ViewRect>(regions: readonly T[]): T[] {
   const area = (r: ViewRect) => r.w * r.h;
   const bySize = [...regions].sort((a, b) => area(b) - area(a));
@@ -575,11 +527,8 @@ export function withoutOverlaps<T extends ViewRect>(regions: readonly T[]): T[] 
   return kept;
 }
 
-/** The longest side a whole page is sent at: the detector reads it at 640px, and the crops
- * manga-ocr reads come from this copy, so small print needs some room. */
 const SERVER_PAGE_SIDE = 1600;
 
-/** The page as the server's text detector takes it: JPEG, base64, at most 1600px long. */
 async function pageAsJpeg(url: string): Promise<string> {
   const img = await loadPixels(url);
   const scale = Math.min(1, SERVER_PAGE_SIDE / Math.max(img.naturalWidth, img.naturalHeight));
@@ -590,15 +539,10 @@ async function pageAsJpeg(url: string): Promise<string> {
   if (!context) throw new Error("The page's image couldn't be read");
   context.imageSmoothingQuality = 'high';
   context.drawImage(img, 0, 0, canvas.width, canvas.height);
-  // Throws on a cross-origin image the server didn't allow, as reading its pixels does.
   return canvas.toDataURL('image/jpeg', 0.9).slice('data:image/jpeg;base64,'.length);
 }
 
-/**
- * Reads the Japanese text on the page at `url` with the server's own models: its text
- * detector finds every bubble and piece of free text, and manga-ocr reads them. `read`
- * sends the page (JPEG, base64) and returns the regions, in page fractions.
- */
+/** Sends the page JPEG to a server-side detector+OCR callback and returns sorted dialogue regions. */
 export async function readPageTextOnServer(
   url: string,
   read: (image: string) => Promise<TextRegion[]>,

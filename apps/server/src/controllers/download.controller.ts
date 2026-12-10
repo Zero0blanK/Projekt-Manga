@@ -224,7 +224,7 @@ const getDownloadedPageFile = async (req: Request, res: Response, next: NextFunc
     // Local files that only change when the chapter is re-downloaded, and the URL is keyed
     // by chapter id + index — safe to let the browser hold on to them while reading.
     res.setHeader('Cache-Control', 'private, max-age=86400');
-    return res.sendFile(filePath);
+    return res.sendFile(filePath, { dotfiles: 'allow' });
   } catch (error) {
     next(error);
   }

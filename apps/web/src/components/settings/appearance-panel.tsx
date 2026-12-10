@@ -42,15 +42,6 @@ import {
   DOWNLOAD_BADGE_SETTING,
 } from '@/lib/cover-badges';
 import { Check } from 'lucide-react';
-import { TITLE_LAYOUT_SETTING } from '@/components/manga-detail/detail-layout';
-import { WATCH_LAYOUT_SETTING } from '@/components/player/watch-helpers';
-import {
-  LayoutPicker,
-  TitleClassicPreview,
-  TitlePanelsPreview,
-  WatchClassicPreview,
-  WatchPanelsPreview,
-} from './layout-picker';
 
 /** A miniature of the theme — page background, a raised card, and a line of text — so the
  * choice can be made by eye instead of by guessing what "Dim" means. */
@@ -326,49 +317,6 @@ export function AppearancePanel() {
         <Field label="Library counts" hint="Titles, in progress and bookmarked, under the heading">
           <Toggle settingKey="showLibraryStats" defaultOn />
         </Field>
-      </Panel>
-
-      <Panel title="Page layouts" subtitle="How title pages and the player are arranged">
-        <LayoutPicker
-          settingKey={TITLE_LAYOUT_SETTING}
-          label="Title page"
-          hint="Manga and anime pages, in the library and in sources"
-          defaultValue="Classic"
-          options={[
-            {
-              value: 'Classic',
-              label: 'Classic',
-              hint: 'Cover and details over the backdrop, chapters below',
-              preview: <TitleClassicPreview />,
-            },
-            {
-              value: 'Panels',
-              label: 'Panels',
-              hint: 'Cover and stats in a side card, details and chapters in panels beside it',
-              preview: <TitlePanelsPreview />,
-            },
-          ]}
-        />
-        <LayoutPicker
-          settingKey={WATCH_LAYOUT_SETTING}
-          label="Watch page"
-          hint="Where the player, episodes and show details sit while watching"
-          defaultValue="Panels"
-          options={[
-            {
-              value: 'Panels',
-              label: 'Panels',
-              hint: 'Player with a control strip, episode and show cards under it, episodes beside',
-              preview: <WatchPanelsPreview />,
-            },
-            {
-              value: 'Classic',
-              label: 'Classic',
-              hint: 'Title above the player, a toolbar of buttons, a short show card',
-              preview: <WatchClassicPreview />,
-            },
-          ]}
-        />
       </Panel>
 
       <Panel title="Layout" subtitle="How much fits on screen">

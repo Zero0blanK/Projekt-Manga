@@ -67,6 +67,11 @@ describe('assertPublicHttpUrl', () => {
     expect(isDisallowedIpAddress('64:ff9b::10.0.0.1')).toBe(true);
   });
 
+  it('refuses a scoped link-local address instead of throwing', () => {
+    expect(() => isDisallowedIpAddress('fe80::1%eth0')).not.toThrow();
+    expect(isDisallowedIpAddress('fe80::1%eth0')).toBe(true);
+  });
+
   it('rejects carrier-grade NAT, benchmarking, multicast and reserved IPv4 ranges', async () => {
     for (const ip of [
       '100.64.0.1',

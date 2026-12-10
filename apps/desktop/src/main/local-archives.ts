@@ -18,9 +18,7 @@ import {
   type ComicInfo,
 } from './local-archive-formats';
 
-/** A comic copied into the app (the "Import" button) may be at most this large. */
 const COMPRESSED_LIMIT = 100 * 1024 * 1024;
-/** One read in place from a library folder is never unpacked whole, so it may be larger. */
 const LINKED_ARCHIVE_LIMIT = 4 * 1024 * 1024 * 1024;
 const EXPANDED_LIMIT = 500 * 1024 * 1024;
 const IMAGE_LIMIT = 32 * 1024 * 1024;
@@ -28,7 +26,6 @@ const PIXEL_LIMIT = 16_000_000;
 const DIMENSION_LIMIT = 16_384;
 const PAGE_LIMIT = 2000;
 const ENTRY_LIMIT = 4000;
-/** An EPUB's package and page documents, read only to find the reading order. */
 const DOCUMENT_LIMIT = 1024 * 1024;
 const DOCUMENTS_TOTAL_LIMIT = 8 * 1024 * 1024;
 const LIBRARY_FOLDER_LIMIT = 20;
@@ -36,24 +33,22 @@ const LIBRARY_ITEM_LIMIT = 5000;
 const ID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const PAGE_PATTERN = /^\d+\.(?:jpg|jpeg|png|webp)$/;
 const ARCHIVE_EXTENSIONS = ['.cbz', '.zip', '.epub'];
-/** EPUB parts that are not pages: skipped, never unpacked or shown. */
 const EPUB_SKIPPED = ['.css', '.ncx', '.xml', '.txt', '.otf', '.ttf', '.woff', '.woff2', '.js'];
 const EPUB_DOCUMENTS = ['.opf', '.xhtml', '.html', '.htm'];
 
 type ArchiveKind = 'zip' | 'epub';
-/** Where a comic read in place lives. Checked again on every page read. */
 type ArchiveSource = { kind: 'zip' | 'folder'; path: string; size: number; mtimeMs: number };
 type ArchiveManifest = {
   id: string;
   title: string;
   importedAt: string;
-  /** Copied comics: the managed files ("0.png"). Read in place: names in the source. */
   pages: string[];
   info?: ComicInfo;
   series?: string;
   source?: ArchiveSource;
-  /** The library folder a comic read in place was found in. */
   libraryFolder?: string;
+  /** sha256 of the imported file (or its pages): the same comic imported again shares it. */
+  contentKey?: string;
 };
 type ArchiveSummary = {
   id: string;
@@ -62,8 +57,8 @@ type ArchiveSummary = {
   pageCount: number;
   series?: string;
   writer?: string;
-  /** Read in place from a library folder rather than copied. */
   linked?: boolean;
+  contentKey?: string;
 };
 
 function profileDirectory(): string {
@@ -100,8 +95,6 @@ function requireSameProfile(root: string): void {
   if (root !== profileDirectory()) throw new Error('The account changed. Please try again.');
 }
 
-/** A name inside a comic read in place: a plain relative path to an image, nothing that
- * could climb out of the archive or folder. */
 function safeSourceName(name: unknown): name is string {
   return (
     typeof name === 'string' &&
@@ -181,7 +174,9 @@ async function readManifest(root: string, id: unknown): Promise<ArchiveManifest>
     !validInfo(raw.info) ||
     !optionalText(raw.series, 200) ||
     (linked && !validSource(raw.source)) ||
-    (raw.libraryFolder !== undefined && typeof raw.libraryFolder !== 'string')
+    (raw.libraryFolder !== undefined && typeof raw.libraryFolder !== 'string') ||
+    (raw.contentKey !== undefined &&
+      (typeof raw.contentKey !== 'string' || !/^[0-9a-f]{64}$/.test(raw.contentKey)))
   )
     throw new Error('Invalid local archive');
   return raw as ArchiveManifest;
@@ -196,6 +191,7 @@ function summary(manifest: ArchiveManifest): ArchiveSummary {
     ...(manifest.series && { series: manifest.series }),
     ...(manifest.info?.writer && { writer: manifest.info.writer }),
     ...(manifest.source && { linked: true }),
+    ...(manifest.contentKey && { contentKey: manifest.contentKey }),
   };
 }
 
@@ -277,7 +273,6 @@ const expectedType = (name: string) => {
   return extension === '.png' ? 'image/png' : extension === '.webp' ? 'image/webp' : 'image/jpeg';
 };
 
-/** The same checks for every entry, whichever way the archive is used. */
 function checkEntry(entry: yauzl.Entry): void {
   if (
     ![entry.uncompressedSize, entry.compressedSize].every(
@@ -299,7 +294,6 @@ function checkEntry(entry: yauzl.Entry): void {
     throw new Error('Encrypted entries, links and unsafe paths are not supported.');
 }
 
-/** An entry read into memory, never past `limit` bytes whatever the header claims. */
 async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry, limit: number): Promise<Buffer> {
   if (entry.uncompressedSize > limit) throw new Error('An archive entry is too large.');
   const stream = await entryStream(zip, entry);
@@ -316,17 +310,8 @@ async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry, limit: number):
   return Buffer.concat(chunks);
 }
 
-/** How long one library scan may spend reading comics. */
 const SCAN_BUDGET_MS = 5 * 60_000;
 
-/**
- * Walks a CBZ, ZIP or EPUB once. With `extractTo` every page is unpacked and checked as an
- * image (the copy import); without it only the entries' names and sizes are checked, and
- * pages are checked as images when they're read (a library folder, read in place).
- *
- * Returns the pages in reading order, as output names (copied) or entry names (in place),
- * plus whatever ComicInfo.xml says.
- */
 async function walkArchive(
   file: string,
   kind: ArchiveKind,
@@ -383,7 +368,6 @@ async function walkArchive(
       if (entry.uncompressedSize > IMAGE_LIMIT)
         throw new Error('A page exceeds the 32 MiB page limit.');
       if (!extractTo) {
-        // A zip may repeat a name. Read in place, either copy would answer for that page.
         if (!seenNames.has(name)) images.push({ name, output: name });
         seenNames.add(name);
         continue;
@@ -443,7 +427,6 @@ async function walkArchive(
   }
 }
 
-/** The images of a folder (not its sub-folders), in natural order, and its ComicInfo. */
 async function folderPages(
   directory: string,
 ): Promise<{ pages: string[]; info: ComicInfo | null }> {
@@ -466,8 +449,6 @@ async function folderPages(
   return { pages: pages.sort(naturalCompare), info };
 }
 
-/** Entries by name for archives being read, so turning a page doesn't walk the zip's whole
- * directory again. Keyed by size and time too: a changed file is a different archive. */
 const entryIndexes = new Map<string, Map<string, yauzl.Entry>>();
 const ENTRY_INDEXES_KEPT = 4;
 
@@ -491,7 +472,6 @@ async function entryIndex(
   return entries;
 }
 
-/** Reads one page of a comic kept in place, checking the source still is what was found. */
 async function readSourcePage(source: ArchiveSource, name: string): Promise<Buffer> {
   if (!safeSourceName(name)) throw new Error('Invalid archive page');
   const status = await fs.stat(source.path);
@@ -550,8 +530,6 @@ const archiveKind = (file: string): ArchiveKind | null => {
   return ARCHIVE_EXTENSIONS.includes(extension) ? 'zip' : null;
 };
 
-/* -------------------------------------------------------------- library folders */
-
 const libraryFile = (root: string) => path.join(root, 'library-folders.json');
 
 async function readLibraryFolders(root: string): Promise<string[]> {
@@ -588,11 +566,6 @@ async function visibleEntries(directory: string) {
 const hasImages = async (directory: string) =>
   (await visibleEntries(directory)).some((entry) => entry.isFile() && isImageName(entry.name));
 
-/**
- * What a library folder holds, two levels deep: comic archives and folders of pages, in
- * the folder itself or one sub-folder down, where the sub-folder names the series.
- * Symbolic links and hidden entries are not followed.
- */
 async function findComics(folder: string): Promise<Candidate[]> {
   const found: Candidate[] = [];
   const consider = async (directory: string, series?: string) => {
@@ -614,11 +587,6 @@ async function findComics(folder: string): Promise<Candidate[]> {
   return found;
 }
 
-/**
- * Brings the comics read in place from `folders` up to date: new or changed ones are
- * indexed (names and sizes only; pages are checked as they're read), ones that are gone
- * are dropped. Never writes to the folders themselves.
- */
 async function scanLibrary(
   root: string,
   folders: string[],
@@ -718,13 +686,6 @@ async function scanLibrary(
   return { added, removed, failed };
 }
 
-/* ------------------------------------------------------------- opened from outside */
-
-/**
- * Comics handed to the app by the OS ("Open with", a file dropped on the window). Only
- * the main process adds to this; the page can only ask for the next one, so it never
- * names a path itself.
- */
 const pendingOpens: string[] = [];
 let notifyPending: (() => void) | null = null;
 
@@ -738,12 +699,10 @@ export function queueComicOpen(target: string): void {
   notifyPending?.();
 }
 
-/** Called when a comic is queued, so the window can be told to collect it. */
 export function onComicOpenQueued(callback: () => void): void {
   notifyPending = callback;
 }
 
-/** The comic paths in a command line ("Open with" on Windows and Linux). */
 export function comicPathsFromArgs(args: readonly string[]): string[] {
   return args
     .slice(1)
@@ -787,7 +746,6 @@ export function registerLocalArchiveHandlers(
     }
   };
 
-  /** Copies one comic (archive or folder of pages) into the app, checked page by page. */
   const importPath = async (
     root: string,
     target: string,
@@ -795,6 +753,9 @@ export function registerLocalArchiveHandlers(
   ): Promise<ArchiveSummary> => {
     let temporary: string | undefined;
     try {
+      if (isUncNetworkPath(target)) {
+        throw new Error('Network paths are not supported for local imports.');
+      }
       const status = await fs.stat(target);
       const kind = status.isDirectory() ? 'folder' : archiveKind(target);
       if (!kind || (kind !== 'folder' && (!status.isFile() || status.size > COMPRESSED_LIMIT)))
@@ -806,6 +767,7 @@ export function registerLocalArchiveHandlers(
       await fs.mkdir(temporary);
       let pages: string[];
       let info: ComicInfo | null;
+      const content = createHash('sha256');
       if (kind === 'folder') {
         const folder = await folderPages(target);
         info = folder.info;
@@ -817,6 +779,7 @@ export function registerLocalArchiveHandlers(
             name,
           );
           total += bytes.length;
+          content.update(bytes);
           if (total > EXPANDED_LIMIT) throw new Error('The folder exceeds the 500 MiB limit.');
           if (validateImage(bytes) !== expectedType(name))
             throw new Error('A comic page is not a supported image.');
@@ -826,6 +789,7 @@ export function registerLocalArchiveHandlers(
         }
       } else {
         ({ pages, info } = await walkArchive(target, kind, temporary));
+        content.update(await fs.readFile(target));
       }
       if (profileDirectory() !== root) throw new Error('The account changed. Please import again.');
       const name =
@@ -837,6 +801,7 @@ export function registerLocalArchiveHandlers(
         pages,
         ...(info && { info }),
         ...(info?.series && { series: info.series }),
+        contentKey: content.digest('hex'),
       };
       await writeManifest(root, temporary, manifest);
       await verifyProfile();
@@ -900,7 +865,6 @@ export function registerLocalArchiveHandlers(
         b.importedAt.localeCompare(a.importedAt),
     );
   });
-  // `kind` only picks the dialog: the path always comes from the OS dialog itself.
   ipcMain.handle('desktop:archives:import', async (event, kind: unknown = 'file') => {
     if (kind !== 'file' && kind !== 'folder') throw new Error('Invalid import kind');
     const verifyProfile = await requireProfile(event);
@@ -921,27 +885,22 @@ export function registerLocalArchiveHandlers(
       return importPath(root, selection.filePaths[0], verifyProfile);
     });
   });
-  // The next comic the OS handed over (Open with, a drop on the window), copied in.
   ipcMain.handle('desktop:archives:open-pending', async (event) => {
-    // Asked on every page load: with nothing queued there is nothing to check yet, which
-    // matters at startup, before the account session has settled.
+    // Polled on every page load; return early before requireProfile when nothing is queued.
     if (pendingOpens.length === 0) return null;
     const verifyProfile = await requireProfile(event);
     const target = pendingOpens.shift();
     if (!target) return null;
     return exclusive(() => importPath(profileDirectory(), target, verifyProfile));
   });
-  // A file or folder dropped on the page. The path comes from Electron's own
-  // webUtils.getPathForFile in the preload, for a File the user dropped; it still only
-  // reaches the same checked import as the dialog (a comic archive or a folder of pages,
-  // copied in), never anything that reads or writes elsewhere.
   ipcMain.handle('desktop:archives:import-dropped', async (event, target: unknown) => {
     if (
       typeof target !== 'string' ||
       target.length === 0 ||
       target.length > 4096 ||
       target.includes('\0') ||
-      !path.isAbsolute(target)
+      !path.isAbsolute(target) ||
+      isUncNetworkPath(target)
     )
       throw new Error('Drop a comic archive or a folder of pages.');
     const verifyProfile = await requireProfile(event);

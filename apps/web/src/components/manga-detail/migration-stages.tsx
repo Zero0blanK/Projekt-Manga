@@ -841,7 +841,7 @@ export function MigrationReviewStage({
             Confirm the replacement and the data you want to keep.
           </p>
         </div>
-        <DropdownMenu>
+        <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
             <Button variant="ghost" size="icon" disabled={saving} aria-label="Migration options">
               <MoreVertical size={20} />

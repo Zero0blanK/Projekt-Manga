@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
-import { ServiceUnavailableError } from '../../utils/customErrors.js';
+import { ServiceUnavailableError, UpstreamError } from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
   TrackerAdapter,
@@ -17,28 +17,30 @@ import type {
  * also requires every request to carry a User-Agent naming that registered application;
  * SHIKIMORI_USER_AGENT overrides the default.
  *
- * List entries are "user rates"; finding one needs the reader's numeric user id, looked up
- * via /users/whoami.
+ * Reads go through the GraphQL API, which Shikimori recommends over the outdated v2 REST
+ * API. Its GraphQL has no mutations, so list entries ("user rates") are still written
+ * through /api/v2/user_rates.
  */
 
 const BASE_URL = 'https://shikimori.io';
 const AUTHORIZE_URL = `${BASE_URL}/oauth/authorize`;
 const TOKEN_URL = `${BASE_URL}/oauth/token`;
+const GRAPHQL_URL = `${BASE_URL}/api/graphql`;
 
-export interface ShikimoriManga {
-  id: number;
+export interface ShikimoriTitle {
+  id: string;
   name: string;
   russian?: string | null;
-  image?: { preview?: string | null; original?: string | null } | null;
+  poster?: { previewUrl?: string | null } | null;
 }
 
 export interface ShikimoriUserRate {
-  id: number;
+  id: string;
   status: string;
   chapters?: number;
   episodes?: number;
   score: number;
-  updated_at: string | null;
+  updatedAt: string | null;
 }
 
 function requireEnv(name: string): string {
@@ -76,8 +78,42 @@ async function postToken(fields: Record<string, string>) {
   }
 }
 
+async function graphql<T>(
+  accessToken: string,
+  query: string,
+  variables: Record<string, unknown> = {},
+): Promise<T> {
+  let response;
+  try {
+    response = await requestWithRetry(() =>
+      axios.post<{ data?: T; errors?: { message: string }[] }>(
+        GRAPHQL_URL,
+        { query, variables },
+        {
+          timeout: 15000,
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'User-Agent': userAgent(),
+            'Content-Type': 'application/json',
+          },
+        },
+      ),
+    );
+  } catch (error) {
+    toTrackerError(error, 'Shikimori');
+  }
+  const { data, errors } = response.data;
+  if (errors?.length || !data) {
+    throw new UpstreamError(
+      `Shikimori API error: ${errors?.map((e) => e.message).join(', ') || 'empty response'}`,
+    );
+  }
+  return data;
+}
+
+/** REST, for the writes GraphQL can't do. */
 async function api<T>(
-  method: 'get' | 'post' | 'patch',
+  method: 'post' | 'patch',
   accessToken: string,
   path: string,
   body?: unknown,
@@ -102,29 +138,36 @@ async function api<T>(
   }
 }
 
-const whoami = (accessToken: string) =>
-  api<{ id: number; nickname: string }>('get', accessToken, '/users/whoami');
+type User = { id: string; nickname: string };
+
+async function whoami(accessToken: string): Promise<User> {
+  const { currentUser } = await graphql<{ currentUser: User | null }>(
+    accessToken,
+    'query { currentUser { id nickname } }',
+  );
+  if (!currentUser) throw new UpstreamError('Shikimori did not return the signed-in user');
+  return currentUser;
+}
 
 const targetTypeOf = (kind: ContentKind = 'manga'): 'Anime' | 'Manga' =>
   kind === 'anime' ? 'Anime' : 'Manga';
 
+const listField = (kind: ContentKind = 'manga') => (kind === 'anime' ? 'animes' : 'mangas');
+
+/** A title's `userRate` is the signed-in reader's own entry, so no user id is needed. */
 async function findRate(
   accessToken: string,
-  userId: number,
   mediaId: string,
   kind: ContentKind = 'manga',
 ): Promise<ShikimoriUserRate | null> {
-  const params = new URLSearchParams({
-    user_id: String(userId),
-    target_id: mediaId,
-    target_type: targetTypeOf(kind),
-  });
-  const rates = await api<ShikimoriUserRate[]>(
-    'get',
+  const field = listField(kind);
+  const data = await graphql<Record<string, { userRate: ShikimoriUserRate | null }[]>>(
     accessToken,
-    `/v2/user_rates?${params.toString()}`,
+    `query ($ids: String!) { ${field}(ids: $ids, limit: 1) {
+      userRate { id status chapters episodes score updatedAt } } }`,
+    { ids: mediaId },
   );
-  return rates[0] ?? null;
+  return data[field][0]?.userRate ?? null;
 }
 
 async function saveRate(
@@ -133,15 +176,24 @@ async function saveRate(
   fields: Partial<Pick<ShikimoriUserRate, 'status' | 'chapters' | 'episodes' | 'score'>>,
   kind: ContentKind = 'manga',
 ): Promise<void> {
-  const me = await whoami(accessToken);
-  const existing = await findRate(accessToken, me.id, mediaId, kind);
+  // One request for both the reader's id (needed to create) and any existing entry.
+  const field = listField(kind);
+  const data = await graphql<{ currentUser: { id: string } | null } & Record<string, unknown>>(
+    accessToken,
+    `query ($ids: String!) { currentUser { id }
+      ${field}(ids: $ids, limit: 1) { userRate { id } } }`,
+    { ids: mediaId },
+  );
+  const me = data.currentUser;
+  if (!me) throw new UpstreamError('Shikimori did not return the signed-in user');
+  const existing = (data[field] as { userRate: { id: string } | null }[])[0]?.userRate;
   if (existing) {
     await api('patch', accessToken, `/v2/user_rates/${existing.id}`, { user_rate: fields });
     return;
   }
   await api('post', accessToken, '/v2/user_rates', {
     user_rate: {
-      user_id: me.id,
+      user_id: Number(me.id),
       target_id: Number(mediaId),
       target_type: targetTypeOf(kind),
       status: 'watching',
@@ -156,17 +208,12 @@ function expiresAt(expires_in: number | undefined): Date | null {
 
 // --- mapping (pure, unit-tested against recorded fixtures) ---
 
-/** Image paths come back relative to the site root. */
-function absoluteImage(path: string | null | undefined): string | null {
-  if (!path || path.includes('missing_')) return null;
-  return path.startsWith('http') ? path : `${BASE_URL}${path}`;
-}
-
-export function mapShikimoriSearch(data: ShikimoriManga[]): TrackerMediaSearchResult[] {
+export function mapShikimoriSearch(data: ShikimoriTitle[]): TrackerMediaSearchResult[] {
   return data.map((m) => ({
-    tracker_media_id: String(m.id),
-    title: m.name || m.russian || String(m.id),
-    cover_image_url: absoluteImage(m.image?.preview ?? m.image?.original),
+    tracker_media_id: m.id,
+    title: m.name || m.russian || m.id,
+    // GraphQL poster URLs are absolute; a title without a poster has none.
+    cover_image_url: m.poster?.previewUrl || null,
   }));
 }
 
@@ -180,7 +227,7 @@ export function mapShikimoriRate(
     progress: kind === 'anime' ? (rate.episodes ?? 0) : (rate.chapters ?? 0),
     // Plain 0-10 integer, 0 = unscored.
     score: rate.score > 0 ? rate.score * 10 : null,
-    updated_at: rate.updated_at ? new Date(rate.updated_at) : null,
+    updated_at: rate.updatedAt ? new Date(rate.updatedAt) : null,
   };
 }
 
@@ -230,21 +277,22 @@ const searchMedia = async (
   query: string,
   kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
-  const params = new URLSearchParams({ search: query, limit: '10' });
-  const endpoint = kind === 'anime' ? '/animes' : '/mangas';
-  return mapShikimoriSearch(
-    await api<ShikimoriManga[]>('get', accessToken, `${endpoint}?${params.toString()}`),
+  const field = listField(kind);
+  const data = await graphql<Record<string, ShikimoriTitle[]>>(
+    accessToken,
+    `query ($search: String!) { ${field}(search: $search, limit: 10) {
+      id name russian poster { previewUrl } } }`,
+    { search: query },
   );
+  return mapShikimoriSearch(data[field]);
 };
 
 const getProgress = async (
   accessToken: string,
   mediaId: string,
   kind: ContentKind = 'manga',
-): Promise<TrackerProgress | null> => {
-  const me = await whoami(accessToken);
-  return mapShikimoriRate(await findRate(accessToken, me.id, mediaId, kind), kind);
-};
+): Promise<TrackerProgress | null> =>
+  mapShikimoriRate(await findRate(accessToken, mediaId, kind), kind);
 
 // Shikimori's manga rates reuse the anime vocabulary ("watching" = reading).
 const TO_SHELF: Record<string, ShelfStatus | undefined> = {

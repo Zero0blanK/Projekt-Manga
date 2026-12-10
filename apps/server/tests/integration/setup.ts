@@ -55,6 +55,7 @@ const TABLES = [
   'manga_links',
   'notification_channels',
   'translation_settings',
+  'page_translations',
   'source_browser_sessions',
   'sessions',
   'devices',

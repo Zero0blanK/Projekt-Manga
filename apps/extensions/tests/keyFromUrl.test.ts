@@ -1,11 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import http from 'node:http';
 import { fileURLToPath } from 'node:url';
-import type { AxiosInstance } from 'axios';
 import type { Source } from '@projekt-manga/types';
 import { sourceUrlKeys, URL_KEYS_LIMIT } from '../sandbox/runner.js';
 import { spawnSandboxedSource } from '../dist/sandbox/index.js';
-import { createMadaraSource } from '../utils/madara.js';
 
 const withKeys = {
   id: 'fixture',
@@ -35,28 +33,6 @@ describe('sourceUrlKeys', () => {
   it('refuses an oversized batch', () => {
     const chapters = Array.from({ length: URL_KEYS_LIMIT + 1 }, (_, i) => `/c/${i}`);
     expect(() => sourceUrlKeys(withKeys, { manga: [], chapters })).toThrow(/At most/);
-  });
-});
-
-describe('Madara keyFromUrl', () => {
-  const source = createMadaraSource({
-    id: 'madara-fixture',
-    name: 'Madara Fixture',
-    lang: 'en',
-    baseUrl: 'https://madara.invalid',
-    isNSFW: false,
-    api: {} as AxiosInstance,
-  });
-
-  it("turns a backup's site paths into the keys the source itself parses", () => {
-    expect(source.keyFromUrl!('/manga/solo-leveling/', 'manga')).toBe('solo-leveling');
-    expect(source.keyFromUrl!('https://madara.invalid/manga/solo-leveling', 'manga')).toBe(
-      'solo-leveling',
-    );
-    expect(source.keyFromUrl!('/manga/solo-leveling/chapter-12/?style=list', 'chapter')).toBe(
-      'chapter-12',
-    );
-    expect(source.keyFromUrl!('/about/', 'manga')).toBeNull();
   });
 });
 

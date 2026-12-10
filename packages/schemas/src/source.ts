@@ -51,6 +51,7 @@ export type ImageProxyQuery = z.infer<typeof imageProxyQuerySchema>;
 
 export const sourceEpisodeStreamsQuerySchema = z.object({
   manga_slug: z.string().optional(),
+  first: z.enum(['1', 'true']).optional(),
 });
 export type SourceEpisodeStreamsQuery = z.infer<typeof sourceEpisodeStreamsQuerySchema>;
 

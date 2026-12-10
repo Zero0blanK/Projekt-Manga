@@ -20,32 +20,10 @@ import { UNSIGNED_REPOSITORY_ERROR, type ExtensionListingEntry } from '@projekt-
 import { invalidateSourceDependentQueries, queryClient, queryKeys } from './query-client';
 import { clearStaticDataCache, staticDataQueries } from './startup-static-data';
 
-/**
- * Repositories and installed extensions, and the actions that change them.
- *
- * Kept out of `library-store.ts` because that file is about the reader's library and the
- * catalogs behind it; this is about which code the app runs. They meet in exactly one
- * place — installing a source changes what `useSources()` returns — which is
- * `invalidateSourceDependentQueries()`'s whole job.
- *
- * These live in react-query rather than component state so every consumer shares one
- * cache. A panel-local copy would leave Discover reading a cache nobody told about an
- * install, so the source would stay invisible until the app restarted. One cache,
- * invalidated in one place, avoids that.
- */
-
 const EMPTY_REPOSITORIES: ExtensionRepositoryWithListing[] = [];
 const EMPTY_INSTALLED: InstalledExtension[] = [];
 const pendingInstalls = new Map<string, Promise<void>>();
 
-/**
- * Every added repository, each with the source listing fetched from its index URL.
- *
- * The server re-fetches every repository's index to answer this, so it is a network call
- * per repository — hence the long staleTime. A repository that cannot be reached comes
- * back with `fetchError` set and `sources: []` rather than failing the whole query, so one
- * dead repository never hides the others.
- */
 export function useExtensionRepositories() {
   const hydrated = useHydrated();
   const { data, isPending, error, refetch } = useQuery({
@@ -73,32 +51,13 @@ export function useInstalledExtensions() {
   };
 }
 
-/** One installable source, resolved against what is already installed. */
+/** Installable source entry resolved against currently installed extensions. */
 export interface CatalogEntry {
   repositoryId: string;
   repositoryName: string;
   entry: ExtensionListingEntry;
-  /** The installed row's id when this exact source is installed, else null. */
   installedId: string | null;
-  /**
-   * Another repository already provides this `source_key`.
-   *
-   * The database is unique on (repository_id, source_key), so a second repository
-   * offering the same key *can* be installed — and then two sources share one id, which
-   * the server resolves by dropping the later one (see
-   * sandboxedSourceRegistry.service.ts's getInstalledSandboxedSources). Surfacing it here
-   * means the reader is told why they cannot install it, instead of installing something
-   * that silently never loads.
-   */
   conflictsWithInstalled: boolean;
-  /**
-   * The repository is publishing different bytes than the installed copy.
-   *
-   * Compared on the bundle hash rather than the version string because a repository can
-   * republish without bumping its version — the hash is what actually changed. A listing
-   * that publishes no hash cannot be compared, and reports no update rather than a false
-   * one.
-   */
   updateAvailable: boolean;
 }
 
@@ -107,17 +66,9 @@ export interface SourceCatalog {
   entries: CatalogEntry[];
   installed: InstalledExtension[];
   loading: boolean;
-  /** True once both queries have resolved and no repository has been added yet. */
   hasNoRepositories: boolean;
 }
 
-/**
- * The installable-sources view: every repository's listing, annotated with install state.
- *
- * Derived here rather than in the component so the "is this installed / is it an update /
- * does it collide" rules live next to the data they read, and so Discover and any future
- * caller cannot disagree about them.
- */
 export function useSourceCatalog(): SourceCatalog {
   const { repositories, loading: reposLoading } = useExtensionRepositories();
   const { installed, loading: installedLoading } = useInstalledExtensions();
@@ -160,15 +111,7 @@ export function useSourceCatalog(): SourceCatalog {
   );
 }
 
-/**
- * Mutations, as plain functions so they can be called from event handlers.
- *
- * Every one that can change the installed set ends in
- * `invalidateSourceDependentQueries()`; the ones that only touch repositories invalidate
- * just that list. Errors are re-thrown rather than swallowed: the caller owns the toast,
- * and the server's message is more specific than anything this layer could invent
- * ("already installed", "needs a newer app", "checksum mismatch").
- */
+/** Extension and repository mutations; errors are re-thrown for the caller to display. */
 export const extensionActions = {
   async addRepository(url: string): Promise<void> {
     await addExtensionRepository({ url: url.trim() });
@@ -176,7 +119,6 @@ export const extensionActions = {
     await queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories });
   },
 
-  /** Removing a repository uninstalls everything that came from it, server-side. */
   async removeRepository(id: string): Promise<void> {
     await deleteExtensionRepository(id);
     clearStaticDataCache();
@@ -189,8 +131,6 @@ export const extensionActions = {
     await queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories });
   },
 
-  /** `confirmUnsigned` is asked when the server says the repository is not signed; the
-   * install is retried with the acknowledgement only if it resolves true. */
   async install(
     repositoryId: string,
     sourceKey: string,
@@ -231,12 +171,10 @@ export const extensionActions = {
     await invalidateSourceDependentQueries();
   },
 
-  /** Resolves to whether the update actually replaced anything. */
   async checkForUpdate(installedId: string): Promise<boolean> {
     const result = await updateInstalledExtension(installedId);
     clearStaticDataCache();
-    // Invalidated even when unchanged: the server stamps last_checked_at either way, and
-    // an unchanged result still refreshes the "update available" badge this drives.
+    // Server stamps last_checked_at even when unchanged, which refreshes the update badge.
     await invalidateSourceDependentQueries();
     return result.changed;
   },

@@ -21,13 +21,6 @@ import {
   type PageNote,
   type ReaderPreset,
 } from '@/lib/reader-preferences';
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-  DialogDescription,
-  DialogTrigger,
-} from '@/components/ui/dialog';
 
 const EMPTY_PRESETS: ReaderPreset[] = [];
 const EMPTY_NOTES: PageNote[] = [];
@@ -218,14 +211,15 @@ function ReaderPersonalToolsContent({
   page: number;
 }) {
   const [notes, setNotes] = useProfilePreference('page-notes', parsePageNotes, EMPTY_NOTES);
-  const [open, setOpen] = useState(false);
-  const [draft, setDraft] = useState('');
   const matches = (note: PageNote) =>
     note.source === source &&
     note.mangaId === mangaId &&
     note.chapterId === chapterId &&
     note.page === page;
   const existing = notes.find(matches);
+  // A new page or account remounts this (see the key above), so the draft starts from that
+  // page's note.
+  const [draft, setDraft] = useState(() => existing?.text ?? '');
   const exportNotes = () => {
     const url = URL.createObjectURL(
       new Blob(
@@ -249,69 +243,52 @@ function ReaderPersonalToolsContent({
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
   return (
-    <Dialog
-      open={open}
-      onOpenChange={(value) => {
-        setOpen(value);
-        if (value) setDraft(existing?.text ?? '');
-      }}
-    >
-      <DialogTrigger asChild>
+    <div className="space-y-3">
+      <p className="text-xs text-muted-foreground">
+        Notes and title presets are stored on this device. Notes do not change reading progress.
+      </p>
+      <ReaderPresets source={source} mangaId={mangaId} />
+      <label className="block text-xs text-muted-foreground">
+        Note for page {page}
+        <textarea
+          disabled={!chapterId}
+          maxLength={10000}
+          value={draft}
+          onChange={(event) => setDraft(event.target.value)}
+          className={`${PRESET_INPUT} min-h-24`}
+        />
+      </label>
+      {existing && <p className="whitespace-pre-wrap break-words text-sm">{existing.text}</p>}
+      <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          className="rounded-lg border border-white/20 px-2 py-1 text-xs text-white"
+          disabled={!chapterId || !draft.trim() || (!existing && notes.length >= 5000)}
+          onClick={() => {
+            if (!chapterId) return;
+            setNotes([
+              ...notes.filter((note) => !matches(note)),
+              { source, mangaId, chapterId, page, text: draft.trim() },
+            ]);
+          }}
+          className={PRESET_BUTTON}
         >
-          Notes & presets
+          Save note
         </button>
-      </DialogTrigger>
-      <DialogContent className="max-h-[85vh] overflow-auto">
-        <DialogTitle>Reader tools</DialogTitle>
-        <DialogDescription>
-          Notes and title presets are stored on this device. Notes do not change reading progress.
-        </DialogDescription>
-        <ReaderPresets source={source} mangaId={mangaId} />
-        <label className="block text-xs text-muted-foreground">
-          Note for page {page}
-          <textarea
-            disabled={!chapterId}
-            maxLength={10000}
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            className={`${PRESET_INPUT} min-h-24`}
-          />
-        </label>
-        {existing && <p className="whitespace-pre-wrap break-words text-sm">{existing.text}</p>}
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={!chapterId || !draft.trim() || (!existing && notes.length >= 5000)}
-            onClick={() => {
-              if (!chapterId) return;
-              setNotes([
-                ...notes.filter((note) => !matches(note)),
-                { source, mangaId, chapterId, page, text: draft.trim() },
-              ]);
-            }}
-            className={PRESET_BUTTON}
-          >
-            Save note
-          </button>
-          <button
-            type="button"
-            disabled={!existing}
-            onClick={() => {
-              setNotes(notes.filter((note) => !matches(note)));
-              setDraft('');
-            }}
-            className={PRESET_BUTTON}
-          >
-            Delete note
-          </button>
-          <button type="button" onClick={exportNotes} className={PRESET_BUTTON}>
-            Export this title&apos;s notes
-          </button>
-        </div>
-      </DialogContent>
-    </Dialog>
+        <button
+          type="button"
+          disabled={!existing}
+          onClick={() => {
+            setNotes(notes.filter((note) => !matches(note)));
+            setDraft('');
+          }}
+          className={PRESET_BUTTON}
+        >
+          Delete note
+        </button>
+        <button type="button" onClick={exportNotes} className={PRESET_BUTTON}>
+          Export this title&apos;s notes
+        </button>
+      </div>
+    </div>
   );
 }

@@ -290,15 +290,9 @@ describe('An anime preview with TitleHero', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Frieren' })).toBeInTheDocument();
     expect(screen.getByText('Airing')).toBeTruthy();
     expect(screen.getByText('AnimeOnsen')).toBeTruthy();
-    expect(screen.getByText('2 episodes')).toBeTruthy();
+    expect(screen.getByText('Episodes', { selector: 'dt' }).parentElement).toHaveTextContent('2');
     expect(screen.getByRole('list', { name: 'Genres' })).toHaveTextContent('FantasyAdventure');
-
-    const more = screen.getByRole('button', { name: 'Show more' });
-    await userEvent.click(more);
-    expect(screen.getByRole('button', { name: 'Show less' })).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
+    expect(screen.getByText(/An elf mage journeys/)).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: /Watch episode 1/ }));
     await waitFor(() =>

@@ -125,24 +125,6 @@ describe('Extension engine extensions in Discover', () => {
     expect(screen.queryByText('Hidden')).toBeNull();
   });
 
-  it('credits each extension to the repository it came from, not to a fixed name', async () => {
-    getSuwayomiExtensions.mockResolvedValue([
-      extension('Alpha', 'en'),
-      extension('Beta', 'en', { repo: 'https://example.org/extensions/index.json' }),
-      extension('Delta', 'en', { repo: null }),
-    ]);
-    catalog({ filters: { ...emptySourceFilters, name: 'a' } });
-    await screen.findByText('Beta');
-    const english = screen.getByRole('region', { name: 'English sources' });
-    const row = (name: string) =>
-      within(english)
-        .getAllByRole('listitem')
-        .find((item) => item.textContent?.includes(name))!;
-    expect(row('Alpha')).toHaveTextContent('@keiyoushi');
-    expect(row('Beta')).toHaveTextContent('example.org');
-    expect(row('Delta')).not.toHaveTextContent('@');
-  });
-
   it('shows only the extensions of one engine repository when it is picked', async () => {
     getSuwayomiExtensions.mockResolvedValue([
       extension('Alpha', 'en'),

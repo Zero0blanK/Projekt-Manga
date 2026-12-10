@@ -12,10 +12,12 @@ import {
 } from '@/components/settings/startup-background-control';
 import { CURRENT_RELEASE, RELEASES } from '@/lib/changelog';
 import { formatRelative } from '@/lib/manga-data';
-import { CheckCircle2, XCircle, Loader2, ExternalLink, Heart, Coffee } from 'lucide-react';
+import { CheckCircle2, XCircle, Loader2, ExternalLink, Heart } from 'lucide-react';
 
 /** The project's public repository; matches the `publish` block in apps/desktop/electron-builder.yml. */
 const REPOSITORY_URL = 'https://github.com/Zero0blanK/Projekt-Manga';
+/** The only funding link; .github/FUNDING.yml lists the same account. */
+const SPONSOR_URL = 'https://github.com/sponsors/Zero0blanK';
 
 const RESOURCE_LINKS = [
   {
@@ -111,12 +113,12 @@ export function AboutPanel() {
       <Panel title="About" subtitle="What's under the hood">
         <div className="flex flex-col items-start gap-3 pb-2">
           <Image
-            src="/brand/ProjektManga.origin.svg"
+            src="/assets/ProjektManga.banner.png"
             alt="Projekt Manga"
-            width={5016}
-            height={1277}
+            width={3712}
+            height={1152}
             unoptimized
-            className="h-auto w-52 max-w-full sm:w-60"
+            className="h-auto w-72 max-w-full rounded-lg sm:w-96"
           />
           <div>
             <div className="text-xs text-muted-foreground">
@@ -176,7 +178,7 @@ export function AboutPanel() {
         title="Support me"
         subtitle="Help keep Projekt Manga free, self-hosted, and actively maintained"
       >
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex items-start gap-3">
             <span
               aria-hidden
@@ -185,34 +187,23 @@ export function AboutPanel() {
               <Heart className="h-4 w-4" />
             </span>
             <div className="min-w-0 space-y-1">
-              <p className="text-sm font-medium text-foreground">
-                Support development (coming soon)
-              </p>
+              <p className="text-sm font-medium text-foreground">Sponsor development</p>
               <p className="max-w-md text-xs leading-relaxed text-muted-foreground">
-                Projekt Manga is built independently with no ads or tracking. Sponsorship and tip
-                links are on the way — for now, starring the repository or sharing feedback helps a
-                lot.
+                Projekt Manga is built independently with no ads or tracking. Sponsoring on GitHub
+                keeps it going; starring the repository or sharing feedback helps too.
               </p>
             </div>
           </div>
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled
-              className="inline-flex items-center gap-1.5 rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-muted-foreground opacity-70"
-            >
-              <Coffee className="h-3.5 w-3.5" aria-hidden />
-              Buy me a coffee · Soon
-            </button>
-            <button
-              type="button"
-              disabled
-              className="inline-flex items-center gap-1.5 rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-muted-foreground opacity-70"
-            >
-              <Heart className="h-3.5 w-3.5" aria-hidden />
-              GitHub Sponsors · Soon
-            </button>
-          </div>
+          <a
+            href={SPONSOR_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="inline-flex items-center gap-1.5 self-start rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface/60 lg:shrink-0 lg:self-auto"
+          >
+            <Heart className="h-3.5 w-3.5 text-primary" aria-hidden />
+            Sponsor on GitHub
+            <ExternalLink className="h-3 w-3" aria-hidden />
+          </a>
         </div>
       </Panel>
     </div>

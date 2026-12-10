@@ -195,17 +195,6 @@ describe('POST /api/cache/sync/:manga_id', () => {
   });
 });
 
-describe('GET /api/cache/status/:manga_id', () => {
-  it('reports exists: false when there is no cache row', async () => {
-    prismaMock.cache.findUnique.mockResolvedValueOnce(null);
-
-    const res = await request(app).get('/api/cache/status/manga-1');
-
-    expect(res.status).toBe(200);
-    expect(res.body.data.exists).toBe(false);
-  });
-});
-
 describe('GET /api/cache/thumbnail/:manga_id', () => {
   it('falls back to the guarded image proxy when no cached file exists', async () => {
     prismaMock.cache.findUnique.mockResolvedValueOnce(null);

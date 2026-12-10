@@ -1,8 +1,6 @@
-import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { EpisodeStreams } from '@projekt-manga/types';
-import { NavSearch } from '@/components/nav/nav-search';
 import { EpisodePlayer } from '@/components/player/episode-player';
 import {
   APP_STATE_STORAGE_KEY,
@@ -62,38 +60,6 @@ describe('No corners appearance option', () => {
     );
     new Function(THEME_INIT_SCRIPT)();
     expect(document.documentElement.getAttribute('data-corners')).toBe('no-corners');
-  });
-});
-
-describe('NavSearch without scope labels', () => {
-  it('omits Library/Sources toggle buttons and Settings label text across all scopes', () => {
-    for (const [scope, expectedLabel, expectedPlaceholder] of [
-      ['library', 'Search library', 'Search library…'],
-      ['sources', 'Search sources', 'Search sources…'],
-      ['settings', 'Search settings', 'Search settings…'],
-    ] as const) {
-      const { unmount } = render(
-        <NavSearch
-          inputRef={createRef<HTMLInputElement>()}
-          search=""
-          onSearchChange={vi.fn()}
-          scope={scope}
-          shortcutLabel="Ctrl+K"
-          open={false}
-          onOpenChange={vi.fn()}
-          results={[]}
-          onSelect={vi.fn()}
-        />,
-      );
-
-      const input = screen.getByRole('textbox', { name: expectedLabel });
-      expect(input).toHaveAttribute('placeholder', expect.stringContaining(expectedPlaceholder));
-      expect(screen.queryByRole('button', { name: /Search scope/i })).not.toBeInTheDocument();
-      expect(screen.queryByText('Library')).not.toBeInTheDocument();
-      expect(screen.queryByText('Sources')).not.toBeInTheDocument();
-      expect(screen.queryByText('Settings')).not.toBeInTheDocument();
-      unmount();
-    }
   });
 });
 

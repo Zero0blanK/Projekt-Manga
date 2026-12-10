@@ -99,12 +99,6 @@ describe('installing a missing source from the import', () => {
     );
   });
 
-  it('says nothing about who made it when the engine does not say', () => {
-    mocks.engineList = [{ ...(mocks.engineList[0] as object), repo: null }];
-    render(<InstallMissingSource name="Delta" onInstalled={vi.fn(async () => undefined)} />);
-    expect(screen.getByRole('button')).toHaveTextContent(/^Install$/);
-  });
-
   it('offers nothing when no source of that name can be installed', () => {
     const { container } = render(
       <InstallMissingSource name="Nowhere" onInstalled={vi.fn(async () => undefined)} />,

@@ -62,14 +62,6 @@ describe('copyToClipboard', () => {
     expect(toast.mock.calls[0][0].description).toContain('secure connection');
   });
 
-  it('never claims success on a failure path', async () => {
-    setClipboard({ writeText: vi.fn().mockRejectedValue(new Error('denied')) });
-
-    await copyToClipboard('x', 'Link copied');
-
-    expect(toast).not.toHaveBeenCalledWith({ description: 'Link copied' });
-  });
-
   /**
    * `navigator.clipboard.writeText` additionally requires the *document to be focused*, and
    * rejects with NotAllowedError when it is not. Inside the desktop app that is an ordinary

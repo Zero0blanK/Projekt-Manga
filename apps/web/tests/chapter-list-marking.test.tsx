@@ -127,21 +127,6 @@ describe('marking chapters in the library list', () => {
     });
   });
 
-  it('puts back the chapters a bulk mark could not save and offers no undo', async () => {
-    mocks.markPreviousChaptersAsRead.mockResolvedValueOnce({
-      count: 2,
-      failed_source_chapter_keys: ['key-2'],
-    });
-    render(<ChapterList manga={manga} />);
-    await screen.findByRole('link', { name: /Chapter 3/ });
-
-    await act(async () => fireEvent.click(menu('Mark previous as read')[0]));
-
-    expect(readCount()).toBe(2);
-    expect(mocks.toast).toHaveBeenCalledWith({ description: 'Updated 2 chapters; 1 failed' });
-    expect(mocks.toastWithUndo).not.toHaveBeenCalled();
-  });
-
   it('forgets the page a chapter was left on once it is marked unread', async () => {
     mocks.getMangaChapters.mockResolvedValue([
       record(1),

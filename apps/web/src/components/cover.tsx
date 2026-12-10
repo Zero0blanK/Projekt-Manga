@@ -8,12 +8,6 @@ import { useCoverBlur } from '@/components/discover/cover-privacy-provider';
 
 const retryDelays = [1_500, 4_000, 9_000, 20_000];
 
-/**
- * Covers this browser has shown before, by address. Cover addresses carry the image's version,
- * so one seen before is in the HTTP cache: it is shown at once, without the download ring and
- * the reveal, instead of replaying both for every cover on every refresh. Per viewer, a
- * convenience only: without storage every cover just loads as if new.
- */
 const SEEN_COVERS_KEY = 'pm-covers-seen';
 const SEEN_COVERS_LIMIT = 3000;
 let seenCovers: Set<string> | null = null;
@@ -54,7 +48,6 @@ function forgetCover(src: string) {
   if (seen().delete(src)) saveSeenSoon();
 }
 
-/** Test seam: forgets every cover shown so far. */
 export function forgetSeenCoversForTests() {
   seenCovers = null;
   if (saveSeenTimer) clearTimeout(saveSeenTimer);
@@ -74,34 +67,20 @@ function recoveryGroup(src: string): string | null {
   }
 }
 
-/**
- * A stored library cover at the size this box shows it; the server keeps these widths. A
- * cover still coming from a source is left whole, since resizing it would mean the server
- * downloading it first, with nothing for the ring to show.
- */
 function sizedForBox(src: string, cssWidth: number): string {
-  // A priority cover reaches this during server rendering, where there is no window.
+  // Priority covers may render on the server where window is undefined.
   const ratio = typeof window === 'undefined' ? 1 : window.devicePixelRatio;
   return coverAtWidth(src, coverWidthFor(cssWidth, ratio));
 }
 
-/** How far a download has got, as a fraction. */
 type Progress = number;
 
-/**
- * Progress for a download whose size the server didn't send: it still moves with every
- * kilobyte that arrives, approaching but never reaching full until the image is done.
- */
 const UNSIZED_HALF_BYTES = 48 * 1024;
 const unsizedProgress = (received: number) => 0.9 * (received / (received + UNSIZED_HALF_BYTES));
 
 const RING_RADIUS = 16;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-/**
- * A ring that fills as the cover's bytes arrive. It fades in after a moment, so a cover
- * that comes from cache never flashes one.
- */
 function CoverProgress({ progress }: { progress: Progress }) {
   return (
     <div
@@ -148,18 +127,7 @@ function retryStagger(src: string): number {
   return hash % 900;
 }
 
-/**
- * Cover art for a manga. Shows the real thumbnail and nothing else — where a source
- * doesn't supply one, it falls back to a neutral placeholder rather than a generated
- * colour, so missing covers are easy to spot.
- *
- * `className` sizes the box (the caller decides aspect/dimensions); the image fills it.
- *
- * Downloads the image straight from this app's API (the image proxy, or the server's cover
- * cache) rather than through Next's optimizer: the optimizer fetches the whole image on the
- * server before sending anything, so the browser could report no progress while the real
- * download happened. Reading the API's response as it streams is what fills the ring.
- */
+/** Streaming cover image with progress ring, retry backoff, and NSFW blur support. */
 export function Cover({
   src,
   alt = '',
@@ -186,11 +154,9 @@ export function Cover({
   const recoveryUsed = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  /** Until the box nears the viewport nothing is fetched, like next/image's lazy loading. */
   const [near, setNear] = useState(priority);
   const [progress, setProgress] = useState<Progress>(0);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
-  /** Shown before, so straight from the HTTP cache: no ring, no reveal. */
   const [instant, setInstant] = useState(false);
 
   const retry = useCallback(
@@ -274,7 +240,7 @@ export function Cover({
       retry(retryDelays[attempts.current] + retryStagger(src));
     }
   };
-  // The download below reports failures through this, without restarting on every render.
+  // Keep latest handleError in a ref so the streaming fetch effect doesn't restart on render.
   const latestHandleError = useRef(handleError);
   useEffect(() => {
     latestHandleError.current = handleError;
@@ -305,11 +271,7 @@ export function Cover({
   const downloadUrl =
     current && near && !failed ? sizedForBox(current, box.current?.clientWidth || 200) : null;
 
-  /**
-   * Downloads the cover itself rather than leaving it to an <img>, which reports nothing
-   * until it is done; reading the body as it streams is what lets the ring fill. The bytes
-   * then reach the <img> as a blob URL, and the browser's HTTP cache still applies.
-   */
+  // Stream via fetch + blob URL so we can report download progress for the loading ring.
   const plainSrc = current === src ? src : null;
   useEffect(() => {
     if (!downloadUrl) return;

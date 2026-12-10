@@ -6,6 +6,30 @@
       "runtimeExecutable": "npm",
       "runtimeArgs": ["run", "dev:web"],
       "port": 3000
+    },
+    {
+      "name": "server",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev:server"],
+      "port": 4000
+    },
+    {
+      "name": "desktop-all",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "dev:desktop:all"],
+      "port": 3000
+    },
+    {
+      "name": "web-prod",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start", "--workspace=ProjektManga", "--", "-p", "3005"],
+      "port": 3005
+    },
+    {
+      "name": "website-preview",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "../projektmanga-website", "run", "preview", "--", "--port", "4329"],
+      "port": 4329
     }
   ]
 }

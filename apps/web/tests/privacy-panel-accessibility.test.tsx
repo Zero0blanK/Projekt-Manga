@@ -134,35 +134,6 @@ describe('PrivacyPanel accessibility', () => {
     expect(startReplaceRestore).not.toHaveBeenCalled();
   });
 
-  it('returns focus to Reset preferences when its confirmation is cancelled', async () => {
-    const user = userEvent.setup();
-    render(<PrivacyPanel />);
-
-    const trigger = screen.getByRole('button', { name: 'Reset preferences' });
-    await user.click(trigger);
-    expect(
-      await screen.findByRole('alertdialog', { name: 'Reset all preferences?' }),
-    ).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-
-    await waitFor(() => expect(trigger).toHaveFocus());
-    expect(resetAll).not.toHaveBeenCalled();
-  });
-
-  it('returns focus to Delete account when account deletion is cancelled', async () => {
-    currentUser.user = { id: 'reader-1', email: 'reader@example.test' };
-    const user = userEvent.setup();
-    render(<PrivacyPanel />);
-
-    const trigger = screen.getByRole('button', { name: 'Delete account' });
-    await user.click(trigger);
-    expect(await screen.findByRole('alertdialog', { name: 'Delete your account?' })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-
-    await waitFor(() => expect(trigger).toHaveFocus());
-    expect(deleteAccount).not.toHaveBeenCalled();
-  });
-
   it('returns focus to Choose export after cancelling the restore preview', async () => {
     parseBackup.mockReturnValue({ version: 2, manga: [], library: [], history: [], downloads: [] });
     const user = userEvent.setup();

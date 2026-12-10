@@ -886,6 +886,15 @@ test('release notes come from the changelog and the built files', async () => {
   assert.ok(notes.indexOf('### Added') < notes.indexOf('### Fixed'));
   assert.ok(!notes.includes('## Upgrading'));
   assert.equal(renderChecksums(files), 'aa *Projekt-Manga-Setup-2.0.0.exe\nbb *latest.yml\n');
+  assert.ok(!notes.includes('AppImage'));
+
+  const withLinux = renderNotes({ version: '2.0.0', date: '2027-01-01', changes: [] }, '1.9.0', [
+    ...files,
+    { name: 'Projekt-Manga-2.0.0.AppImage', size: 2048, sha256: 'cc' },
+  ]);
+  assert.match(withLinux, /Linux \(x64 AppImage\)/);
+  assert.match(withLinux, /\[`Projekt-Manga-2\.0\.0\.AppImage`\]\(https:/);
+  assert.match(withLinux, /echo "cc {2}Projekt-Manga-2\.0\.0\.AppImage" \| sha256sum -c -/);
 });
 
 test('the anonymous library rescue carries local titles, progress and history, in merge mode', () => {

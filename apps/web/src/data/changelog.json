@@ -2,6 +2,189 @@
   "$comment": "Release notes for Settings > Changelog. Newest first — the first entry's version and date are also what the About panel reports. IMPORTANT: the first entry's version must match `version` in apps/desktop/package.json, which is what app.getVersion() returns and what the updater compares against a GitHub release; if the two drift, the About panel reports one version while the update check reasons about another (tests/changelog.test.ts guards this). Each entry: version (semver), date (YYYY-MM-DD), and changes grouped by type. Types: added | improved | changed | fixed | removed. Add the next entry above this one when a version is actually published — not while it is still being built.",
   "releases": [
     {
+      "version": "2.0.0",
+      "date": "2026-12-10",
+      "summary": "A reader settings panel, page translations that stay saved, a Linux app, smaller signed updates, a new look taken from the app icon, and a long list of fixes.",
+      "changes": [
+        {
+          "type": "added",
+          "text": "Reader settings in a side panel: layout, display, controls, translation and chapter tools in one place. Open it with the gear, the S key or a right-click on a page. It changes this title's settings by default, or every title's"
+        },
+        {
+          "type": "added",
+          "text": "Page translations are saved: a translated chapter shows translated again after a reload or restart, the same comic imported twice shares them, and This chapter › Clear saved translations removes them"
+        },
+        {
+          "type": "added",
+          "text": "New translation models: PLaMo 3 Translate and Hunyuan-MT 3 (1.8B and 7B), run on the GPU when they fit, with a choice of GPU, CPU or automatic"
+        },
+        {
+          "type": "added",
+          "text": "A Linux app (AppImage) beside the Windows one, with updates"
+        },
+        {
+          "type": "added",
+          "text": "Smaller updates: when only the app's code changed, the update downloads a signed patch instead of the whole installer, and the app falls back to the installed version if a patch fails to start"
+        },
+        {
+          "type": "added",
+          "text": "Aya, a navy and cyan theme taken from the app icon"
+        },
+        {
+          "type": "added",
+          "text": "Settings › Appearance: corners, heading and body fonts, accent on hover only, labels in the navigation bar, the bar at the top or bottom on phones, and hiding the library's Continue reading card and counts"
+        },
+        {
+          "type": "added",
+          "text": "A Browse button for the download folder in the desktop app, so the path no longer has to be typed"
+        },
+        {
+          "type": "added",
+          "text": "Extension engine: an optional Cloudflare bypass (FlareSolverr) that is downloaded, checked, updated, turned off or uninstalled on its own"
+        },
+        {
+          "type": "added",
+          "text": "One extension repository list for the app's own and Mihon indexes; Mihon repositories can be added before the engine is installed"
+        },
+        {
+          "type": "added",
+          "text": "Title details: AniList matching in Edit details, with MangaUpdates filling in when AniList has no match, and a link to where each detail came from"
+        },
+        {
+          "type": "added",
+          "text": "The desktop app reads tracker sign-in keys, Bangumi and Shikimori included, from tracker-keys.env in its data folder"
+        },
+        {
+          "type": "added",
+          "text": "Year in manga: covers on the story slides, the summary and the saved card, and a reading calendar of the year"
+        },
+        {
+          "type": "added",
+          "text": "Built-in shelves can be renamed"
+        },
+        {
+          "type": "improved",
+          "text": "Source health covers every installed source, Suwayomi extensions included, instead of only the app's own extensions"
+        },
+        {
+          "type": "improved",
+          "text": "Click zones in Settings: pick a layout from its picture, and set each zone's action beside a larger preview"
+        },
+        {
+          "type": "improved",
+          "text": "Translations read the whole page for context, follow each speech bubble's columns in reading order (right to left for vertical Japanese), and fit the text inside the bubble"
+        },
+        {
+          "type": "improved",
+          "text": "The title page is redesigned: cover with stat tiles, a details panel, tracker artwork, and a chapter list with search and status filters"
+        },
+        {
+          "type": "improved",
+          "text": "The library's list view lays titles out in columns on wide screens: title, progress with unread count, last update, shelf and Read"
+        },
+        {
+          "type": "improved",
+          "text": "The reader's footer is a page scrubber: hover to see the page under the pointer, drag or click to go there, or click the page number to type one"
+        },
+        {
+          "type": "improved",
+          "text": "The reader's chapter list shows each release's translation group, and picking one makes it the preferred group"
+        },
+        {
+          "type": "improved",
+          "text": "The desktop app opens much faster with a large library: titles whose listing hasn't changed aren't copied again, and the window no longer freezes while the library loads"
+        },
+        {
+          "type": "improved",
+          "text": "History loads in batches, so it stays quick with thousands of entries"
+        },
+        {
+          "type": "improved",
+          "text": "Library and download updates reconnect by themselves after the server restarts or the connection drops"
+        },
+        {
+          "type": "improved",
+          "text": "The extension engine updates automatically when a newer version is found (on by default), GitHub's rate limit is reported as such, and installs retry files that Windows briefly locks"
+        },
+        {
+          "type": "improved",
+          "text": "An extension installed from two repositories shows two cards, each with its repository's author; repositories without a name are named after their address instead of showing a raw URL"
+        },
+        {
+          "type": "improved",
+          "text": "Shikimori tracking uses its current API"
+        },
+        {
+          "type": "improved",
+          "text": "Security: admin requests that arrive through a proxy must use the admin token, source requests never follow redirects to private addresses, and stricter policies from the server are kept"
+        },
+        {
+          "type": "changed",
+          "text": "Aya is the default theme and her cyan the default accent on dark themes. A theme or accent you picked stays"
+        },
+        {
+          "type": "changed",
+          "text": "A new app icon, and Aya's picture on the profile button in the navigation bar"
+        },
+        {
+          "type": "changed",
+          "text": "Scroll speed and auto-scroll moved from the bar under the reader's header into the reader settings panel, and the translation group is picked from the chapter list. A still toggles auto-scroll"
+        },
+        {
+          "type": "changed",
+          "text": "In the extension engine's settings, Remove is now Uninstall"
+        },
+        {
+          "type": "fixed",
+          "text": "Going to a page in a two-page spread lands on that page instead of the spread's other page"
+        },
+        {
+          "type": "fixed",
+          "text": "Crop borders no longer stretches pages in a two-page spread"
+        },
+        {
+          "type": "fixed",
+          "text": "After picking Two-page spread on a webtoon, the other page layouts could not be chosen again"
+        },
+        {
+          "type": "fixed",
+          "text": "In right-to-left reading, screen readers heard the reader's side arrows, Next and Previous, the wrong way round"
+        },
+        {
+          "type": "fixed",
+          "text": "The tap that closes the tap zones hint no longer turns the page as well"
+        },
+        {
+          "type": "fixed",
+          "text": "The automatic library update could check only the first 60 titles when the library was still loading"
+        },
+        {
+          "type": "fixed",
+          "text": "Engine sources behind Cloudflare failed with \"Suwayomi: HTTP error 500\" while the first check was being solved"
+        },
+        {
+          "type": "fixed",
+          "text": "After an engine update, the update could stay unconfirmed and the old version kept"
+        },
+        {
+          "type": "fixed",
+          "text": "A source that ran out of results showed \"Couldn't reach this source\" instead of just stopping"
+        },
+        {
+          "type": "fixed",
+          "text": "Sync could skip some changes from another device"
+        },
+        {
+          "type": "fixed",
+          "text": "Downloads whose files were deleted from disk show as missing instead of complete"
+        },
+        {
+          "type": "fixed",
+          "text": "Light and Paper themes, read chapter rows, Unknown group and filter counts now meet text contrast guidelines, and toasts no longer cover a page's action bar"
+        }
+      ]
+    },
+    {
       "version": "1.4.1",
       "date": "2026-11-22",
       "summary": "Updates download in the background and reopen the app once installed.",

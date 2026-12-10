@@ -430,4 +430,20 @@ describe('GET /api/source/:source_id/episode/:episode_id/streams', () => {
     const response = await request(app).get('/api/source/anime-fixture/chapter/ep-1/pages');
     expect(response.status).toBe(400);
   });
+
+  it('returns a clean 404 message instead of raw Zod JSON when a source yields zero streams', async () => {
+    vi.mocked(resolveSource).mockResolvedValue({
+      id: 'anime-fixture',
+      kind: 'anime',
+      fetchEpisodeStreams: vi.fn(async () => ({ streams: [], subtitles: [] })),
+    } as never);
+
+    const response = await request(app)
+      .get('/api/source/anime-fixture/episode/ep-empty/streams')
+      .query({ manga_slug: 'show' });
+
+    expect(response.status).toBe(404);
+    expect(response.body.message).toMatch(/No playable streams were found/i);
+    expect(response.body.message).not.toContain('too_small');
+  });
 });

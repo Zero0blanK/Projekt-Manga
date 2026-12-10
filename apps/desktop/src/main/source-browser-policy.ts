@@ -1,12 +1,5 @@
-/**
- * The decisions behind the source browser window (main/source-browser.ts), kept free of
- * Electron imports so tests can exercise them directly.
- */
-
 import crypto from 'node:crypto';
 
-/** Source keys are short slugs; anything else is refused before it reaches a URL or a
- * partition name. */
 const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
 export function parseOpenBrowserArgs(args: unknown): {
@@ -26,16 +19,13 @@ export function parseOpenBrowserArgs(args: unknown): {
   return { sourceId, closeWhenPassed: closeWhenPassed === true };
 }
 
-/** A page title that is still a browser check rather than the site. */
 export function isChallengeTitle(title: string): boolean {
   return /just a moment|attention required|checking your browser|checking if the site connection is secure|one more step|verify(ing)? you are human|human verification|ddos-guard/i.test(
     title,
   );
 }
 
-/** One persistent partition per source, so a login on one source never shows up in
- * another's window and none of them touch the app's own session. A short hash suffix
- * prevents collisions between IDs that differ only by punctuation (e.g. foo.bar vs foo-bar). */
+/** Persistent per-source Electron partition; hash suffix prevents punctuation collisions. */
 export function partitionFor(sourceId: string): string {
   const slug = sourceId.toLowerCase().replace(/[^a-z0-9-]/g, '-');
   const suffix = crypto.createHash('sha256').update(sourceId).digest('hex').slice(0, 8);
@@ -50,8 +40,7 @@ export function isHostAllowed(hostname: string, allowedHosts: readonly string[])
   });
 }
 
-/** Whether the API is on this machine. Cloudflare ties its clearance to the IP that
- * passed the challenge, and the cookies are secrets, so they only go to a local server. */
+/** Clearance cookies are IP-bound secrets and may only be sent to a local server. */
 export function isLoopbackApi(apiUrl: string): boolean {
   try {
     const { hostname } = new URL(apiUrl);
@@ -66,8 +55,6 @@ export function isLoopbackApi(apiUrl: string): boolean {
   }
 }
 
-/** The page the window opens: the source's own site, and only when that site is one the
- * source may reach — a listing whose base_url points elsewhere gets no window. */
 export function startUrlFor(baseUrl: string, allowedHosts: readonly string[]): string {
   let url: URL;
   try {
@@ -84,8 +71,7 @@ export function startUrlFor(baseUrl: string, allowedHosts: readonly string[]): s
   return url.href;
 }
 
-/** Electron's default User-Agent names Electron and the app, which challenge pages treat
- * as a bot. Without them it is the plain Chromium string the window really is. */
+/** Strips Electron and app tokens from the default User-Agent. */
 export function browserUserAgent(defaultUserAgent: string): string {
   return defaultUserAgent
     .replace(/\s+Electron\/\S+/gi, '')
@@ -107,16 +93,14 @@ export interface BrowserUserAgentMetadata {
   formFactors: string[];
 }
 
-/** Everything about the browser identity that a challenge can see: the User-Agent, the
- * Sec-CH-UA client hints, navigator.platform and navigator.languages. */
 export interface BrowserIdentity {
   userAgent: string;
-  /** navigator.platform, not the client-hint platform ("Win32" rather than "Windows"). */
+  /** `navigator.platform` value (e.g. `"Win32"` rather than `"Windows"`). */
   platform: string;
   acceptLanguage: string;
   userAgentMetadata: BrowserUserAgentMetadata;
   clientHints: Record<string, string>;
-  /** Hints Chrome sends only when the server asked for them with Accept-CH. */
+  /** Hints Chrome sends only after the server requests them via Accept-CH. */
   highEntropyClientHints: Record<string, string>;
 }
 
@@ -127,13 +111,7 @@ function parseChromiumVersion(input: string): { major: string; fullVersion: stri
   return { major, fullVersion: `${major}.${minor}.${build}.${patch}` };
 }
 
-/**
- * A plain Chrome identity matching the Chromium the window really is. Electron's own
- * identity is not enough: its client hints name Chromium but not Google Chrome, and its
- * User-Agent still carries Electron in subframes and workers. Chrome reduces the version
- * in the User-Agent to `<major>.0.0.0`, so do the same; the full version stays in the
- * client hints.
- */
+/** Builds a Chrome-aligned browser identity matching the underlying Chromium major version. */
 export function browserIdentity(
   defaultUserAgent: string,
   preferredLanguages: readonly string[],
@@ -202,11 +180,7 @@ export function browserIdentity(
   };
 }
 
-/**
- * Rewrites the identity headers on every request in the source's session, including
- * subframe and worker requests that CDP's page-level override can miss. Header names are
- * case-insensitive, so the old spellings are removed rather than added beside.
- */
+/** Rewrites User-Agent and Sec-CH-UA headers (case-insensitively) on outgoing requests. */
 export function applyBrowserIdentityHeaders(
   headers: Record<string, string | string[]>,
   identity: BrowserIdentity,
@@ -231,13 +205,7 @@ export function applyBrowserIdentityHeaders(
   return headers;
 }
 
-/**
- * The languages for the window's Accept-Language header: the system's preferred languages,
- * which are also what the page's `navigator.languages` lists. Electron otherwise sends only
- * the app locale, and site checks treat that disagreement as a sign of automation. Electron
- * adds the quality weights itself, so the list carries none ("en-US,ja" is sent as
- * "en-US,ja;q=0.9").
- */
+/** Formats system preferred languages for Accept-Language without quality weights. */
 export function acceptLanguages(preferred: readonly string[]): string {
   const tags: string[] = [];
   for (const raw of preferred) {
@@ -406,7 +374,6 @@ ${
 })();`;
 }
 
-/** The subset of Electron's `Cookie` this reads. */
 export interface PartitionCookie {
   name: string;
   value: string;
@@ -430,11 +397,7 @@ export interface SessionCookie {
   expires?: number;
 }
 
-/**
- * Whether the window has finished a browser check: it is showing an allowed host, no
- * challenge title, and the partition holds Cloudflare's clearance cookie. Used to close
- * the hidden check window as soon as the site is usable, without waiting for a timer.
- */
+/** True when on an allowed host without a challenge title and holding `cf_clearance`. */
 export function hasPassedBrowserCheck(
   url: string,
   title: string,
@@ -453,11 +416,7 @@ export function hasPassedBrowserCheck(
   );
 }
 
-/**
- * The partition's cookies that the source's requests would carry: those for an allowed
- * host, a subdomain of one, or a parent domain of one (Cloudflare sets its clearance on
- * the registrable domain). Third-party cookies the page picked up are left behind.
- */
+/** Filters partition cookies to those serving `allowedHosts` (including registrable parent/subdomains). */
 export function cookiesForAllowedHosts(
   cookies: readonly PartitionCookie[],
   allowedHosts: readonly string[],

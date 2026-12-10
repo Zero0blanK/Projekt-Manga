@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { ChapterListPanel } from '@/components/reader/chapter-list-panel';
 import { ExitReaderButton } from '@/components/reader/exit-reader-button';
 import { PageImageActions } from '@/components/reader/page-image-actions';
-import { ReaderSettingsMenu } from '@/components/reader/reader-settings-menu';
+import { ReaderPanelButton } from '@/components/reader/reader-side-panel';
 import { useReaderInput } from '@/components/reader/use-reader-input';
 import { titleShowsNumber } from '@/components/manga-detail/chapter-row';
 import type { Manga } from '@/lib/manga-data';
@@ -27,13 +27,10 @@ export function ReaderHeader({
   pageImageUrl,
   bookmarked,
   onToggleBookmark,
-  onChooseLayout,
-  currentLayout,
+  onPickRelease,
 }: {
-  /** Passed to the layout menu: handles a layout choice for this title (returns true). */
-  onChooseLayout?: (layout: string) => boolean;
-  /** The layout being shown, for the menu's highlight. */
-  currentLayout?: string;
+  /** A release was picked from the chapter list. */
+  onPickRelease?: (chapter: MangaChapterRecord) => void;
   manga: Manga;
   chapters: MangaChapterRecord[];
   chapter: number;
@@ -144,7 +141,7 @@ export function ReaderHeader({
             page={page}
           />
         )}
-        <ReaderSettingsMenu onChooseLayout={onChooseLayout} currentLayout={currentLayout} />
+        <ReaderPanelButton />
         <ExitReaderButton
           fallbackHref={`/manga/${manga.id}`}
           label="Exit reader"
@@ -163,6 +160,7 @@ export function ReaderHeader({
             activeChapter={chapter}
             activeChapterId={chapterId}
             onClose={() => setChapterListOpen(false)}
+            onPick={onPickRelease}
           />
         )}
       </div>

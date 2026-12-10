@@ -266,7 +266,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           sync wait for it above, since the restore holds the database's write lock. */}
       <RestoreStatusCard />
       <div>
-        <FloatingNav />
+        {!isReaderPath && <FloatingNav />}
         <main
           className={`min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28${
             navAutoHides(pathname) ? ' sm:pointer-fine:pt-3!' : ''

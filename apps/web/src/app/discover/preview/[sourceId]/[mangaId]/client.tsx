@@ -26,19 +26,7 @@ import { useHistory } from '@/lib/shared-queries';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import type { PublicUser } from '@projekt-manga/api-client';
 
-/**
- * Detail page for a title reached through a source.
- *
- * Everything renders from the source payload the page was opened with, and keeps
- * rendering from it — adding to the library swaps the action row for the library one and
- * nothing else. It deliberately does not redirect, and deliberately does not re-fetch the
- * chapter list: the chapters on screen are the same chapters the library row was created
- * from, so reloading them would throw the list away and rebuild it identically.
- *
- * Nothing is written to the database just by looking. Reading, marking and downloading all
- * key off source + slug (`chapter.manga_id` and `history.manga_id` are both nullable), and
- * the actions that genuinely need a `manga_id` create the row lazily at that point.
- */
+/** Source-backed manga preview page; creates a backing library row lazily only when needed. */
 export function SourcePreviewClient({
   sourceId,
   details,
@@ -47,8 +35,6 @@ export function SourcePreviewClient({
   details: MangaDetails;
 }) {
   const { user, loading } = useCurrentUser();
-  // The details are already here, so show them; only the parts that depend on whose
-  // progress this is (actions, read marks) wait for the reading profile.
   if (loading)
     return (
       <MangaDetailLayout
@@ -99,7 +85,6 @@ function SourcePreviewContent({
   }, [owner]);
   const { manga: library, loading: libraryLoading, refresh } = useMangaLibrary();
   const [adding, setAdding] = useState(false);
-  /** Read chapter ids for this slug, from history — works with or without a manga row. */
   const { data: historyRows, isError: progressError, refetch: refetchHistory } = useHistory();
   const chapterProgress = useMemo(() => {
     const progress = new Map<string, HistoryEntry>();
@@ -115,29 +100,13 @@ function SourcePreviewContent({
     () => new Set([...chapterProgress].filter(([, row]) => row.is_read).map(([id]) => id)),
     [chapterProgress],
   );
-  /**
-   * The library's own chapter rows, keyed by chapter URL, once this title has a row.
-   *
-   * History alone is not enough: it records only chapters that were actually *opened*.
-   * Chapters marked read from the library — in bulk, or with "mark previous as read",
-   * neither of which writes a history row — would look unread. The library row is the
-   * authority on what has been read; history only adds where someone left off inside a
-   * chapter.
-   *
-   * Keyed by `source_chapter_key`: a source chapter's `id` is the source's own identifier,
-   * which the library row stores under that name (its own `id` is the row's).
-   */
+  // Library rows hold bulk/manual read marks that history doesn't record, keyed by source_chapter_key.
   const [libraryChapters, setLibraryChapters] = useState<Map<string, MangaChapterRecord>>(
     new Map(),
   );
   const [progressRetry, setProgressRetry] = useState(0);
-  /** Id of the row backing this title, once one exists (shadow or library). */
   const [rowId, setRowId] = useState<string | null>(null);
-  /** In the library right now. Held locally so add/remove flips the UI immediately rather
-   * than waiting for the library list to come back. */
   const [inLibrary, setInLibrary] = useState<boolean | null>(null);
-  // Adding goes through the duplicate check; this reports back whichever way the reader
-  // resolves the dialog (add anyway, or migrate) so the page reflects it immediately.
   const { requestAdd, dialog: duplicateDialog } = useDuplicateCheckedAdd((id) => {
     setRowId(id);
     setInLibrary(true);
@@ -149,8 +118,6 @@ function SourcePreviewContent({
 
   const known = library.find((m) => m.source === sourceId && m.slug === details.slug);
 
-  // The library list is the source of truth on load and whenever it refreshes; the local
-  // flags only lead it between an action and the list catching up.
   useEffect(() => {
     if (libraryLoading) return;
     if (known) {
@@ -161,8 +128,6 @@ function SourcePreviewContent({
     }
   }, [known, libraryLoading]);
 
-  /** Creates the backing row if it doesn't exist, outside the library. Deduped so two
-   * actions firing at once don't race into two `addManga` calls. */
   const ensuring = useRef<Promise<string> | null>(null);
   const ensureRow = useCallback((): Promise<string> => {
     requireCurrentProfile();
@@ -186,15 +151,10 @@ function SourcePreviewContent({
     setAdding(true);
     requestAdd(sourceId, details, details)
       .then((id) => {
-        // null means the duplicate dialog opened instead; onDuplicateResolved below
-        // handles the outcome, so there's nothing to report or update yet.
         if (id === null) return;
         toast({ description: `Added "${details.title}" to your library` });
-        // Brings the library list in line for everything else on screen (the nav, Similar
-        // titles). The page itself already reflects the change.
         void refresh();
       })
-      // The real reason (offline, the server's own "already in your library"), not a guess.
       .catch((error: unknown) => reportError(error, `Couldn't add "${details.title}".`))
       .finally(() => setAdding(false));
   };
@@ -220,8 +180,6 @@ function SourcePreviewContent({
       });
 
   useEffect(() => {
-    // Only a title that actually has a row has library state to merge; a pure source
-    // preview has nothing but history.
     if (!rowId) {
       setLibraryChapters(new Map());
       return;
@@ -232,28 +190,18 @@ function SourcePreviewContent({
         if (controller.signal.aborted) return;
         setLibraryChapters(new Map(records.map((r) => [r.source_chapter_key, r])));
       })
-      // Deliberately silent: the source listing is still fully usable without the
-      // library's read marks, and `progressError` already covers history failing.
       .catch(() => undefined);
     return () => controller.abort();
   }, [rowId, details.slug, sourceId, progressRetry]);
 
-  /** A source chapter's library row. */
   const libraryChapterFor = useCallback(
     (chapter: { id: string }) => libraryChapters.get(chapter.id),
     [libraryChapters],
   );
 
-  /**
-   * Marks made here, before the library row and history catch up.
-   *
-   * The read set is derived from two fetched sources, so marking a chapter read cannot
-   * just call a setter — the next render would recompute the old answer over it.
-   * Recorded per chapter and applied last.
-   */
+  // Optimistic read overrides layered over history + libraryChapters until queries catch up.
   const [readOverrides, setReadOverrides] = useState<Map<string, boolean>>(new Map());
 
-  /** Read according to any side: the library's mark, a history row, or a mark just made. */
   const readChapterIds = useMemo(() => {
     const ids = new Set(historyReadIds);
     for (const chapter of chapters) {
@@ -266,13 +214,6 @@ function SourcePreviewContent({
     return ids;
   }, [historyReadIds, libraryChapters, chapters, readOverrides]);
 
-  /**
-   * History, topped up from the library row.
-   *
-   * The chapter list shows "4 / 25" from this map, and history only has an entry for a
-   * chapter that was opened. Progress saved only against the library row (e.g. by reading
-   * on another device) would otherwise leave a part-read chapter looking untouched.
-   */
   const mergedChapterProgress = useMemo(() => {
     if (libraryChapters.size === 0) return chapterProgress;
     const merged = new Map(chapterProgress);
@@ -280,7 +221,6 @@ function SourcePreviewContent({
       const row = libraryChapters.get(chapter.id);
       if (!row) continue;
       const existing = merged.get(chapter.id);
-      // Whichever side got further; neither should ever move a reader backwards.
       const lastPage = Math.max(existing?.last_page_read ?? 0, row.last_page_read ?? 0);
       if (lastPage === 0 && !row.is_read) continue;
       merged.set(chapter.id, {
@@ -303,7 +243,6 @@ function SourcePreviewContent({
     return merged;
   }, [chapterProgress, libraryChapters, chapters, sourceId, details.slug]);
 
-  /** The chapter list hands back the complete set for the chapters it rendered. */
   const applyReadChange = useCallback(
     (next: Set<string>) => {
       setReadOverrides(new Map(chapters.map((chapter) => [chapter.id, next.has(chapter.id)])));
@@ -311,8 +250,6 @@ function SourcePreviewContent({
     [chapters],
   );
 
-  // Once in the library, chapters open in the canonical reader (progress keys off the
-  // manga row); before that, the preview reader, which keys off source + slug.
   const readerHref = (chapterNumber: number) => {
     const chapter = chapters.find((entry) => entry.chapter_number === chapterNumber);
     const progress = chapter ? chapterProgress.get(chapter.id) : undefined;
@@ -338,12 +275,9 @@ function SourcePreviewContent({
       ),
     )[0];
 
-  /** The source chapter list in the shape the library action bar expects, so its download
-   * menu can work off what's already loaded instead of re-fetching. */
   const chapterRecords: MangaChapterRecord[] = useMemo(
     () =>
-      // `id` stays the source's key here: everything downstream of this list (downloads,
-      // marks) names chapters the way the source does.
+      // Keep `id` as the source's key so downstream downloads/marks match source chapters.
       chapters.map((c) => ({
         id: c.id,
         source: sourceId,
@@ -355,8 +289,6 @@ function SourcePreviewContent({
         chapter_number: c.chapter_number,
         is_read: readChapterIds.has(c.id),
         is_bookmark: libraryChapterFor(c)?.is_bookmark ?? false,
-        // Whichever side got further. The two can disagree after reading on another
-        // device, and the further position is the one that is not a regression.
         last_page_read: Math.max(
           chapterProgress.get(c.id)?.last_page_read ?? 0,
           libraryChapterFor(c)?.last_page_read ?? 0,
@@ -372,15 +304,6 @@ function SourcePreviewContent({
     [chapters, readChapterIds, chapterProgress, libraryChapterFor, sourceId, details.slug],
   );
 
-  /**
-   * The library action bar renders from a `Manga`; before the list refreshes we already
-   * know enough to build one, so it doesn't have to wait on a fetch.
-   *
-   * That includes where reading left off. A title read from its source before being added
-   * has its place only in history, which this page already turned into `resumeChapter`; the
-   * library list knows nothing of it until it refreshes, and sometimes not until a reload.
-   * Without this, adding the title turned "Resume Reading" into "Start Reading".
-   */
   const resumePage = resumeChapter
     ? chapterProgress.get(resumeChapter.id)?.last_page_read
     : undefined;

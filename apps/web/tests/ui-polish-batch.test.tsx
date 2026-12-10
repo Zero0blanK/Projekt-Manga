@@ -11,8 +11,6 @@ import {
   collapseEngineLanguages,
   toggleEngineLanguageChoice,
 } from '@/lib/engine-language-groups';
-import { ShortcutsPanel } from '@/components/settings/shortcuts-panel';
-import { AboutPanel } from '@/components/settings/about-panel';
 import { SimilarTitles } from '@/components/manga-detail/similar-titles';
 import type { DisplaySource, Manga } from '@/lib/manga-data';
 
@@ -169,19 +167,7 @@ describe('multilingual display language multi-select', () => {
   });
 });
 
-describe('ShortcutsPanel, AboutPanel, and SimilarTitles', () => {
-  it('omits the redundant Reader shortcuts container', () => {
-    render(<ShortcutsPanel />);
-    expect(screen.getByRole('heading', { name: 'Mouse and keyboard' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Navigation' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Reader' })).not.toBeInTheDocument();
-  });
-
-  it('renders the Support me placeholder on About settings', () => {
-    render(<AboutPanel />);
-    expect(screen.getByRole('heading', { name: 'Support me' })).toBeInTheDocument();
-  });
-
+describe('SimilarTitles', () => {
   it('filters SimilarTitles to anime when viewing an anime', () => {
     render(<SimilarTitles manga={mockLibrary[1]} />);
     expect(screen.getByText('Anime Two')).toBeInTheDocument();

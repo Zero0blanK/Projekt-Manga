@@ -2,6 +2,15 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
+const torr = vi.hoisted(() => ({ connection: vi.fn(), add: vi.fn() }));
+vi.mock('../src/services/torrent/registry.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/torrent/registry.js')>()),
+  readTorrServerConnection: torr.connection,
+}));
+vi.mock('../src/services/torrent/torrserver.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/torrent/torrserver.js')>()),
+  addTorrentToTorrServer: torr.add,
+}));
 vi.mock('../src/utils/ssrfGuard.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/utils/ssrfGuard.js')>()),
   assertPublicHttpUrl: vi.fn(async (rawUrl: string) => new URL(rawUrl)),
@@ -49,11 +58,6 @@ const source = createAnimeEngineSource({
 });
 
 describe('an anime engine source', () => {
-  it('is an anime source under its own id prefix', () => {
-    expect(source.id).toBe('aniyomi-8542735178285060053');
-    expect(source.kind).toBe('anime');
-  });
-
   it('pages a catalogue with path-safe keys, asking the engine with its token', async () => {
     engine.mockResolvedValueOnce(
       answer({
@@ -133,6 +137,73 @@ describe('an anime engine source', () => {
         headers: { Referer: 'https://site/' },
       },
     ]);
+  });
+
+  it('streams a torrent source magnet through TorrServer, picking the indexed file', async () => {
+    const hash = 'ab'.repeat(20);
+    const magnet = `magnet:?xt=urn:btih:${hash}&tr=udp%3A%2F%2Ft&index=2`;
+    if (source.kind !== 'anime') throw new Error('not anime');
+
+    torr.connection.mockReturnValueOnce(null);
+    engine.mockResolvedValueOnce(answer([{ url: magnet, quality: 'ep.mkv', headers: {} }]));
+    await expect(source.fetchEpisodeStreams(encodeKey('/view/1'))).rejects.toThrow(/TorrServer/);
+
+    torr.connection.mockReturnValueOnce({ url: 'http://torr' });
+    torr.add.mockResolvedValueOnce({
+      hash,
+      files: [
+        { index: 1, path: 'show/a.mkv', length: 9 },
+        { index: 2, path: 'show/b.mkv', length: 5 },
+      ],
+    });
+    engine.mockResolvedValueOnce(answer([{ url: magnet, quality: 'ep.mkv', headers: {} }]));
+    const result = await source.fetchEpisodeStreams(encodeKey('/view/1'));
+
+    expect(torr.add.mock.calls[0][1]).not.toContain('index=');
+    expect(result.streams).toHaveLength(1);
+    expect(result.streams[0]).toMatchObject({ type: 'mp4', quality: 'ep.mkv' });
+    expect(result.streams[0].url).toMatch(new RegExp(`^/api/torrents/stream/${hash}/2\\?t=`));
+  });
+
+  it('refuses a torrent whose file list has no video', async () => {
+    if (source.kind !== 'anime') throw new Error('not anime');
+    const hash = 'cd'.repeat(20);
+    torr.connection.mockReturnValueOnce({ url: 'http://torr' });
+    torr.add.mockResolvedValueOnce({ hash, files: [{ index: 1, path: 'x.rar', length: 9 }] });
+    engine.mockResolvedValueOnce(
+      answer([{ url: `magnet:?xt=urn:btih:${hash}&index=0`, quality: 'q', headers: {} }]),
+    );
+    await expect(source.fetchEpisodeStreams(encodeKey('/view/2'))).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('gives a long episode URL a short key that maps back', async () => {
+    const long = `magnet:?xt=urn:btih:${'ef'.repeat(20)}${'&tr=udp%3A%2F%2Ftracker'.repeat(40)}`;
+    engine.mockResolvedValueOnce(answer([{ url: long, name: 'Ep', episodeNumber: 1 }]));
+    const [episode] = await source.fetchChapters(encodeKey('/view/3'));
+    expect(episode.id).toMatch(/^~/);
+    expect(episode.id.length).toBeLessThanOrEqual(512);
+
+    if (source.kind !== 'anime') throw new Error('not anime');
+    engine.mockResolvedValueOnce(answer([{ url: 'https://v/1.mp4', quality: 'q', headers: {} }]));
+    await source.fetchEpisodeStreams(episode.id);
+    expect(sent().body).toEqual({ url: long });
+
+    await expect(source.fetchEpisodeStreams('~unknown')).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+  });
+
+  it('falls back to the listing title when the details page has none', async () => {
+    engine.mockResolvedValueOnce(
+      answer({ animes: [{ url: '/view/9', title: 'Real' }], hasNextPage: false }),
+    );
+    await source.fetchMangaPage!('popular');
+    engine
+      .mockResolvedValueOnce(answer({ url: '/view/9', title: '' }))
+      .mockResolvedValueOnce(answer([]));
+    expect((await source.fetchMangaDetails(encodeKey('/view/9'))).title).toBe('Real');
   });
 
   it('reports an engine that is down as a network failure', async () => {

@@ -1,28 +1,22 @@
-/**
- * Appearance: the palette, accent and scale settings, plus the two ways they get applied.
- *
- * These land on `<html>` twice: once from a blocking script in `<head>` (before the first
- * paint, so a saved theme never flashes the default first), and again from the app shell
- * whenever the settings change at runtime. Both go through the same definitions here so
- * the two can't drift apart.
- */
-
-/** Must match the key `app-store` persists under — the init script reads it directly,
- * before any module has loaded. */
+/** Must match `app-store` storage key; read by the inline `<head>` script before hydration. */
 export const APP_STATE_STORAGE_KEY = 'projekt-manga:state:v1';
 
-export type ThemeId = 'dark' | 'dim' | 'midnight' | 'light' | 'paper' | 'auto';
+export type ThemeId = 'aya' | 'dark' | 'dim' | 'midnight' | 'light' | 'paper' | 'auto';
 
 export type ThemeOption = {
   id: ThemeId;
   label: string;
   hint: string;
-  /** Preview swatch: page background, raised surface, and text — approximations of the
-   * palette in `styles.css`, only used to draw the little theme cards. */
   preview: { background: string; surface: string; foreground: string };
 };
 
 export const THEMES: ThemeOption[] = [
+  {
+    id: 'aya',
+    label: 'Aya',
+    hint: 'Navy and cyan, from the app icon',
+    preview: { background: '#131720', surface: '#1c2230', foreground: '#eef2f8' },
+  },
   {
     id: 'dark',
     label: 'Dark',
@@ -57,18 +51,18 @@ export const THEMES: ThemeOption[] = [
     id: 'auto',
     label: 'Auto',
     hint: 'Follows your system',
-    preview: { background: '#16130f', surface: '#faf8f5', foreground: '#8a8378' },
+    preview: { background: '#131720', surface: '#faf8f5', foreground: '#8a8378' },
   },
 ];
 
-/** Light-palette themes. Every other theme gets the `dark` class that Tailwind's `dark:`
- * variant keys off. */
 export const LIGHT_THEMES: string[] = ['light', 'paper'];
 
-export const DEFAULT_THEME: ThemeId = 'dark';
-export const DEFAULT_ACCENT = '#7fb1ff';
+// The app icon's colours: Aya's navy page and her cyan frame.
+export const DEFAULT_THEME: ThemeId = 'aya';
+export const DEFAULT_ACCENT = '#23a7e0';
 
 export const ACCENTS: Array<{ value: string; label: string }> = [
+  { value: '#23a7e0', label: 'Aya' },
   { value: '#e9a25a', label: 'Amber' },
   { value: '#f2795b', label: 'Coral' },
   { value: '#ff7f9f', label: 'Rose' },
@@ -80,17 +74,10 @@ export const ACCENTS: Array<{ value: string; label: string }> = [
   { value: '#6b8f6b', label: 'Sage' },
 ];
 
-/**
- * The interface style. Classic is the app's own look. Frost is a quieter, denser one:
- * frosted-glass surfaces, near-black (or paper) layers, DM Sans with DM Mono labels, small
- * corners and quick motion, on this app's own layout. Its tokens are in `styles.css` under
- * `data-ui="frost"` (with the credit for where they come from), and its own palettes are
- * picked by `data-frost` on `<html>`. Ink is the third, described with its palettes below.
- */
 export type UiStyle = 'classic' | 'frost' | 'ink';
 
 export const UI_STYLES: Array<{ id: UiStyle; label: string; hint: string }> = [
-  { id: 'classic', label: 'Classic', hint: 'The look you know: rounded, warm, roomy' },
+  { id: 'classic', label: 'Classic', hint: 'The look you know: rounded and roomy' },
   { id: 'frost', label: 'Frost', hint: 'Frosted glass, compact and quiet' },
   { id: 'ink', label: 'Ink', hint: 'Bold outlines and hard shadows, like a comic panel' },
 ];
@@ -101,7 +88,6 @@ export function resolveUiStyle(value: unknown): UiStyle {
   return value === 'frost' || value === 'ink' ? value : DEFAULT_UI_STYLE;
 }
 
-/** Frost's own palettes. Each has its own accent. */
 export type FrostThemeId = 'original' | 'dark' | 'midnight' | 'warm' | 'light' | 'auto';
 
 export type FrostThemeOption = Omit<ThemeOption, 'id'> & { id: FrostThemeId };
@@ -161,7 +147,6 @@ export function resolveFrostTheme(theme: unknown): Exclude<FrostThemeId, 'auto'>
   >;
 }
 
-/** Each Frost palette's own accent: what the swatches show as selected until one is picked. */
 export const FROST_ACCENTS: Record<Exclude<FrostThemeId, 'auto'>, string> = {
   original: '#6b8f6b',
   dark: '#7aaa7a',
@@ -170,12 +155,6 @@ export const FROST_ACCENTS: Record<Exclude<FrostThemeId, 'auto'>, string> = {
   light: '#3f9142',
 };
 
-/**
- * Ink: thick dark outlines, hard offset shadows with no blur, flat fills, square-ish
- * corners and a heavy grotesque for titles, as in neo-brutalist design, with the reading
- * text left in the app's plain sans. Its tokens are in `styles.css` under `data-ui="ink"`
- * (with the references), and its palettes are picked by `data-ink` on `<html>`.
- */
 export type InkThemeId = 'paper' | 'blueprint' | 'night' | 'auto';
 
 export type InkThemeOption = Omit<ThemeOption, 'id'> & { id: InkThemeId };
@@ -223,29 +202,21 @@ export function resolveInkTheme(theme: unknown): Exclude<InkThemeId, 'auto'> {
   >;
 }
 
-/** Each Ink palette's own accent. */
 export const INK_ACCENTS: Record<Exclude<InkThemeId, 'auto'>, string> = {
   paper: '#ff5f4a',
   blueprint: '#5294ff',
   night: '#facc00',
 };
 
-/** Frost sets its body in 13px where Classic's is 14px: the same scale, a size smaller. */
 const FROST_TYPE_SCALE = 13 / 14;
 
-/**
- * The accent picked, or none: Classic then uses its default, and Frost and Ink their
- * palette's own accent from `styles.css`. On Classic's light palettes (`theme`, when
- * given) the default gives way to the palette's own darker accent: the default is a light
- * blue made for dark pages, and as text on Light or Paper it reads at about 2:1.
- */
+/** Returns the active custom accent hex, or null to fall back to the style/palette default. */
 export function effectiveAccent(accent: unknown, uiStyle: unknown, theme?: string): string | null {
   if (isValidAccent(accent)) return accent;
   if (resolveUiStyle(uiStyle) !== 'classic') return null;
   return theme && LIGHT_THEMES.includes(theme) ? null : DEFAULT_ACCENT;
 }
 
-/** The accent the swatches show as current. */
 export function shownAccent(
   accent: unknown,
   uiStyle: unknown,
@@ -264,38 +235,25 @@ export function shownAccent(
 
 export const UI_SCALES = ['90%', '100%', '110%', '125%'] as const;
 
-/**
- * Settings › Appearance options that are applied as attributes on <html> (here and in
- * THEME_INIT_SCRIPT, so they are there before the first paint) and styled in styles.css.
- * Each list's first value is the default and leaves its attribute off.
- */
 export const CORNER_STYLES = ['Style default', 'No corners', 'Sharp', 'Round'] as const;
 export const HEADING_FONTS = ['Style default', 'Serif', 'Sans'] as const;
 export const BODY_FONTS = ['Style default', 'Inter', 'Atkinson Hyperlegible'] as const;
 export const ACCENT_USES = ['Everywhere', 'Hover only'] as const;
 export const NAV_POSITIONS = ['Top', 'Bottom'] as const;
 
-/** A setting's value as its attribute value, or null for the default (first) option. */
 function attributeValue(options: readonly string[], value: unknown): string | null {
   const index = options.indexOf(String(value));
   return index > 0 ? options[index].toLowerCase().replace(/\s+/g, '-') : null;
 }
 export const DEFAULT_UI_SCALE = '100%';
 
-/**
- * Luminance at which black and white text score the same WCAG contrast against the
- * accent: solving `(L + 0.05) / 0.05 = 1.05 / (L + 0.05)` gives `L = sqrt(0.0525) - 0.05`.
- * Above it black wins, below it white — a fixed eyeballed threshold puts white text on
- * light accents like amber or mint, where it's barely readable.
- */
+// WCAG equal-contrast pivot: sqrt(0.0525) - 0.05
 const ACCENT_LUMINANCE_PIVOT = 0.1791;
 const ACCENT_FG_DARK = 'oklch(0.18 0.02 60)';
 const ACCENT_FG_LIGHT = 'oklch(0.99 0.005 80)';
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
-/** WCAG relative luminance, so button labels stay readable on a custom accent instead of
- * always assuming a light one. */
 function relativeLuminance(hex: string): number {
   const n = parseInt(hex.slice(1), 16);
   const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((v) => {
@@ -314,14 +272,12 @@ export function isValidAccent(value: unknown): value is string {
   return typeof value === 'string' && HEX_COLOR.test(value);
 }
 
-/** Resolves "auto" against the OS preference. Also accepts capitalised values
- * ("Dark", "Auto") from older persisted settings. */
 export function resolveTheme(theme: string): Exclude<ThemeId, 'auto'> {
   const id = String(theme || DEFAULT_THEME).toLowerCase();
   if (id === 'auto') {
     return typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'dark'
+      ? 'aya'
       : 'light';
   }
   return (THEMES.some((t) => t.id === id) ? id : DEFAULT_THEME) as Exclude<ThemeId, 'auto'>;
@@ -329,39 +285,29 @@ export function resolveTheme(theme: string): Exclude<ThemeId, 'auto'> {
 
 export type AppearanceSettings = {
   theme: string;
-  /** The accent picked, or undefined for the interface style's default. */
   accent: string | undefined;
   uiScale: string;
   reduceMotion: boolean;
   uiStyle?: string;
-  /** Frost's palette (Frost style only). */
   frostTheme?: string;
-  /** Frost's glass; false gives solid surfaces. */
   frostGlass?: boolean;
-  /** Ink's palette (Ink style only). */
   inkTheme?: string;
-  /** Ink's dotted screentone page; false gives a plain page. */
   inkTone?: boolean;
-  /** Corner roundness: one of CORNER_STYLES. */
   corners?: string;
   headingFont?: string;
   bodyFont?: string;
-  /** Where the accent colours text and icons: one of ACCENT_USES. */
   accentUse?: string;
-  /** Text labels under the navigation icons. */
   navLabels?: boolean;
-  /** On phones, the navigation bar at the top or the bottom. */
   navPosition?: string;
 };
 
-/** Applies appearance to `<html>`. Mirrored by THEME_INIT_SCRIPT — keep the two in step. */
+/** Applies appearance attributes/CSS variables to `<html>`; must stay in sync with `THEME_INIT_SCRIPT`. */
 export function applyAppearance(settings: AppearanceSettings) {
   const root = document.documentElement;
   const style = resolveUiStyle(settings.uiStyle);
   const frost = style === 'frost' ? resolveFrostTheme(settings.frostTheme) : null;
   const ink = style === 'ink' ? resolveInkTheme(settings.inkTheme) : null;
-  // Frost and Ink keep data-theme on the nearest Classic one, which is what dark/light
-  // checks read.
+  // Keep data-theme aligned with dark/light so theme-agnostic selectors still work.
   const resolved = frost
     ? frost === 'light'
       ? 'light'
@@ -420,17 +366,12 @@ export function applyAppearance(settings: AppearanceSettings) {
   }
 }
 
-/**
- * Runs synchronously in `<head>`, before React and before the first paint, so a saved
- * theme is already on `<html>` when the page renders. Without it the document paints the
- * stylesheet defaults and only swaps to the saved theme once hydration runs an effect —
- * which is exactly the "flash of the wrong colour on refresh" this avoids.
- */
+/** Blocking `<head>` script that applies saved appearance before first paint to prevent FOUC. */
 export const THEME_INIT_SCRIPT = `(function(){try{
 var s=(JSON.parse(localStorage.getItem(${JSON.stringify(APP_STATE_STORAGE_KEY)})||"{}")||{}).settings||{};
 var L=${JSON.stringify(LIGHT_THEMES)},r=document.documentElement;
 var t=String(s.theme||${JSON.stringify(DEFAULT_THEME)}).toLowerCase();
-if(t==="auto"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}
+if(t==="auto"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"aya":"light";}
 var u=s.uiStyle==="frost"||s.uiStyle==="ink"?s.uiStyle:"classic";
 if(u==="frost"){
 var M=${JSON.stringify(FROST_THEMES.map((theme) => theme.id))};

@@ -16,14 +16,105 @@ export const translateTargets = [
 export const translateTargetSchema = z.enum(translateTargets);
 export type TranslateTarget = z.infer<typeof translateTargetSchema>;
 
-/** The text of one page's speech bubbles, read on the device, to translate from Japanese. */
+/**
+ * The text of one page's speech bubbles, read on the device, to translate from Japanese.
+ * `context` is the end of the previous page, in reading order: models that read a page as a
+ * whole use it for who is speaking; the others ignore it.
+ */
 export const translateBodySchema = z
   .object({
     texts: z.array(z.string().trim().min(1).max(2000)).min(1).max(60),
     target: translateTargetSchema,
+    context: z.array(z.string().trim().min(1).max(2000)).max(8).optional(),
   })
   .strict();
 export type TranslateBody = z.infer<typeof translateBodySchema>;
+
+/** The models local translation can run, smallest first. */
+export const translationModelIds = [
+  'fugumt-fp32',
+  'plamo-3-translate-0.8b',
+  'hy-mt3-1.8b',
+  'hy-mt3-7b',
+] as const;
+export const translationModelIdSchema = z.enum(translationModelIds);
+export type TranslationModelId = z.infer<typeof translationModelIdSchema>;
+
+/** Where the llama.cpp models run: the GPU when it fits (auto), or always one or the other. */
+export const translationAccelerators = ['auto', 'gpu', 'cpu'] as const;
+export const translationAcceleratorSchema = z.enum(translationAccelerators);
+export type TranslationAccelerator = z.infer<typeof translationAcceleratorSchema>;
+
+/** Choosing local translation's model, or where it runs. */
+export const localTranslationConfigBodySchema = z
+  .object({
+    model: translationModelIdSchema.optional(),
+    accelerator: translationAcceleratorSchema.optional(),
+  })
+  .strict()
+  .refine((body) => body.model || body.accelerator, { message: 'Send a model or accelerator' });
+export type LocalTranslationConfigBody = z.infer<typeof localTranslationConfigBodySchema>;
+
+/** A chapter's translations are kept under "ch:<source>:<manga>:<chapter key>" or "local:<archive>". */
+const savedScopeSchema = z.string().trim().min(1).max(400);
+/** A page in it: "p" and its number. */
+const savedPageSchema = z.string().regex(/^p\d{1,5}$/);
+const fraction = z.number().min(0).max(1);
+
+/** Saving one page's translation: where each line goes, and the Japanese it came from. */
+export const savePageTranslationBodySchema = z
+  .object({
+    scope: savedScopeSchema,
+    page: savedPageSchema,
+    target: translateTargetSchema,
+    model: z.string().trim().min(1).max(100),
+    regions: z
+      .array(
+        z
+          .object({
+            text: z.string().max(4000),
+            x: fraction,
+            y: fraction,
+            w: fraction,
+            h: fraction,
+          })
+          .strict(),
+      )
+      .max(60),
+    sourceTexts: z.array(z.string().max(2000)).max(60),
+    shown: z.boolean(),
+  })
+  .strict();
+export type SavePageTranslationBody = z.infer<typeof savePageTranslationBodySchema>;
+
+export const savedTranslationsQuerySchema = z
+  .object({ scope: savedScopeSchema, target: translateTargetSchema })
+  .strict();
+export type SavedTranslationsQuery = z.infer<typeof savedTranslationsQuerySchema>;
+
+/** Show original / Show translation on a saved page. */
+export const savedTranslationVisibilityBodySchema = z
+  .object({
+    scope: savedScopeSchema,
+    page: savedPageSchema,
+    target: translateTargetSchema,
+    shown: z.boolean(),
+  })
+  .strict();
+export type SavedTranslationVisibilityBody = z.infer<typeof savedTranslationVisibilityBodySchema>;
+
+/** Clearing saved translations: one page, a chapter, or (neither) all of them. */
+export const clearSavedTranslationsQuerySchema = z
+  .object({ scope: savedScopeSchema.optional(), page: savedPageSchema.optional() })
+  .strict()
+  .refine((query) => !query.page || query.scope, { message: 'A page needs its scope' });
+export type ClearSavedTranslationsQuery = z.infer<typeof clearSavedTranslationsQuerySchema>;
+
+/** Which model to download or delete; left out, the active one (or, deleting, all of them). */
+export const localTranslationModelBodySchema = z
+  .object({ model: translationModelIdSchema.optional() })
+  .strict();
+export type LocalTranslationModelBody = z.infer<typeof localTranslationModelBodySchema>;
 
 /** A bubble image is cropped and downscaled on the device; the model reads it at 224px. */
 export const TRANSLATE_READ_MAX_IMAGE_BYTES = 256 * 1024;

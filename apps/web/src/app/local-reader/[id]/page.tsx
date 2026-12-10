@@ -13,6 +13,11 @@ import { PageImageActions } from '@/components/reader/page-image-actions';
 import { ReaderTintOverlay } from '@/components/reader/reader-tint';
 import { ReaderShortcuts } from '@/components/reader/reader-shortcuts';
 import { ReaderContextMenu } from '@/components/reader/reader-context-menu';
+import {
+  ReaderPanelButton,
+  ReaderSidePanel,
+  useReaderPanelInset,
+} from '@/components/reader/reader-side-panel';
 import { useReaderInput } from '@/components/reader/use-reader-input';
 import { useReaderZoom } from '@/lib/reader-zoom';
 import { isAppIncognito } from '@/lib/incognito';
@@ -46,6 +51,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
     tint,
     tintStrength,
   } = useReaderSettings();
+  const panelInset = useReaderPanelInset();
   const { zoom, setZoom, zoomIn, zoomOut, zoomReset } = useReaderZoom();
   useReaderInput({ zoomIn, zoomOut, zoomReset });
   useEffect(() => {
@@ -176,7 +182,11 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
   const seek = (next: number) => setPage(Math.min(archive.pageCount, Math.max(1, next)));
   return (
     <ReaderColorFilterContext.Provider value={colorFilter}>
-      <div className="fixed inset-0 z-50 flex flex-col" style={{ background }}>
+      <div className="fixed inset-0 z-50 flex flex-col" style={{ background, right: panelInset }}>
+        <ReaderSidePanel
+          page={page}
+          translationScope={`local:${archive.contentKey ?? archive.id}`}
+        />
         <header className="flex flex-wrap items-center gap-4 border-b border-white/10 bg-black p-3 text-sm text-white">
           <Link href="/local" className="underline">
             Local collection
@@ -193,6 +203,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
           {pageLayout === 'Long strip' && (
             <span className="text-xs">Local comics use paged reading.</span>
           )}
+          <ReaderPanelButton />
         </header>
         {brightness < 100 && (
           <div
@@ -218,9 +229,15 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
             </button>
           </p>
         )}
-        <ReaderContextMenu pageUrls={urls} page={page} mangaTitle={manga.title}>
+        <ReaderContextMenu
+          pageUrls={urls}
+          page={page}
+          mangaTitle={manga.title}
+          translationScope={`local:${archive.contentKey ?? archive.id}`}
+        >
           <PagedViewer
             key={`${id}:${user?.id ?? 'anonymous'}`}
+            translationScope={`local:${archive.contentKey ?? archive.id}`}
             manga={manga}
             totalPages={archive.pageCount}
             pageUrls={urls}

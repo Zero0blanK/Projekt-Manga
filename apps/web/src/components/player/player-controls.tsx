@@ -39,12 +39,19 @@ import {
   type SubtitleSize,
 } from './watch-helpers';
 
+export interface BufferedRange {
+  start: number;
+  end: number;
+}
+
 export interface PlayerControlsProps {
   visible: boolean;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
   bufferedEnd: number;
+  /** Exact buffered time ranges from `video.buffered`; falls back to `0..bufferedEnd`. */
+  bufferedRanges?: readonly BufferedRange[];
   volume: number;
   muted: boolean;
   isFullscreen: boolean;
@@ -78,6 +85,14 @@ export interface PlayerControlsProps {
   /** Theater mode (player across the page); leave out to hide the button. */
   theater?: boolean;
   onToggleTheater?: () => void;
+  /** Decoded hover preview frame data URL for the hovered timeline timestamp. */
+  previewThumbnail?: string | null;
+  /** True while a seek preview frame is being decoded. */
+  previewLoading?: boolean;
+  /** Whether thumbnail preview cards are supported for the active stream. */
+  previewAvailable?: boolean;
+  /** Fires whenever the user hovers or drags across the timeline (or leaves with `null`). */
+  onHoverTimeChange?: (seconds: number | null) => void;
   onMenuOpenChange?: (open: boolean) => void;
   /** Portal container for popovers so menus render visibly inside fullscreen elements. */
   portalContainer?: HTMLElement | null;
@@ -95,6 +110,7 @@ export function PlayerControls({
   currentTime,
   duration,
   bufferedEnd,
+  bufferedRanges,
   volume,
   muted,
   isFullscreen,
@@ -127,20 +143,36 @@ export function PlayerControls({
   onToggleFullscreen,
   theater,
   onToggleTheater,
+  previewThumbnail = null,
+  previewLoading = false,
+  previewAvailable = false,
+  onHoverTimeChange,
   onMenuOpenChange,
   portalContainer,
 }: PlayerControlsProps) {
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
   const [hoverPercent, setHoverPercent] = useState<number | null>(null);
+  const [trackWidth, setTrackWidth] = useState(0);
   const [speedOpen, setSpeedOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
   const clampedCurrent = safeDuration > 0 ? Math.min(safeDuration, Math.max(0, currentTime)) : 0;
   const playedPct = safeDuration > 0 ? (clampedCurrent / safeDuration) * 100 : 0;
-  const bufferedPct =
-    safeDuration > 0 ? Math.min(100, Math.max(playedPct, (bufferedEnd / safeDuration) * 100)) : 0;
+  const normalizedBufferRanges: BufferedRange[] =
+    safeDuration <= 0
+      ? []
+      : bufferedRanges !== undefined
+        ? bufferedRanges
+            .map((range) => ({
+              start: Math.min(safeDuration, Math.max(0, range.start)),
+              end: Math.min(safeDuration, Math.max(0, range.end)),
+            }))
+            .filter((range) => range.end > range.start)
+        : bufferedEnd > 0
+          ? [{ start: 0, end: Math.min(safeDuration, bufferedEnd) }]
+          : [];
 
   const updateMenus = useCallback(
     (nextSpeed: boolean, nextSettings: boolean) => {
@@ -154,8 +186,22 @@ export function PlayerControls({
   const fractionFromPointer = useCallback((clientX: number): number => {
     const rect = trackRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return 0;
+    setTrackWidth(rect.width);
     return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
   }, []);
+
+  const updateHover = useCallback(
+    (fraction: number | null) => {
+      if (fraction === null || safeDuration <= 0) {
+        setHoverPercent(null);
+        onHoverTimeChange?.(null);
+        return;
+      }
+      setHoverPercent(fraction * 100);
+      onHoverTimeChange?.(fraction * safeDuration);
+    },
+    [onHoverTimeChange, safeDuration],
+  );
 
   const handleTrackPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || safeDuration <= 0) return;
@@ -163,14 +209,14 @@ export function PlayerControls({
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setDragging(true);
     const fraction = fractionFromPointer(event.clientX);
-    setHoverPercent(fraction * 100);
+    updateHover(fraction);
     onSeekTo(fraction * safeDuration);
   };
 
   const handleTrackPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (safeDuration <= 0) return;
     const fraction = fractionFromPointer(event.clientX);
-    setHoverPercent(fraction * 100);
+    updateHover(fraction);
     if (dragging) {
       onSeekTo(fraction * safeDuration);
     }
@@ -181,6 +227,16 @@ export function PlayerControls({
     event.stopPropagation();
     setDragging(false);
     event.currentTarget.releasePointerCapture?.(event.pointerId);
+    const rect = trackRef.current?.getBoundingClientRect();
+    if (
+      rect &&
+      (event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom)
+    ) {
+      updateHover(null);
+    }
   };
 
   const handleTrackKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -206,6 +262,17 @@ export function PlayerControls({
 
   const hoverTime =
     hoverPercent !== null && safeDuration > 0 ? (hoverPercent / 100) * safeDuration : null;
+  const showPreviewCard = previewAvailable && (Boolean(previewThumbnail) || previewLoading);
+  const previewCardHalfWidth = 80;
+  const previewLeft =
+    hoverPercent === null
+      ? '0%'
+      : trackWidth > previewCardHalfWidth * 2
+        ? `${Math.min(
+            trackWidth - previewCardHalfWidth,
+            Math.max(previewCardHalfWidth, (hoverPercent / 100) * trackWidth),
+          )}px`
+        : `${Math.min(92, Math.max(8, hoverPercent))}%`;
   const effectiveVolume = muted ? 0 : volume;
 
   const activeLevelObj =
@@ -241,27 +308,65 @@ export function PlayerControls({
           onPointerUp={handleTrackPointerUp}
           onPointerCancel={handleTrackPointerUp}
           onPointerLeave={() => {
-            if (!dragging) setHoverPercent(null);
+            if (!dragging) updateHover(null);
           }}
           onKeyDown={handleTrackKeyDown}
           className="group relative flex h-5 cursor-pointer touch-none items-center focus-visible:outline-none"
         >
-          {hoverTime !== null && hoverPercent !== null && (
-            <span
-              aria-hidden
-              style={{ left: `${Math.min(96, Math.max(4, hoverPercent))}%` }}
-              className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md bg-black/90 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white shadow ring-1 ring-white/15"
-            >
-              {formatTimecode(hoverTime)}
-            </span>
-          )}
-          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-white/25 transition-all group-hover:h-2 group-focus-visible:ring-2 group-focus-visible:ring-primary">
+          {hoverTime !== null &&
+            hoverPercent !== null &&
+            (showPreviewCard ? (
+              <div
+                aria-hidden
+                data-testid="seek-preview"
+                style={{ left: previewLeft }}
+                className="pointer-events-none absolute bottom-full mb-2.5 w-40 -translate-x-1/2 overflow-hidden rounded-lg bg-black/95 shadow-2xl ring-1 ring-white/20"
+              >
+                <div className="relative aspect-video w-full overflow-hidden bg-black">
+                  {previewThumbnail ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- canvas data URL frame preview
+                    <img src={previewThumbnail} alt="" className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="h-full w-full animate-pulse bg-white/10" />
+                  )}
+                  <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent px-1.5 pb-1 pt-3 text-center text-[11px] font-medium tabular-nums text-white">
+                    {formatTimecode(hoverTime)}
+                  </span>
+                </div>
+              </div>
+            ) : (
+              <span
+                aria-hidden
+                style={{ left: `${Math.min(96, Math.max(4, hoverPercent))}%` }}
+                className="pointer-events-none absolute -top-7 -translate-x-1/2 rounded-md bg-black/90 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-white shadow ring-1 ring-white/15"
+              >
+                {formatTimecode(hoverTime)}
+              </span>
+            ))}
+          <div
+            data-testid="player-progress-track"
+            style={{ backgroundColor: 'rgba(38, 38, 43, 0.92)' }}
+            className="relative h-1.5 w-full overflow-hidden rounded-full bg-zinc-800/95 transition-all group-hover:h-2 group-focus-visible:ring-2 group-focus-visible:ring-primary"
+          >
+            {normalizedBufferRanges.map((range, idx) => {
+              const leftPct = (range.start / safeDuration) * 100;
+              const widthPct = Math.max(0, ((range.end - range.start) / safeDuration) * 100);
+              return (
+                <div
+                  key={`${idx}-${range.start}`}
+                  data-testid="player-buffer-bar"
+                  className="absolute inset-y-0 transition-[width] duration-150"
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    backgroundColor: 'rgba(255, 255, 255, 0.6)',
+                  }}
+                />
+              );
+            })}
             <div
-              className="absolute inset-y-0 left-0 bg-white/35"
-              style={{ width: `${bufferedPct}%` }}
-            />
-            <div
-              className="absolute inset-y-0 left-0 bg-primary"
+              data-testid="player-played-bar"
+              className="absolute inset-y-0 left-0 z-10 bg-primary"
               style={{ width: `${playedPct}%` }}
             />
           </div>

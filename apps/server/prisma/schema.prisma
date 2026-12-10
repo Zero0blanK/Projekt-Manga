@@ -295,6 +295,33 @@ model translation_setting {
   @@map("translation_settings")
 }
 
+/// A page's saved translation (Reader › Translate page), so it shows again after a reload,
+/// a restart or a return to the chapter without being read and translated again. Keyed by
+/// what stays the same across those: the chapter (`scope_key`, "ch:<source>:<manga>:<chapter
+/// key>" or "local:<archive id>") and the page number, never the image's URL. `owner_key` is
+/// "local" for the anonymous library and "user:<user_id>" for an account. `source_texts_json`
+/// is the Japanese read off the page, the context for translating the next one.
+model page_translation {
+  id                String   @id @default(cuid())
+  owner_key         String
+  user_id           String?
+  scope_key         String
+  page_key          String
+  target            String
+  model             String
+  regions_json      String
+  source_texts_json String
+  shown             Boolean  @default(true)
+  created_at        DateTime @default(now())
+  updated_at        DateTime @updatedAt
+  user              user?    @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@unique([owner_key, scope_key, page_key, target])
+  @@index([owner_key, scope_key, target])
+  @@index([owner_key, updated_at])
+  @@map("page_translations")
+}
+
 model manga_library {
   manga_id           String       @id
   is_bookmarked      Boolean      @default(false)
@@ -360,6 +387,7 @@ model user {
   manga_links        manga_link[]
   notification_channels notification_channel[]
   translation_setting   translation_setting?
+  page_translations     page_translation[]
 
   @@map("users")
 }

@@ -104,6 +104,46 @@ describe('reader progress admission', () => {
     expect(screen.getByRole('button', { name: 'Return to library' })).toBeInTheDocument();
   });
 
+  it('reports the chosen page inside a spread, and the last page of the last spread', () => {
+    const progress = vi.fn();
+    const urls = ['/1.png', '/2.png', '/3.png', '/4.png'];
+    const props = {
+      manga: { id: 'fixture', title: 'Fixture title' } as Manga,
+      totalPages: 4,
+      pageUrls: urls,
+      pagesPerView: 2 as const,
+      onPositionChange: progress,
+      hasNextChapter: false,
+      nextChapterNumber: 2,
+      onRequestNextChapter: () => undefined,
+      hasPrevChapter: false,
+      prevChapterNumber: 0,
+      onRequestPrevChapter: () => undefined,
+    };
+    const { container } = render(<PagedViewer {...props} page={1} />);
+    for (const n of [1, 2, 3, 4])
+      fireEvent.load(screen.getByRole('img', { name: new RegExp(`page ${n} of 4`) }));
+    const show = (index: number) =>
+      act(() =>
+        intersect(
+          [
+            {
+              target: container.querySelectorAll('[data-unit]')[index]!,
+              isIntersecting: true,
+              intersectionRatio: 1,
+            } as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        ),
+      );
+    // Spread 1–2 with page 1 chosen: 1, not 2.
+    show(0);
+    expect(progress).toHaveBeenLastCalledWith(1);
+    // The last spread, 3–4: the chapter's last page, so it counts as finished.
+    show(1);
+    expect(progress).toHaveBeenLastCalledWith(4);
+  });
+
   it('does not reuse readiness from a different chapter image URL', () => {
     const progress = vi.fn();
     const { container, rerender } = render(viewer(progress));

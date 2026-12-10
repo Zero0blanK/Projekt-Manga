@@ -1,4 +1,4 @@
-const { test } = require('node:test');
+const { test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const Module = require('node:module');
 const fs = require('node:fs');
@@ -8,9 +8,17 @@ const path = require('node:path');
 // Every offer fetches its changelog; nothing in these tests may reach the network.
 globalThis.fetch = async () => new Response('', { status: 404 });
 
+const tempDirs = [];
+after(() => {
+  for (const dir of tempDirs) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 /** Loads dist/main/updater.js against a stub Electron and electron-updater. */
 function loadUpdater() {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-update-prompt-'));
+  tempDirs.push(userData);
   const listeners = {};
   const autoUpdater = {
     autoDownload: true,
@@ -230,12 +238,4 @@ test('an update error is described by its cause, not by the release feed it carr
     updater.describeError(new Error(`Cannot parse releases feed: TypeError: boom,\nXML:\n${feed}`)),
     'Cannot parse releases feed: TypeError: boom,',
   );
-});
-
-test('the updater log keeps the error, not the whole release feed', () => {
-  const { updater, listeners } = loadUpdater();
-  listeners.error(
-    new Error('Cannot parse releases feed: HttpError: 504 Gateway Time-out,\nXML:\n<feed/>'),
-  );
-  assert.match(updater.getUpdateState().error, /HTTP 504/);
 });
