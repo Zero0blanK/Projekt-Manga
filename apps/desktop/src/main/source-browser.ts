@@ -163,7 +163,13 @@ function hardenWindow(win: BrowserWindow, allowedHosts: readonly string[]): void
   });
 }
 
-const HIDDEN_ATTEMPT_MS = 20_000;
+const HIDDEN_ATTEMPT_MS = 30_000;
+
+interface SourceBrowserOptions {
+  closeWhenPassed: boolean;
+  /** Show the window; a check that closes by itself otherwise stays hidden throughout. */
+  show?: boolean;
+}
 
 async function disguiseWindow(
   win: BrowserWindow,
@@ -382,7 +388,7 @@ function closeWhenPassed(
 
 async function runWindow(
   source: InstalledSourceInfo,
-  options: { closeWhenPassed: boolean },
+  options: SourceBrowserOptions,
 ): Promise<SourceBrowserResult> {
   const startUrl = startUrlFor(source.base_url, source.allowed_hosts);
   const partition = partitionFor(source.source_key);
@@ -398,7 +404,7 @@ async function runWindow(
   const preventDownload = (event: Electron.Event) => event.preventDefault();
   ses.on('will-download', preventDownload);
 
-  const hidden = options.closeWhenPassed;
+  const hidden = options.closeWhenPassed && !options.show;
   const win = new BrowserWindow({
     width: 1100,
     height: 820,
@@ -428,16 +434,18 @@ async function runWindow(
   });
 
   let passedOnItsOwn = false;
+  let gaveUp = false;
   if (hidden) {
+    // Never put in front of the reader by itself: the app says a click is needed where the
+    // source is being used, and opens the window from there.
     const timer = setTimeout(() => {
-      if (win.isDestroyed()) return;
-      // The check did not pass on its own, so it needs the reader. Show the same window
-      // instead of asking them to open it again.
-      win.setSkipTaskbar(false);
-      win.show();
-      win.focus();
+      if (win.isDestroyed() || win.isVisible()) return;
+      gaveUp = true;
+      win.close();
     }, HIDDEN_ATTEMPT_MS);
     win.once('closed', () => clearTimeout(timer));
+  }
+  if (options.closeWhenPassed) {
     closeWhenPassed(win, ses, source.allowed_hosts, () => {
       passedOnItsOwn = true;
     });
@@ -450,6 +458,14 @@ async function runWindow(
   });
   await closed;
   windowsBySource.delete(source.source_key);
+  if (gaveUp) {
+    return {
+      saved: false,
+      passed: false,
+      cookieCount: 0,
+      message: `${source.name}’s browser check needs a click from you.`,
+    };
+  }
 
   // `get` reads the in-memory jar so it doesn't need to wait on disk flush.
   const [partitionCookies] = await Promise.all([
@@ -483,12 +499,17 @@ async function runWindow(
 /** Opens or focuses a source's isolated browser window and resolves with captured cookies on close. */
 export function openSourceBrowser(
   sourceId: string,
-  options: { closeWhenPassed: boolean } = { closeWhenPassed: false },
+  options: SourceBrowserOptions = { closeWhenPassed: false },
 ): Promise<SourceBrowserResult> {
   const existing = windowsBySource.get(sourceId);
   const pending = openWindows.get(sourceId);
   if (pending) {
-    if (existing && !existing.isDestroyed() && existing.isVisible()) existing.focus();
+    // Asked for by the reader while the hidden check runs: show that window.
+    if (existing && !existing.isDestroyed() && (options.show || !options.closeWhenPassed)) {
+      existing.setSkipTaskbar(false);
+      existing.show();
+      existing.focus();
+    }
     return pending;
   }
 

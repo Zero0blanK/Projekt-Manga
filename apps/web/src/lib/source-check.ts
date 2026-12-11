@@ -14,8 +14,8 @@ import {
  *
  * When a source answers with a Cloudflare (or similar) check, the desktop app opens the
  * source's own site in a hidden window; most checks pass there by themselves and the
- * cookies they earn go to the server. Only a check that needs a click or a CAPTCHA shows
- * the window, already open. This keeps one state per source so every place that hits the
+ * cookies they earn go to the server. One that needs a click or a CAPTCHA fails quietly, and
+ * its window opens only when the reader asks for it where they use the source. This keeps one state per source so every place that hits the
  * check (a list, a title, a library update) joins the same run and learns when it ends,
  * instead of each asking the reader to press "Open in browser".
  *
@@ -27,13 +27,11 @@ import {
 export type SourceCheckState =
   | { status: 'idle' }
   | { status: 'checking'; startedAt: number }
-  /** The hidden attempt didn't pass by itself, so its window is showing for the reader. */
+  /** The reader opened the check's window. */
   | { status: 'needs-you'; startedAt: number }
   | { status: 'passed'; at: number; message: string }
   | { status: 'failed'; at: number; message: string };
 
-/** The desktop app shows the hidden window after this long (main/source-browser.ts). */
-const SHOWN_AFTER_MS = 20_000;
 /** A check that failed is not started by itself again for this long. */
 const RETRY_FAILED_AFTER_MS = 10 * 60_000;
 /** A source that asks again this soon after a pass wasn't helped by it. */
@@ -98,7 +96,7 @@ function afterPass(sourceId: string) {
  * `auto` is for checks the app starts by itself: it skips a source whose last check
  * failed recently, and one that passed moments ago yet is asking again (the pass didn't
  * get the app through, so another would only loop). A check the reader asks for always
- * runs.
+ * runs, in a window they can see.
  */
 export function startSourceCheck(
   sourceId: string,
@@ -117,21 +115,15 @@ export function startSourceCheck(
     setState(sourceId, {
       status: 'failed',
       at: now,
-      message:
-        'The browser check passed, but the source still turned the app away. Try again, or paste a session from your own browser.',
+      message: 'The check passed, but the source still refused the app.',
     });
     return null;
   }
 
   const startedAt = now;
-  setState(sourceId, { status: 'checking', startedAt });
-  const shown = setTimeout(() => {
-    if (getSourceCheck(sourceId).status === 'checking') {
-      setState(sourceId, { status: 'needs-you', startedAt });
-    }
-  }, SHOWN_AFTER_MS);
+  setState(sourceId, { status: auto ? 'checking' : 'needs-you', startedAt });
 
-  const run = openSourceBrowser(sourceId, { closeWhenPassed: true })
+  const run = openSourceBrowser(sourceId, { closeWhenPassed: true, show: !auto })
     .then((result: SourceBrowserResult): SourceCheckState => {
       // Older desktop builds don't report `passed`; a saved session is the best they say.
       const passed = result.saved && (result.passed ?? true);
@@ -140,9 +132,7 @@ export function startSourceCheck(
         : {
             status: 'failed',
             at: Date.now(),
-            message: result.saved
-              ? 'The window closed before the check was passed.'
-              : result.message,
+            message: result.saved ? 'The window closed before the check passed.' : result.message,
           };
     })
     .catch((error: unknown): SourceCheckState => ({
@@ -151,7 +141,6 @@ export function startSourceCheck(
       message: error instanceof Error ? error.message : 'Couldn’t open the source.',
     }))
     .then((state) => {
-      clearTimeout(shown);
       running.delete(sourceId);
       setState(sourceId, state);
       if (state.status === 'passed') afterPass(sourceId);

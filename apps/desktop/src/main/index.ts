@@ -41,6 +41,10 @@ import {
 
 captureConsole();
 
+// Tracker sign-in pages ask about passkeys, and Chromium then prints a Bluetooth error on a PC
+// without an adapter. Its own ERROR lines go; the app's log (captureConsole) is separate.
+if (!app.commandLine.hasSwitch('log-level')) app.commandLine.appendSwitch('log-level', '3');
+
 process.on('uncaughtException', (error) => {
   console.error('[main] Uncaught exception:', error);
 });

@@ -30,6 +30,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { toast } from '@/hooks/use-toast';
 import { websiteUrl } from '@/lib/source-url';
+import { queryClient } from '@/lib/query-client';
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
@@ -157,31 +158,39 @@ function CredentialForm({
 
 /** Reads the `tracker_connected=`/`tracker_error=` params the OAuth callback redirects
  * back with (apps/server's tracker.controller.ts `handleCallback`) — they land in the
- * hash (`#account?tracker_connected=...`) rather than the query string, since the whole
+ * hash (`#sync?tracker_connected=...`) rather than the query string, since the whole
  * settings section already lives in the hash. Cleared immediately after reading so a
- * refresh doesn't re-show the same toast. */
+ * refresh doesn't re-show the same toast.
+ *
+ * The desktop app signs in from a separate window and sends this one only the new hash, so
+ * the page isn't reloaded: `hashchange` is what ends the wait there. */
 function useOAuthRedirectToast(onHandled: () => void) {
   const handled = useLatest(onHandled);
   useEffect(() => {
-    const hash = window.location.hash;
-    const queryIndex = hash.indexOf('?');
-    if (queryIndex === -1) return;
-    const params = new URLSearchParams(hash.slice(queryIndex + 1));
-    const connected = params.get('tracker_connected');
-    const error = params.get('tracker_error');
-    if (!connected && !error) return;
+    const read = () => {
+      const hash = window.location.hash;
+      const queryIndex = hash.indexOf('?');
+      if (queryIndex === -1) return;
+      const params = new URLSearchParams(hash.slice(queryIndex + 1));
+      const connected = params.get('tracker_connected');
+      const error = params.get('tracker_error');
+      if (!connected && !error) return;
 
-    if (connected) {
-      const label =
-        OAUTH_LABELS[connected.toUpperCase()] ??
-        connected.charAt(0).toUpperCase() + connected.slice(1).toLowerCase();
-      toast({ description: `Connected to ${label}.` });
+      if (connected) {
+        const label =
+          OAUTH_LABELS[connected.toUpperCase()] ??
+          connected.charAt(0).toUpperCase() + connected.slice(1).toLowerCase();
+        toast({ description: `Connected to ${label}.` });
+      } else if (error) {
+        toast({ description: error });
+      }
       handled.current();
-    } else if (error) {
-      toast({ description: error });
-    }
 
-    window.history.replaceState(null, '', hash.slice(0, queryIndex));
+      window.history.replaceState(null, '', hash.slice(0, queryIndex));
+    };
+    read();
+    window.addEventListener('hashchange', read);
+    return () => window.removeEventListener('hashchange', read);
   }, [handled]);
 }
 
@@ -202,10 +211,15 @@ export function TrackersPanel() {
       })
       .catch(() => toast({ description: "Couldn't load connected trackers." }))
       .finally(() => setLoading(false));
+    // Title pages keep their own copy of who is connected.
+    void queryClient.invalidateQueries({ queryKey: ['trackers-connected'] });
   };
 
   useEffect(load, []);
-  useOAuthRedirectToast(load);
+  useOAuthRedirectToast(() => {
+    setBusy(null);
+    load();
+  });
 
   const handleConnect = ({ tracker, auth_kind }: TrackerAvailability) => {
     if (auth_kind !== 'oauth') {

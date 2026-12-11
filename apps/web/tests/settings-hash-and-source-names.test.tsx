@@ -51,6 +51,12 @@ describe('Settings deep links', () => {
     expect(screen.getByRole('heading', { name: 'About panel' })).toBeInTheDocument();
   });
 
+  it('opens the section a tracker sign-in comes back to', async () => {
+    window.history.replaceState(null, '', '/settings#sync?tracker_connected=anilist');
+    render(<SettingsPageClient />);
+    await waitFor(() => expect(highlighted()).toHaveTextContent('Sync & Trackers'));
+  });
+
   it('follows an in-app link to another section on the same page', async () => {
     // jsdom has no Navigation API; this stands in for Chromium's, which reports the
     // pushState the Next router uses for a hash-only navigation (no hashchange fires).
@@ -60,7 +66,7 @@ describe('Settings deep links', () => {
     render(<SettingsPageClient />);
     expect(highlighted()).toHaveTextContent('Profile');
 
-    act(() => {
+    await act(async () => {
       window.history.pushState(null, '', '/settings#about');
       navigation.dispatchEvent(new Event('currententrychange'));
     });

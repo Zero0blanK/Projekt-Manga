@@ -89,10 +89,7 @@ async function activateDesktopAccount(user: PublicUser): Promise<void> {
     await refreshLocalDataMode();
     await seedDesktopAccount();
   } catch (error) {
-    reportError(
-      error,
-      'Signed in, but desktop local data could not load. Retry after reconnecting.',
-    );
+    reportError(error, "Signed in, but your library didn't load.");
   }
 }
 

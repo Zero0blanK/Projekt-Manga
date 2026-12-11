@@ -237,7 +237,9 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
               variant: 'destructive',
               title: `${notifiedFailures} title${notifiedFailures === 1 ? '' : 's'} couldn't be checked`,
               description: failed
-                .filter((title) => visibleTitles.has(title))
+                .filter(
+                  (title) => visibleTitles.has(title) && !result.waitingOnCheck?.includes(title),
+                )
                 .slice(0, 3)
                 .join(', '),
             });

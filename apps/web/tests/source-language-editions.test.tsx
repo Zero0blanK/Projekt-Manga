@@ -117,7 +117,8 @@ describe('source language editions', () => {
     await waitFor(() =>
       expect(mocks.toast).toHaveBeenCalledWith({
         variant: 'destructive',
-        description: 'Repository unavailable',
+        description: "Couldn't install Japanese.",
+        copyText: "Couldn't install Japanese. Repository unavailable",
       }),
     );
     await languages();

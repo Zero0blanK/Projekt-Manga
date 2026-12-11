@@ -1,15 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useState, type FocusEvent, type MouseEvent } from 'react';
+import { Fragment, useEffect, useMemo, useState, type FocusEvent, type MouseEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { YearInManga } from '@/lib/reading-stats';
 import { cn } from '@/lib/utils';
+import { YearCover } from '@/components/year/year-cover';
 
 const dayKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
 /** Empty, then four steps of how much was read, relative to the busiest day. */
-const LEVELS = ['bg-muted/70', 'bg-primary/25', 'bg-primary/45', 'bg-primary/70', 'bg-primary'];
+// `/100`, as a plain `bg-primary` button gets an outline and a shadow in the Ink style.
+const LEVELS = ['bg-muted/70', 'bg-primary/25', 'bg-primary/45', 'bg-primary/70', 'bg-primary/100'];
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 /** Reads listed in a day's details before "and N more". */
 const READS_SHOWN = 8;
@@ -41,20 +43,26 @@ const longDate = (key: string) =>
   });
 
 /**
- * A GitHub-style calendar of reading: a square per day, darker the more was read. Hovering
- * or focusing a day shows what was read and at what time. For a year, a month's label opens
- * that month, as does any day in it.
+ * A calendar of reading. A year is a square per day, darker the more was read, and a
+ * month's label or any of its days opens that month. A month is a wall calendar with the
+ * cover of each day's most-read title. Hovering or focusing a day shows what was read and
+ * at what time.
  */
 export function ReadingCalendar({
   stats,
+  unitLower,
   unitsLower,
   unitShort,
+  doneLower,
   onPickMonth,
 }: {
   stats: YearInManga;
+  unitLower: string;
   unitsLower: string;
   /** "Ch." or "Ep.". */
   unitShort: string;
+  /** "read" or "watched". */
+  doneLower: string;
   onPickMonth: (month: number) => void;
 }) {
   const monthly = stats.month !== null;
@@ -87,80 +95,144 @@ export function ReadingCalendar({
     return () => window.removeEventListener('scroll', hide, true);
   }, [active]);
 
-  const cell = monthly ? 'h-9 w-9 rounded-lg sm:h-11 sm:w-11' : 'h-3 w-3 rounded-[3px]';
-  const gap = monthly ? 'gap-1.5' : 'gap-[3px]';
   const activeReads = active ? (stats.daily[active.key] ?? []) : [];
-  const readingDays = Object.keys(stats.daily).length;
 
   return (
     <div>
-      <div className="overflow-x-auto pb-2 pt-1" onMouseLeave={hide}>
-        <div className={cn('inline-flex', gap)}>
-          {/* Weekday labels, lined up with the rows. */}
-          <div className={cn('flex flex-col pr-1', gap)}>
-            <span className={monthly ? 'h-5' : 'h-4'} />
+      <div className={cn('pb-2', !monthly && 'overflow-x-auto px-0.5 pt-1')} onMouseLeave={hide}>
+        {monthly ? (
+          <div className="grid grid-cols-7 gap-1 sm:gap-2">
+            {WEEKDAYS.map((label) => (
+              <span
+                key={label}
+                aria-hidden
+                className="pb-1 text-center text-xs text-muted-foreground"
+              >
+                {label}
+              </span>
+            ))}
+            {weeks.flat().map((key, index) => {
+              if (!key) return <span key={index} aria-hidden />;
+              const count = stats.daily[key]?.length ?? 0;
+              const cover = stats.covers.days[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  aria-label={`${longDate(key)}: ${count} ${count === 1 ? unitLower : unitsLower}`}
+                  onMouseEnter={show(key)}
+                  onFocus={show(key)}
+                  onBlur={hide}
+                  className={cn(
+                    'relative aspect-[4/5] overflow-hidden rounded-lg text-left tabular-nums transition hover:ring-2 hover:ring-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:aspect-[5/4]',
+                    count ? 'bg-primary/25' : 'bg-muted/50',
+                  )}
+                >
+                  {cover && (
+                    <>
+                      <span aria-hidden className="absolute inset-0">
+                        <YearCover title={cover} className="h-full w-full" />
+                      </span>
+                      {/* Fixed dark ends, whatever the theme: white text has to read on any cover. */}
+                      <span
+                        aria-hidden
+                        className="absolute inset-0 bg-linear-to-b from-black/75 via-black/10 to-black/75"
+                      />
+                    </>
+                  )}
+                  <span
+                    className={cn(
+                      'absolute left-1.5 top-1 text-xs sm:left-2 sm:top-1.5',
+                      count ? 'font-semibold' : 'text-muted-foreground',
+                      count && (cover ? 'text-white' : 'text-foreground'),
+                    )}
+                  >
+                    {Number(key.slice(8))}
+                  </span>
+                  {count > 0 && (
+                    <span
+                      className={cn(
+                        'absolute bottom-1 right-1.5 text-xs sm:bottom-1.5 sm:right-2 sm:text-sm',
+                        cover ? 'text-white' : 'text-foreground',
+                      )}
+                    >
+                      {count}
+                      <span className="hidden sm:inline">
+                        {' '}
+                        {count === 1 ? unitLower : unitsLower}
+                      </span>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          // Columns of weeks that stretch to the card, and scroll once squares get too small.
+          <div
+            className="grid grid-flow-col gap-[3px]"
+            style={{
+              gridTemplateRows: 'repeat(8, auto)',
+              gridTemplateColumns: `auto repeat(${weeks.length}, minmax(0.75rem, 1fr))`,
+            }}
+          >
+            {/* Weekday labels, lined up with the rows; every other day, as GitHub does. */}
+            <span />
             {WEEKDAYS.map((label, index) => (
               <span
                 key={label}
                 aria-hidden
                 className={cn(
-                  'flex items-center text-[10px] text-muted-foreground',
-                  monthly ? 'h-9 sm:h-11' : 'h-3',
-                  // A year shows every other day, as GitHub does; a month shows all.
-                  !monthly && index % 2 === 0 && 'invisible',
+                  'flex items-center pr-1.5 text-[10px] leading-none text-muted-foreground',
+                  index % 2 === 0 && 'invisible',
                 )}
               >
                 {label}
               </span>
             ))}
+            {weeks.map((week, column) => {
+              const firstOfMonth = week.find((key) => key?.endsWith('-01'));
+              const month = firstOfMonth ? Number(firstOfMonth.slice(5, 7)) - 1 : null;
+              return (
+                <Fragment key={column}>
+                  <span className="relative h-5">
+                    {month !== null && (
+                      <button
+                        type="button"
+                        onClick={() => onPickMonth(month)}
+                        aria-label={`Open ${new Date(stats.year, month).toLocaleDateString(undefined, { month: 'long' })}`}
+                        className="absolute left-0 top-0 whitespace-nowrap text-xs text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                      >
+                        {new Date(stats.year, month).toLocaleDateString(undefined, {
+                          month: 'short',
+                        })}
+                      </button>
+                    )}
+                  </span>
+                  {week.map((key, row) => {
+                    if (!key) return <span key={row} aria-hidden />;
+                    const count = stats.daily[key]?.length ?? 0;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-label={`${longDate(key)}: ${count} ${count === 1 ? unitLower : unitsLower}`}
+                        onMouseEnter={show(key)}
+                        onFocus={show(key)}
+                        onBlur={hide}
+                        onClick={() => onPickMonth(Number(key.slice(5, 7)) - 1)}
+                        className={cn(
+                          'aspect-square w-full rounded-[3px] transition hover:ring-2 hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
+                          LEVELS[levelOf(count, max)],
+                        )}
+                      />
+                    );
+                  })}
+                </Fragment>
+              );
+            })}
           </div>
-          {weeks.map((week, column) => {
-            const firstOfMonth = week.find((key) => key?.endsWith('-01'));
-            const month = firstOfMonth ? Number(firstOfMonth.slice(5, 7)) - 1 : null;
-            return (
-              <div key={column} className={cn('flex flex-col', gap)}>
-                <span className={cn('relative', monthly ? 'h-5' : 'h-4')}>
-                  {!monthly && month !== null && (
-                    <button
-                      type="button"
-                      onClick={() => onPickMonth(month)}
-                      aria-label={`Open ${new Date(stats.year, month).toLocaleDateString(undefined, { month: 'long' })}`}
-                      className="absolute left-0 top-0 whitespace-nowrap text-[10px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
-                    >
-                      {new Date(stats.year, month).toLocaleDateString(undefined, {
-                        month: 'short',
-                      })}
-                    </button>
-                  )}
-                </span>
-                {week.map((key, row) => {
-                  if (!key) return <span key={row} aria-hidden className={cell} />;
-                  const count = stats.daily[key]?.length ?? 0;
-                  const date = new Date(`${key}T00:00:00`);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      aria-label={`${longDate(key)}: ${count} ${unitsLower}`}
-                      onMouseEnter={show(key)}
-                      onFocus={show(key)}
-                      onBlur={hide}
-                      onClick={() => !monthly && onPickMonth(date.getMonth())}
-                      className={cn(
-                        cell,
-                        LEVELS[levelOf(count, max)],
-                        'grid place-items-center text-[11px] tabular-nums transition hover:ring-2 hover:ring-primary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary',
-                        monthly && (count ? 'text-primary-foreground' : 'text-muted-foreground'),
-                      )}
-                    >
-                      {monthly ? date.getDate() : null}
-                    </button>
-                  );
-                })}
-              </div>
-            );
-          })}
-        </div>
+        )}
 
         {active &&
           createPortal(
@@ -218,15 +290,20 @@ export function ReadingCalendar({
 
       <div className="mt-2 flex flex-wrap items-center justify-between gap-3 text-xs text-muted-foreground">
         <span>
-          {stats.chapters} {unitsLower} on {readingDays} {readingDays === 1 ? 'day' : 'days'}
+          {stats.chapters} {stats.chapters === 1 ? unitLower : unitsLower} on {stats.readingDays}{' '}
+          {stats.readingDays === 1 ? 'day' : 'days'}
         </span>
-        <span className="flex items-center gap-1" aria-hidden>
-          Less
-          {LEVELS.map((level) => (
-            <span key={level} className={cn('h-3 w-3 rounded-[3px]', level)} />
-          ))}
-          More
-        </span>
+        {monthly ? (
+          <span>Covers show what you {doneLower} most that day</span>
+        ) : (
+          <span className="flex items-center gap-1" aria-hidden>
+            Less
+            {LEVELS.map((level) => (
+              <span key={level} className={cn('h-3 w-3 rounded-[3px]', level)} />
+            ))}
+            More
+          </span>
+        )}
       </div>
     </div>
   );

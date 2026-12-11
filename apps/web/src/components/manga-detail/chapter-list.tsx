@@ -945,7 +945,7 @@ export function ChapterList({ manga }: { manga: Manga }) {
         }
         toast({
           description: failed.length
-            ? `${failed.length} ${failed.length === 1 ? unitLower : unitsLower} could not be processed. ${failed.length === 1 ? 'It remains' : 'They remain'} selected for retry.`
+            ? `${failed.length} ${failed.length === 1 ? unitLower : unitsLower} failed. Still selected.`
             : action === 'download'
               ? `Selected ${unitsLower} queued for download.`
               : `Selected ${unitsLower} updated.`,

@@ -68,6 +68,7 @@ describe('runLibraryUpdate', () => {
       foundByManga: { one: 2 },
       foundTitles: expect.any(Object),
       failedBySource: { 'source-b': 1 },
+      waitingOnCheck: [],
       cancelled: false,
     });
     expect(fetchSourceMangaUpdates).toHaveBeenNthCalledWith(
@@ -110,6 +111,7 @@ describe('runLibraryUpdate', () => {
       foundByManga: { two: 1 },
       foundTitles: expect.any(Object),
       failedBySource: { 'source-a': 1 },
+      waitingOnCheck: [],
       cancelled: false,
     });
     expect(triggerCacheSync).not.toHaveBeenCalledWith('one');
@@ -127,6 +129,7 @@ describe('runLibraryUpdate', () => {
       foundByManga: { one: 2 },
       foundTitles: expect.any(Object),
       failedBySource: { 'source-a': 1 },
+      waitingOnCheck: [],
       cancelled: false,
     });
     expect(invalidateRecentChapters).toHaveBeenCalledTimes(2);
@@ -155,6 +158,7 @@ describe('runLibraryUpdate', () => {
       foundByManga: { one: 1 },
       foundTitles: expect.any(Object),
       failedBySource: {},
+      waitingOnCheck: [],
       cancelled: false,
     });
     await expect(second).resolves.toEqual({
@@ -164,6 +168,7 @@ describe('runLibraryUpdate', () => {
       foundByManga: { one: 1 },
       foundTitles: expect.any(Object),
       failedBySource: {},
+      waitingOnCheck: [],
       cancelled: false,
     });
     expect(fetchSourceMangaUpdates).toHaveBeenCalledTimes(2);

@@ -73,6 +73,11 @@ describe('AniList anime adapter support', () => {
                 id: 154587,
                 title: { romaji: 'Sousou no Frieren', english: 'Frieren' },
                 coverImage: { medium: 'https://img.example/frieren.jpg' },
+                format: 'TV',
+                status: 'FINISHED',
+                chapters: null,
+                episodes: 28,
+                startDate: { year: 2023 },
               },
             ],
           },
@@ -86,6 +91,10 @@ describe('AniList anime adapter support', () => {
         tracker_media_id: '154587',
         title: 'Frieren',
         cover_image_url: 'https://img.example/frieren.jpg',
+        format: 'TV',
+        status: 'FINISHED',
+        start_year: 2023,
+        total_units: 28,
       },
     ]);
     expect(vi.mocked(axios.post).mock.calls[0][1]).toMatchObject({
@@ -99,7 +108,7 @@ describe('AniList anime adapter support', () => {
             mediaListEntry: {
               status: 'CURRENT',
               progress: 12,
-              scoreRaw: 90,
+              score: 90,
               updatedAt: 1700000000,
             },
           },
@@ -117,6 +126,10 @@ describe('AniList anime adapter support', () => {
     expect(vi.mocked(axios.post).mock.calls[1][1]).toMatchObject({
       variables: { id: 154587, type: 'ANIME' },
     });
+    // MediaList has no `scoreRaw`: asking for it fails the whole query with a 400.
+    const { query } = vi.mocked(axios.post).mock.calls[1][1] as { query: string };
+    expect(query).toContain('score(format: POINT_100)');
+    expect(query).not.toContain('scoreRaw');
   });
 });
 
@@ -145,7 +158,7 @@ describe('MyAnimeList anime adapter support', () => {
       },
     ]);
     expect(vi.mocked(axios.get).mock.calls[0][0]).toBe(
-      'https://api.myanimelist.net/v2/anime?q=Frieren&limit=10&fields=id,title,main_picture',
+      'https://api.myanimelist.net/v2/anime?q=Frieren&limit=10&fields=id,title,main_picture,media_type,status,start_date,num_episodes',
     );
 
     vi.mocked(axios.get).mockReturnValueOnce(
@@ -218,7 +231,9 @@ describe('Kitsu anime adapter support', () => {
     ]);
     const searchUrl = String(vi.mocked(axios.get).mock.calls[0][0]);
     expect(searchUrl).toContain('https://kitsu.app/api/edge/anime?');
-    expect(searchUrl).toContain('fields%5Banime%5D=canonicalTitle%2Ctitles%2CposterImage');
+    expect(searchUrl).toContain(
+      'fields%5Banime%5D=canonicalTitle%2Ctitles%2CposterImage%2Csubtype%2Cstatus%2CstartDate%2CepisodeCount',
+    );
 
     vi.mocked(axios.get)
       .mockReturnValueOnce(ok({ data: [{ id: '99', attributes: { name: 'watcher' } }] }))

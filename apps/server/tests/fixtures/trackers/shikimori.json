@@ -8,15 +8,41 @@
     "scope": "user_rates",
     "created_at": 1730000000
   },
-  "whoami": { "data": { "currentUser": { "id": "4242", "nickname": "reader" } } },
+  "whoami": {
+    "data": {
+      "currentUser": {
+        "id": "4242",
+        "nickname": "reader"
+      }
+    }
+  },
   "search": [
     {
       "id": "2",
       "name": "Berserk",
       "russian": "Берсерк",
-      "poster": { "previewUrl": "https://shikimori.io/uploads/poster/mangas/2/preview.webp" }
+      "poster": {
+        "previewUrl": "https://shikimori.io/uploads/poster/mangas/2/preview.webp"
+      },
+      "kind": "manga",
+      "status": "ongoing",
+      "airedOn": {
+        "year": 1989
+      },
+      "chapters": 0
     },
-    { "id": "3", "name": "", "russian": "Без обложки", "poster": null }
+    {
+      "id": "3",
+      "name": "",
+      "russian": "Без обложки",
+      "poster": null,
+      "kind": "one_shot",
+      "status": "released",
+      "airedOn": {
+        "year": null
+      },
+      "chapters": 1
+    }
   ],
   "rates": [
     {

@@ -12,6 +12,8 @@ type ToasterToast = ToastProps & {
   title?: React.ReactNode;
   description?: React.ReactNode;
   action?: ToastActionElement;
+  /** What a Copy button puts on the clipboard; only for failures worth reporting. */
+  copyText?: string;
 };
 
 const actionTypes = {

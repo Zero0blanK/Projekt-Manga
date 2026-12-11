@@ -46,7 +46,7 @@ export async function removeFailedDownloads(
     description:
       removed === rows.length
         ? `Removed ${removed} failed download${removed === 1 ? '' : 's'}`
-        : `Removed ${removed} of ${rows.length} failed downloads. Refresh and retry the rest.`,
+        : `Removed ${removed} of ${rows.length} failed downloads. Try the rest again.`,
   });
 }
 
@@ -77,6 +77,6 @@ export async function removeSeriesDownloads(
     description:
       removed === rows.length
         ? `Removed all ${removed} downloaded chapters for ${rows[0].title}`
-        : `Removed ${removed} of ${rows.length} chapters for ${rows[0].title}. Refresh and retry the rest.`,
+        : `Removed ${removed} of ${rows.length} chapters. Try the rest again.`,
   });
 }

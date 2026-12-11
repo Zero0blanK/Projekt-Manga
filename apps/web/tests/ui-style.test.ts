@@ -46,10 +46,11 @@ describe('interface style', () => {
     expect(resolveUiStyle('frost')).toBe('frost');
   });
 
-  it("uses Frost's own palettes, Original by default", () => {
-    expect(resolveFrostTheme(undefined)).toBe('original');
+  it("uses Frost's own palettes, Aya by default", () => {
+    expect(resolveFrostTheme(undefined)).toBe('aya');
     expect(resolveFrostTheme('warm')).toBe('warm');
-    expect(resolveFrostTheme('paper')).toBe('original');
+    expect(resolveFrostTheme('original')).toBe('original');
+    expect(resolveFrostTheme('paper')).toBe('aya');
   });
 
   it("leaves the accent to Frost's palette until one is picked", () => {
@@ -88,11 +89,11 @@ describe('interface style', () => {
     expect(root.style.fontSize).toBe('');
   });
 
-  it("uses Ink's own palettes, Paper by default, with each palette's accent", () => {
+  it("uses Ink's own palettes, Aya by default, with each palette's accent", () => {
     expect(resolveUiStyle('ink')).toBe('ink');
-    expect(resolveInkTheme(undefined)).toBe('paper');
+    expect(resolveInkTheme(undefined)).toBe('aya');
     expect(resolveInkTheme('night')).toBe('night');
-    expect(resolveInkTheme('midnight')).toBe('paper');
+    expect(resolveInkTheme('midnight')).toBe('aya');
     expect(effectiveAccent('', 'ink')).toBeNull();
     expect(shownAccent('', 'ink', 'midnight', 'blueprint')).toBe(INK_ACCENTS.blueprint);
   });
@@ -148,6 +149,18 @@ describe('interface style', () => {
     expect(root.classList.contains('dark')).toBe(true);
     expect(root.style.getPropertyValue('--primary')).toBe(DEFAULT_ACCENT);
     expect(DEFAULT_ACCENT).toBe('#23a7e0');
+    // In the other styles too, the same before the first paint and after.
+    for (const [uiStyle, palette] of [
+      ['frost', 'data-frost'],
+      ['ink', 'data-ink'],
+    ]) {
+      const read = () => [root.getAttribute(palette), root.dataset.theme, root.className];
+      runInitScript({ uiStyle });
+      expect(read()).toEqual(['aya', 'dark', 'dark']);
+      frost({ uiStyle });
+      expect(read()).toEqual(['aya', 'dark', 'dark']);
+      expect(shownAccent('', uiStyle, undefined)).toBe(DEFAULT_ACCENT);
+    }
     // A theme picked before stays, and so does its accent.
     runInitScript({ theme: 'dark', accent: '#7fb1ff' });
     expect(root.dataset.theme).toBe('dark');

@@ -28,7 +28,7 @@ const leftItems: NavItem[] = [
 // Bookmarks isn't here: the Library page's "N bookmarked" count already links to it, and
 // `g b` still jumps there — see the shortcut map in app-shell.
 /** The profile picture: Aya, the app's mascot, cropped from the app icon. */
-function AyaAvatar({ size = 20, className }: { size?: number; className?: string }) {
+export function AyaAvatar({ size = 20, className }: { size?: number; className?: string }) {
   const box = size + 6;
   return (
     // A tiny static asset; next/image would add nothing here.

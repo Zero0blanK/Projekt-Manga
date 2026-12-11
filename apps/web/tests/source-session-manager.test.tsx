@@ -219,7 +219,10 @@ describe('SourceSessionManager', () => {
     renderManager();
 
     await waitFor(() =>
-      expect(openBrowser).toHaveBeenCalledWith('manhuaus', { closeWhenPassed: true }),
+      expect(openBrowser).toHaveBeenCalledWith('manhuaus', {
+        closeWhenPassed: true,
+        show: false,
+      }),
     );
     expect(screen.queryByRole('button', { name: 'Refresh in browser' })).not.toBeInTheDocument();
   });

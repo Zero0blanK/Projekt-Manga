@@ -6,10 +6,15 @@ import { AlertCircle, ArrowRightLeft, Check, Eye, Loader2, Search, Undo2 } from 
 import type { Manga } from '@/lib/manga-data';
 import { useLibraryState, useMangaLibrary, useSources } from '@/lib/library-store';
 import { useInstalledExtensions } from '@/lib/extensions-store';
-import { installedExtensionFor } from '@projekt-manga/types';
+import { installedExtensionFor, type ContentKind } from '@projekt-manga/types';
+import { KIND_META, kindOf, titleHref } from '@/lib/content-kinds';
 import { isAdultSource, useContentPrivacy } from '@/components/discover/content-privacy';
 import { useCurrentUser } from '@/lib/session-resource';
-import { useMigrationPreferences, type MigrationOptions } from '@/lib/migration-state';
+import {
+  updateSourceOrder,
+  useMigrationPreferences,
+  type MigrationOptions,
+} from '@/lib/migration-state';
 import { sourceLanguageName } from '@/lib/source-language';
 import { sourceNameOfUnmatched } from '@/lib/external-backup/stored-names';
 import {
@@ -25,12 +30,12 @@ import { Progress } from '@/components/ui/progress';
 import { SourceOrderList } from '@/components/settings/source-order-list';
 import { MatchDialog } from './match-dialog';
 
-const optionLabels: Record<keyof MigrationOptions, string> = {
+const optionLabels = (kind: ContentKind): Record<keyof MigrationOptions, string> => ({
   read: 'Completed progress',
-  shelf: 'Reading shelf',
+  shelf: `${KIND_META[kind].verbIng} shelf`,
   bookmark: 'Bookmark',
   categories: 'Categories',
-};
+});
 
 /** Titles an import kept without a source are stored under `imported:<name>`. */
 const sourceLabel = (id: string, name?: string) => {
@@ -44,20 +49,31 @@ const sourceLabel = (id: string, name?: string) => {
  * go. Each title is searched by name in the chosen sources, in order; the reader reviews,
  * previews or replaces the matches, then the titles migrate one at a time. The work lives
  * in `lib/bulk-migration`, so it carries on, and is still here, after leaving the page.
+ * Manga and anime migrate separately; `kind` is the one this page was opened for.
  */
-export function BulkMigration({ initialSource }: { initialSource?: string }) {
-  const { sources } = useSources('manga');
+export function BulkMigration({
+  initialSource,
+  kind,
+}: {
+  initialSource?: string;
+  kind: ContentKind;
+}) {
+  const { sources } = useSources(kind);
+  const meta = KIND_META[kind];
   const { manga: library, refresh } = useMangaLibrary();
   const { shelf, bookmarks } = useLibraryState();
   const { installed } = useInstalledExtensions();
   const [privacy] = useContentPrivacy();
   const { loading: sessionLoading } = useCurrentUser();
-  const [preferences] = useMigrationPreferences();
+  const [preferences, setPreferences] = useMigrationPreferences();
+  const { options } = preferences;
   const work = useBulkMigration();
   const [dialog, setDialog] = useState<{ row: BulkRow; search: boolean } | null>(null);
-  const options = work.options ?? preferences.options;
 
-  const inLibrary = useMemo(() => library.filter((entry) => entry.inLibrary), [library]);
+  const inLibrary = useMemo(
+    () => library.filter((entry) => entry.inLibrary && kindOf(entry) === kind),
+    [library, kind],
+  );
   // Every source with library titles, including ones no longer installed.
   const fromSources = useMemo(() => {
     const bySource = new Map<string, Manga[]>();
@@ -83,8 +99,8 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
       (!privacy.hideAdult ||
         !isAdultSource(installedExtensionFor(installed, entry.id)?.content_rating, entry.isNSFW)),
   );
-  // Starts from the order single migrations use, until the reader changes it.
-  const targetOrder = (work.order ?? preferences.sourceOrder).filter((id) =>
+  // The order and options are saved, and shared with single migrations.
+  const targetOrder = preferences.sourceOrder.filter((id) =>
     targets.some((source) => source.id === id),
   );
   const nameOf = (id: string) => sources.find((source) => source.id === id)?.name ?? id;
@@ -102,7 +118,36 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
       refresh: () => void refresh(),
     });
 
-  if (work.stage === 'choose')
+  // Work on the other kind: kept while it still matters, otherwise this one starts over.
+  const otherKind = work.stage !== 'choose' && work.kind !== kind;
+  if (otherKind && (running || work.stage === 'matches')) {
+    const other = KIND_META[work.kind].label.toLowerCase();
+    const article = work.kind === 'anime' ? 'An' : 'A';
+    return (
+      <section className="space-y-3 rounded-2xl border border-border/60 bg-surface/40 p-5">
+        <h2 className="text-lg font-semibold tracking-tight">
+          {article} {other} migration is {running ? 'running' : 'not finished'}
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          {running
+            ? `You can migrate ${meta.label.toLowerCase()} once it ends.`
+            : `Its matches are still waiting. Finish it first, or discard them to migrate ${meta.label.toLowerCase()}.`}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm">
+            <Link href={`/migrate?kind=${work.kind}`}>Open the {other} migration</Link>
+          </Button>
+          {!running && (
+            <Button type="button" size="sm" variant="outline" onClick={bulkMigration.reset}>
+              Discard its matches
+            </Button>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  if (work.stage === 'choose' || otherKind)
     return (
       <section aria-labelledby="bulk-from" className="space-y-3">
         <div>
@@ -146,7 +191,7 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
                   size="sm"
                   variant="outline"
                   aria-label={`Migrate titles from ${source.name}`}
-                  onClick={() => bulkMigration.chooseSource(source.id)}
+                  onClick={() => bulkMigration.chooseSource(source.id, kind)}
                 >
                   <ArrowRightLeft size={14} className="mr-1.5" aria-hidden="true" />
                   Migrate
@@ -155,7 +200,9 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-muted-foreground">Your library is empty.</p>
+          <p className="text-sm text-muted-foreground">
+            There are no {meta.label.toLowerCase()} in your library.
+          </p>
         )}
       </section>
     );
@@ -208,7 +255,17 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
             <SourceOrderList
               sources={targets}
               value={targetOrder}
-              onChange={bulkMigration.setOrder}
+              onChange={(ids) =>
+                setPreferences((current) => ({
+                  ...current,
+                  sourceOrder: updateSourceOrder(
+                    current.sourceOrder,
+                    targets.map((source) => source.id),
+                    ids,
+                  ),
+                }))
+              }
+              disabled={sessionLoading}
               label="Sources to search, in order"
             />
           </div>
@@ -216,17 +273,23 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
         <fieldset className="space-y-2">
           <legend className="text-lg font-semibold tracking-tight">Carry over</legend>
           <p className="text-sm text-muted-foreground">
-            Your history and reading progress on the originals are always kept.
+            Your history and progress on the originals are always kept.
           </p>
           <div className="flex flex-wrap gap-x-6 gap-y-2 pt-1">
-            {(Object.keys(optionLabels) as Array<keyof MigrationOptions>).map((key) => (
+            {(Object.keys(options) as Array<keyof MigrationOptions>).map((key) => (
               <label key={key} className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
                   checked={options[key]}
-                  onChange={() => bulkMigration.setOptions({ ...options, [key]: !options[key] })}
+                  disabled={sessionLoading}
+                  onChange={() =>
+                    setPreferences((current) => ({
+                      ...current,
+                      options: { ...current.options, [key]: !current.options[key] },
+                    }))
+                  }
                 />
-                {optionLabels[key]}
+                {optionLabels(kind)[key]}
               </label>
             ))}
           </div>
@@ -313,7 +376,7 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
               />
               <div className="min-w-0 flex-1">
                 <Link
-                  href={`/manga/${encodeURIComponent(row.manga.id)}`}
+                  href={titleHref(row.manga)}
                   className="block truncate text-sm font-medium hover:text-primary"
                 >
                   {row.manga.title}
@@ -340,7 +403,7 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
                   )}
                 </p>
               </div>
-              <RowStatus row={row} />
+              <RowStatus row={row} kind={kind} />
               {!running && settled && row.run.state !== 'done' && (
                 <div className="flex shrink-0 items-center gap-1">
                   {row.skipped ? (
@@ -408,7 +471,7 @@ export function BulkMigration({ initialSource }: { initialSource?: string }) {
   );
 }
 
-function RowStatus({ row }: { row: BulkRow }) {
+function RowStatus({ row, kind }: { row: BulkRow; kind: ContentKind }) {
   const { run } = row;
   if (row.search === 'searching' || run.state === 'running')
     return (
@@ -423,7 +486,7 @@ function RowStatus({ row }: { row: BulkRow }) {
   if (run.state === 'done')
     return (
       <Link
-        href={`/manga/${encodeURIComponent(run.targetId)}`}
+        href={titleHref({ id: run.targetId, kind })}
         className="flex shrink-0 items-center gap-1 text-xs text-primary"
       >
         <Check size={14} aria-hidden="true" /> Migrated
@@ -433,7 +496,9 @@ function RowStatus({ row }: { row: BulkRow }) {
     return (
       <span className="flex shrink-0 items-center gap-1 text-xs text-destructive">
         <AlertCircle size={14} aria-hidden="true" />
-        {run.failed} chapter{run.failed === 1 ? '' : 's'} failed; original kept
+        {run.failed}{' '}
+        {(run.failed === 1 ? KIND_META[kind].unit : KIND_META[kind].units).toLowerCase()} failed;
+        original kept
       </span>
     );
   if (run.state === 'failed')

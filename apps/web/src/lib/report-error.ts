@@ -3,7 +3,6 @@
 import { ApiError } from '@projekt-manga/api-client';
 import { toast } from '@/hooks/use-toast';
 import { recordClientError } from '@/lib/client-diagnostics';
-import { describeLoadError } from '@/lib/load-error';
 
 /**
  * Tells the reader something failed, once, in words they can act on.
@@ -33,6 +32,26 @@ export function isAborted(error: unknown): boolean {
   return error instanceof ApiError && error.kind === 'aborted';
 }
 
+/** Why it failed, in a few words: a toast is read in passing. Full pages say more
+ * (lib/load-error.ts). */
+function shortReason(error: unknown): string | null {
+  if (!(error instanceof ApiError)) return null;
+  if (error.kind === 'timeout') return 'It took too long.';
+  if (error.kind === 'network')
+    return navigator.onLine === false ? "You're offline." : "The server can't be reached.";
+  if (error.status === 401) return 'Sign in again in Settings › Profile.';
+  // A crash's own words mean nothing to a reader; Copy has them.
+  if (error.status === 500) return 'Server error.';
+  if (/^Request failed with status \d+$/.test(error.message))
+    return error.status >= 500 ? 'Server error.' : null;
+  // The server's own words, up to the end of the first sentence.
+  return error.message.split(/(?<=[.!?])\s/)[0] || null;
+}
+
+/** A crash in the app or the server, worth copying into a bug report. A source that is down
+ * (502, 503) is not. */
+const isSerious = (error: unknown) => !(error instanceof ApiError) || error.status === 500;
+
 /**
  * @param error   what was thrown; an ApiError contributes its own message
  * @param message what the reader needs to know, in the app's own words
@@ -40,13 +59,11 @@ export function isAborted(error: unknown): boolean {
 export function reportError(error: unknown, message: string): void {
   if (isAborted(error)) return;
 
-  // The api-client's messages are already reader-facing (offline, timeout, the server's
-  // own message), so they add real detail rather than a stack trace.
-  // An ended sign-in says how to sign in again; a bare server status says so in words.
-  const detail = describeLoadError(error);
+  const detail = shortReason(error);
   const description = detail ? `${message} ${detail}` : message;
 
-  recordClientError('reported', description);
+  const full = error instanceof Error ? `${message} ${error.message}` : message;
+  recordClientError('reported', full);
 
   const now = Date.now();
   for (const [key, at] of recentlyReported) {
@@ -55,5 +72,9 @@ export function reportError(error: unknown, message: string): void {
   if (recentlyReported.has(description)) return;
   recentlyReported.set(description, now);
 
-  toast({ variant: 'destructive', description });
+  toast({
+    variant: 'destructive',
+    description,
+    copyText: isSerious(error) ? full : undefined,
+  });
 }

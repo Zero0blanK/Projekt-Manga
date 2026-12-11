@@ -185,13 +185,13 @@ export async function sourcesNeedingCheck(
 
 /** Queues startup source checks once per app session. */
 export function checkSourcesOnStartup(
-  report: (check: Promise<SourceCheckState | null>) => void = () => undefined,
+  report: (sourceId: string, check: Promise<SourceCheckState | null>) => void = () => undefined,
   find: () => Promise<string[]> = sourcesNeedingCheck,
 ): Promise<void> {
   if (!autoChecksEnabled()) return Promise.resolve();
   startup ??= find()
     .then((ids) => {
-      for (const id of ids) report(queueSourceCheck(id));
+      for (const id of ids) report(id, queueSourceCheck(id));
       startupFound = true;
     })
     .catch(() => {

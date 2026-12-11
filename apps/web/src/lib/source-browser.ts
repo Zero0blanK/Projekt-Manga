@@ -15,7 +15,7 @@ export type SourceBrowserResult = {
 type SourceBrowserBridge = {
   openBrowser: (
     sourceId: string,
-    options?: { closeWhenPassed?: boolean },
+    options?: { closeWhenPassed?: boolean; show?: boolean },
   ) => Promise<{ success: boolean; message: string; data?: SourceBrowserResult }>;
 };
 
@@ -44,17 +44,18 @@ const openWindows = new Map<string, Promise<SourceBrowserResult>>();
 
 /** Opens the source in the desktop window and resolves once it is closed and saved. A
  * source whose window is already open gets that window, not a second one.
- * `closeWhenPassed` closes it by itself once the site shows past its check. */
+ * `closeWhenPassed` closes it by itself once the site shows past its check; that window
+ * stays hidden unless `show` is set. */
 export function openSourceBrowser(
   sourceId: string,
-  { closeWhenPassed = false }: { closeWhenPassed?: boolean } = {},
+  { closeWhenPassed = false, show = false }: { closeWhenPassed?: boolean; show?: boolean } = {},
 ): Promise<SourceBrowserResult> {
   const open = openWindows.get(sourceId);
   if (open) return open;
   const opening = (async () => {
     const bridge = sourceBrowserBridge();
     if (!bridge) throw new Error('Opening a source in a browser needs the desktop app.');
-    const result = await bridge.openBrowser(sourceId, { closeWhenPassed });
+    const result = await bridge.openBrowser(sourceId, { closeWhenPassed, show });
     if (!result.success || !result.data) throw new Error(result.message);
     return result.data;
   })().finally(() => openWindows.delete(sourceId));

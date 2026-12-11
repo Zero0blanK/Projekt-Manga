@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
-  BookOpen,
   Bookmark,
   Folder,
   Layers,
@@ -21,7 +20,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
-import type { MangaDetails, Mangas } from '@projekt-manga/types';
+import type { ContentKind, MangaDetails, Mangas } from '@projekt-manga/types';
+import { KIND_META, kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import type { Manga } from '@/lib/manga-data';
 import { Cover } from '@/components/cover';
 import { Button } from '@/components/ui/button';
@@ -45,19 +45,30 @@ export type MigrationTransferStatus =
   | { state: 'partial'; failed: string[]; message: string }
   | { state: 'success'; targetId: string };
 type SourceLabel = { id: string; name: string; lang: string };
-const optionInfo = {
-  read: {
-    label: 'Completed progress',
-    hint: 'Match chapters you have finished reading.',
-    icon: BookOpen,
-  },
-  shelf: { label: 'Reading shelf', hint: 'Keep your current reading status.', icon: Layers },
-  bookmark: { label: 'Bookmark', hint: 'Carry over the title bookmark.', icon: Bookmark },
-  categories: {
-    label: 'Categories',
-    hint: 'Keep the title in your existing categories.',
-    icon: Folder,
-  },
+/** A source list longer than this scrolls in its own box instead of stretching the page. */
+const SCROLL_AFTER = 15;
+const listBox = (count: number) => (count > SCROLL_AFTER ? 'max-h-[70vh] overflow-y-auto' : '');
+
+const optionInfo = (kind: ContentKind) => {
+  const meta = KIND_META[kind];
+  return {
+    read: {
+      label: 'Completed progress',
+      hint: `Match ${meta.units.toLowerCase()} you have finished ${meta.verbIng.toLowerCase()}.`,
+      icon: meta.icon,
+    },
+    shelf: {
+      label: `${meta.verbIng} shelf`,
+      hint: `Keep your current ${meta.verbIng.toLowerCase()} status.`,
+      icon: Layers,
+    },
+    bookmark: { label: 'Bookmark', hint: 'Carry over the title bookmark.', icon: Bookmark },
+    categories: {
+      label: 'Categories',
+      hint: 'Keep the title in your existing categories.',
+      icon: Folder,
+    },
+  };
 };
 
 export function MigrationTitleSummary({ manga, sourceName }: { manga: Manga; sourceName: string }) {
@@ -78,7 +89,8 @@ export function MigrationTitleSummary({ manga, sourceName }: { manga: Manga; sou
         </h2>
         <p className="mt-0.5 text-xs text-muted-foreground">
           {sourceName}
-          {manga.chapters > 0 && ` · ${manga.chapters} chapter${manga.chapters === 1 ? '' : 's'}`}
+          {manga.chapters > 0 &&
+            ` · ${manga.chapters} ${(manga.chapters === 1 ? metaOf(manga).unit : metaOf(manga).units).toLowerCase()}`}
         </p>
       </div>
     </div>
@@ -128,6 +140,7 @@ function MigrationToggle({
 }
 
 export function MigrationOptionsStage({
+  kind = 'manga',
   sources,
   selectedIds,
   options,
@@ -138,6 +151,7 @@ export function MigrationOptionsStage({
   onHideUnmatched,
   onApply,
 }: {
+  kind?: ContentKind;
   sources: SourceLabel[];
   selectedIds: string[];
   options: MigrationOptions;
@@ -148,6 +162,7 @@ export function MigrationOptionsStage({
   onHideUnmatched: (value: boolean) => void;
   onApply: () => void;
 }) {
+  const info = optionInfo(kind);
   const [filter, setFilter] = useState('');
   const selected = selectedIds.flatMap((id) => {
     const source = sources.find((source) => source.id === id);
@@ -188,13 +203,13 @@ export function MigrationOptionsStage({
         What to carry over
       </h2>
       <p className="mt-1 text-sm text-muted-foreground">
-        Your history and reading progress on the original are always kept.
+        Your history and progress on the original are always kept.
       </p>
       <div className="mt-4 overflow-hidden rounded-2xl border border-border/60 bg-surface/50">
         <fieldset className="grid sm:grid-cols-2 [&>button]:border-border/40 [&>button:not(:last-of-type)]:border-b sm:[&>button:nth-last-of-type(2)]:border-b-0 sm:[&>button:nth-of-type(odd)]:border-r">
           <legend className="sr-only">Data to carry over</legend>
-          {(Object.keys(optionInfo) as Array<keyof MigrationOptions>).map((key) => {
-            const { label, hint, icon: Icon } = optionInfo[key];
+          {(Object.keys(info) as Array<keyof MigrationOptions>).map((key) => {
+            const { label, hint, icon: Icon } = info[key];
             return (
               <MigrationToggle
                 key={key}
@@ -272,73 +287,79 @@ export function MigrationOptionsStage({
               {selected.length}
             </span>
           </h3>
-          <ul
-            ref={order.listRef}
-            onClickCapture={(event) => {
-              if (order.takeSuppressedClick() && event.detail > 0) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-            }}
-            className="space-y-1.5 p-2"
-          >
-            {selected.filter(matches).map((source) => {
-              const index = selected.findIndex((entry) => entry.id === source.id);
-              return (
-                <li
-                  key={source.id}
-                  data-drag-id={source.id}
-                  style={order.itemStyle(source.id)}
-                  className={`overflow-hidden rounded-xl border bg-background ${
-                    order.dragging === source.id
-                      ? 'border-primary/60 ring-1 ring-primary/30'
-                      : 'border-border/50'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    disabled={disabled}
-                    aria-pressed="true"
-                    aria-label={`Remove ${source.name} from selected sources`}
-                    onClick={() =>
-                      onSources(
-                        selected.filter((entry) => entry.id !== source.id).map((entry) => entry.id),
-                      )
-                    }
-                    aria-description="Hold and drag to reorder, or use arrow up and down. Click to remove."
-                    className="flex w-full cursor-grab touch-none select-none items-center gap-3 px-4 py-3 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:cursor-grabbing"
-                    onKeyDown={(event) => {
-                      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                      event.preventDefault();
-                      const target = selected[index + (event.key === 'ArrowUp' ? -1 : 1)];
-                      if (target) reorder(source.id, target.id);
-                    }}
-                    onPointerDown={(event) => {
-                      if (event.button !== 0 || disabled) return;
-                      event.preventDefault();
-                      event.currentTarget.focus();
-                      order.start(source.id, event);
-                    }}
+          {/* The box scrolls, not the list: a drag measures the list against it. */}
+          <div className={listBox(visibleIds.length)}>
+            <ul
+              ref={order.listRef}
+              onClickCapture={(event) => {
+                if (order.takeSuppressedClick() && event.detail > 0) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }}
+              className="space-y-1.5 p-2"
+            >
+              {selected.filter(matches).map((source) => {
+                const index = selected.findIndex((entry) => entry.id === source.id);
+                return (
+                  <li
+                    key={source.id}
+                    data-drag-id={source.id}
+                    style={order.itemStyle(source.id)}
+                    className={`overflow-hidden rounded-xl border bg-background ${
+                      order.dragging === source.id
+                        ? 'border-primary/60 ring-1 ring-primary/30'
+                        : 'border-border/50'
+                    }`}
                   >
-                    <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-xs font-medium text-muted-foreground">
-                      {order.dragging ? order.position(source.id) + 1 : index + 1}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block truncate text-sm font-medium">{source.name}</span>
-                      <span className="text-xs text-muted-foreground">
-                        {sourceLanguageName(source.lang)}
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-pressed="true"
+                      aria-label={`Remove ${source.name} from selected sources`}
+                      onClick={() =>
+                        onSources(
+                          selected
+                            .filter((entry) => entry.id !== source.id)
+                            .map((entry) => entry.id),
+                        )
+                      }
+                      aria-description="Hold and drag to reorder, or use arrow up and down. Click to remove."
+                      className="flex w-full cursor-grab touch-pan-y select-none items-center gap-3 px-4 py-3 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:cursor-grabbing"
+                      onKeyDown={(event) => {
+                        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                        event.preventDefault();
+                        const target = selected[index + (event.key === 'ArrowUp' ? -1 : 1)];
+                        if (target) reorder(source.id, target.id);
+                      }}
+                      onPointerDown={(event) => {
+                        if (event.button !== 0 || disabled) return;
+                        event.preventDefault();
+                        event.currentTarget.focus();
+                        order.start(source.id, event);
+                      }}
+                    >
+                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-xs font-medium text-muted-foreground">
+                        {order.dragging ? order.position(source.id) + 1 : index + 1}
                       </span>
-                    </span>
-                    <GripVertical
-                      size={18}
-                      aria-hidden="true"
-                      className="ml-auto shrink-0 text-muted-foreground"
-                    />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-medium">{source.name}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {sourceLanguageName(source.lang)}
+                        </span>
+                      </span>
+                      <GripVertical
+                        data-drag-grip
+                        size={18}
+                        aria-hidden="true"
+                        className="-my-3 -mr-4 ml-auto box-content shrink-0 touch-none px-4 py-3 text-muted-foreground"
+                      />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
           {!selected.length && (
             <div className="flex min-h-36 flex-col items-center justify-center gap-2 px-6 py-8 text-center">
               <Layers size={22} className="text-muted-foreground/50" />
@@ -372,7 +393,7 @@ export function MigrationOptionsStage({
               {available.length}
             </span>
           </h3>
-          <ul className="divide-y divide-border/40">
+          <ul className={`divide-y divide-border/40 ${listBox(available.filter(matches).length)}`}>
             {available.filter(matches).map((source) => (
               <li key={source.id}>
                 <button
@@ -502,12 +523,14 @@ function MigrationSearchCard({
 }
 
 function MigrationResultRail({
+  kind,
   source,
   rows,
   onChoose,
   onInspect,
   initialScroll,
 }: {
+  kind: ContentKind;
   source: SourceLabel;
   rows: Mangas[];
   onChoose: (item: Mangas) => void;
@@ -573,7 +596,7 @@ function MigrationResultRail({
         ref={rail}
         data-migration-result-source={source.id}
         tabIndex={0}
-        aria-label={`Manga results from ${source.name}`}
+        aria-label={`${KIND_META[kind].label} results from ${source.name}`}
         onScroll={updateEdges}
         className="flex snap-x snap-proximity gap-4 overflow-x-auto pb-3 focus-visible:outline-2 focus-visible:outline-primary"
       >
@@ -593,6 +616,7 @@ function MigrationResultRail({
 }
 
 export function MigrationMatchesStage({
+  kind,
   results,
   sources,
   status,
@@ -608,6 +632,7 @@ export function MigrationMatchesStage({
   onRetry,
   onResume,
 }: {
+  kind: ContentKind;
   results: Mangas[];
   sources: SourceLabel[];
   status: MigrationSearchStatus;
@@ -623,6 +648,7 @@ export function MigrationMatchesStage({
   onRetry: () => void;
   onResume: () => void;
 }) {
+  const label = KIND_META[kind].label.toLowerCase();
   const visible = results.filter((item) => sources.some((source) => source.id === item.source));
   return (
     <>
@@ -649,8 +675,8 @@ export function MigrationMatchesStage({
         <Search size={19} className="shrink-0 text-muted-foreground" />
         <input
           type="search"
-          aria-label="Search manga for migration"
-          placeholder="Search manga…"
+          aria-label={`Search ${label} for migration`}
+          placeholder={`Search ${label}…`}
           value={query}
           disabled={disabled}
           onChange={(event) => onQuery(event.target.value)}
@@ -691,6 +717,7 @@ export function MigrationMatchesStage({
               {rows.length ? (
                 <>
                   <MigrationResultRail
+                    kind={kind}
                     source={source}
                     rows={rows}
                     onChoose={onChoose}
@@ -721,7 +748,7 @@ export function MigrationMatchesStage({
                         This source could not be searched.
                       </>
                     ) : settled ? (
-                      'No matching manga found.'
+                      `No matching ${label} found.`
                     ) : status.state === 'searching' ? (
                       <>
                         <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
@@ -741,7 +768,7 @@ export function MigrationMatchesStage({
         <p className="mt-6 text-sm text-muted-foreground">
           {status.failed.length === status.sourceIds.length && status.failed.length
             ? 'Sources are unavailable. Retry or choose other sources.'
-            : 'No matching manga found. Try another title or change the selected sources.'}
+            : `No matching ${label} found. Try another title or change the selected sources.`}
         </p>
       )}
       {status.state !== 'searching' && (
@@ -808,6 +835,9 @@ export function MigrationReviewStage({
   linking?: boolean;
 }) {
   const saving = transfer.state === 'saving' || linking;
+  const meta = metaOf(manga);
+  const info = optionInfo(kindOf(manga));
+  const units = (count: number) => (count === 1 ? meta.unit : meta.units).toLowerCase();
   const thumbnail = details?.thumbnail_url || selected.thumbnail_url;
   if (transfer.state === 'success')
     return (
@@ -823,7 +853,7 @@ export function MigrationReviewStage({
           your library and its downloads were deleted. Its history and progress are retained.
         </p>
         <Button asChild className="mt-6 h-11">
-          <Link href={`/manga/${encodeURIComponent(transfer.targetId)}`}>
+          <Link href={titleHref({ id: transfer.targetId, kind: manga.kind })}>
             Open migrated title
             <ArrowRight size={16} className="ml-2" />
           </Link>
@@ -875,13 +905,11 @@ export function MigrationReviewStage({
             )}
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href={`/manga/${encodeURIComponent(manga.id)}`}>View original manga</Link>
+              <Link href={titleHref(manga)}>View original {meta.label.toLowerCase()}</Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link
-                href={`/discover/preview/${encodeURIComponent(selected.source)}/${encodeURIComponent(selected.id)}`}
-              >
-                View replacement manga
+              <Link href={meta.previewHref(selected.source, selected.id)}>
+                View replacement {meta.label.toLowerCase()}
               </Link>
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -904,7 +932,7 @@ export function MigrationReviewStage({
             </h3>
             <p className="mt-2 text-xs text-muted-foreground">{originalSource}</p>
             <p className="mt-1 text-xs text-muted-foreground">
-              {originalCount ?? manga.chapters} chapters
+              {originalCount ?? manga.chapters} {units(originalCount ?? manga.chapters)}
             </p>
           </div>
         </div>
@@ -929,7 +957,7 @@ export function MigrationReviewStage({
             <p className="mt-2 text-xs text-muted-foreground">{replacementSource}</p>
             {details && (
               <p className="mt-1 text-xs text-muted-foreground">
-                {details.chapters.length} chapters
+                {details.chapters.length} {units(details.chapters.length)}
               </p>
             )}
           </div>
@@ -941,7 +969,7 @@ export function MigrationReviewStage({
           className="mt-6 flex items-center gap-2 rounded-xl border border-border p-5 text-sm text-muted-foreground"
         >
           <Loader2 size={18} className="animate-spin motion-reduce:animate-none" />
-          Loading chapter comparison…
+          Loading {units(1)} comparison…
         </div>
       )}
       {preview === 'error' && (
@@ -957,11 +985,11 @@ export function MigrationReviewStage({
           <section className="mt-6 rounded-xl border border-border/60 p-4">
             <h3 className="text-sm font-semibold">Transfer summary</h3>
             <div className="mt-3 flex flex-wrap gap-2">
-              {(Object.keys(optionInfo) as Array<keyof MigrationOptions>)
+              {(Object.keys(info) as Array<keyof MigrationOptions>)
                 .filter((key) => options[key])
                 .map((key) => (
                   <span key={key} className="rounded-full bg-secondary px-3 py-1 text-xs">
-                    {optionInfo[key].label}
+                    {info[key].label}
                   </span>
                 ))}
               {!Object.values(options).some(Boolean) && (
@@ -973,16 +1001,17 @@ export function MigrationReviewStage({
             {options.read && (
               <p className="mt-3 text-xs text-muted-foreground">
                 {originalReadCount === 0
-                  ? "You haven't finished any chapters of the original yet, so there is no completed progress to carry over."
-                  : `${matchedCount} replacement chapter${matchedCount === 1 ? '' : 's'} will keep completed progress from ${originalReadCount} read chapter${originalReadCount === 1 ? '' : 's'}. Chapters absent from the replacement are skipped.`}
+                  ? `You haven't finished any ${units(0)} of the original yet, so there is no completed progress to carry over.`
+                  : `${matchedCount} replacement ${units(matchedCount)} will keep completed progress from ${originalReadCount} ${meta.pastVerb.toLowerCase()} ${units(originalReadCount)}. ${meta.units} absent from the replacement are skipped.`}
               </p>
             )}
             {(originalCount ?? manga.chapters) > details.chapters.length && (
               <p className="mt-2 text-xs text-muted-foreground">
                 The replacement lists {(originalCount ?? manga.chapters) - details.chapters.length}{' '}
-                fewer chapter
-                {(originalCount ?? manga.chapters) - details.chapters.length === 1 ? '' : 's'} than
-                the original. Different scanlation groups and split chapters often account for this.
+                fewer {units((originalCount ?? manga.chapters) - details.chapters.length)} than the
+                original.
+                {meta.showMangaCredits &&
+                  ' Different scanlation groups and split chapters often account for this.'}
               </p>
             )}
           </section>
@@ -1014,7 +1043,7 @@ export function MigrationReviewStage({
                 variant="outline"
                 disabled={saving || preview !== 'ready'}
                 onClick={onLink}
-                title="Keep this title, and read chapters it lacks from this source"
+                title={`Keep this title, and ${meta.verb.toLowerCase()} ${units(0)} it lacks from this source`}
                 className="h-11 w-full gap-2 sm:w-auto"
               >
                 {linking ? (

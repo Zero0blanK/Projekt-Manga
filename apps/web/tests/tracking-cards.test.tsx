@@ -104,6 +104,6 @@ it('gives connected trackers a card on the artwork, and the rest a compact two-c
   expect(within(kitsu).getByText('Not connected')).toBeInTheDocument();
   expect(within(kitsu).getByRole('link', { name: 'Connect Kitsu' })).toHaveAttribute(
     'href',
-    '/settings#account',
+    '/settings#sync',
   );
 });

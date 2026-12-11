@@ -1007,7 +1007,7 @@ describe('trackerService.pushScoreIfLinked', () => {
 });
 
 describe('trackerService.pollExternalChanges — score last-write-wins', () => {
-  it('pulls the remote score (normalized from scoreRaw) alongside status when the tracker changed more recently', async () => {
+  it('pulls the remote score alongside status when the tracker changed more recently', async () => {
     prismaMock.tracker_link.findMany.mockResolvedValueOnce([
       {
         id: 'link-1',
@@ -1030,7 +1030,7 @@ describe('trackerService.pollExternalChanges — score last-write-wins', () => {
             mediaListEntry: {
               status: 'COMPLETED',
               progress: 0,
-              scoreRaw: 92,
+              score: 92,
               updatedAt: remoteUpdatedAt,
             },
           },

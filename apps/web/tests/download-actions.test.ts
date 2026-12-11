@@ -29,7 +29,7 @@ describe('removeFailedDownloads', () => {
     expect(cancelDownload.mock.calls).toEqual([['one'], ['two']]);
     expect(onDone).toHaveBeenCalledOnce();
     expect(toast).toHaveBeenCalledWith({
-      description: 'Removed 1 of 2 failed downloads. Refresh and retry the rest.',
+      description: 'Removed 1 of 2 failed downloads. Try the rest again.',
     });
   });
 

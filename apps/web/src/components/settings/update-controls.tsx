@@ -98,7 +98,8 @@ export function UpdateControls() {
     } catch (error) {
       toast({
         variant: 'destructive',
-        description: error instanceof Error ? error.message : 'Update action failed. Try again.',
+        description: 'The update failed. Try again.',
+        copyText: error instanceof Error ? error.message : undefined,
       });
     } finally {
       setBusy(false);

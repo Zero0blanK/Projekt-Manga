@@ -28,7 +28,7 @@
         },
         {
           "type": "added",
-          "text": "Aya, a navy and cyan theme taken from the app icon"
+          "text": "Aya, a navy and cyan theme taken from the app icon, in the Classic, Frost and Ink styles"
         },
         {
           "type": "added",
@@ -56,7 +56,11 @@
         },
         {
           "type": "added",
-          "text": "Year in manga: covers on the story slides, the summary and the saved card, and a reading calendar of the year"
+          "text": "Year in manga: a story laid out like manga pages, with slanted panels of your covers and Aya as your kind of reader, covers on the saved card, and a reading calendar of the year"
+        },
+        {
+          "type": "added",
+          "text": "Year in manga, month by month: pick a month from its bars to see a calendar of that month's covers and how it compares with the one before, with its own story and image to save"
         },
         {
           "type": "added",
@@ -100,6 +104,10 @@
         },
         {
           "type": "improved",
+          "text": "Migration: source lists longer than 15 scroll in their own box, so the rest of the page stays in reach"
+        },
+        {
+          "type": "improved",
           "text": "Library and download updates reconnect by themselves after the server restarts or the connection drops"
         },
         {
@@ -120,7 +128,7 @@
         },
         {
           "type": "changed",
-          "text": "Aya is the default theme and her cyan the default accent on dark themes. A theme or accent you picked stays"
+          "text": "Aya is the default theme in every interface style, and her cyan the default accent on Classic's dark themes. A theme or accent you picked stays"
         },
         {
           "type": "changed",
@@ -156,6 +164,30 @@
         },
         {
           "type": "fixed",
+          "text": "The Unread filter on title pages shows a crossed-out eye instead of a dot in a circle"
+        },
+        {
+          "type": "fixed",
+          "text": "Linking a title to AniList failed with \"Request failed with status code 400\""
+        },
+        {
+          "type": "fixed",
+          "text": "Connecting a tracker in the desktop app ended in a redirect loop or left its button waiting after the sign-in was done, and the Connect buttons on title pages opened Profile instead of Sync & Trackers"
+        },
+        {
+          "type": "improved",
+          "text": "Searching a tracker to link a title shows each result's cover, type, year, status and number of chapters, or the latest chapter out while a series is still running"
+        },
+        {
+          "type": "improved",
+          "text": "Cloudflare checks stay in the background: their window no longer opens by itself, and one that needs a click is mentioned only while you use that source"
+        },
+        {
+          "type": "improved",
+          "text": "Notifications at the bottom of the window stack, newest in front, and open out when you point at them. Error messages are shorter, and only unexpected errors have a Copy button"
+        },
+        {
+          "type": "fixed",
           "text": "The automatic library update could check only the first 60 titles when the library was still loading"
         },
         {
@@ -173,6 +205,10 @@
         {
           "type": "fixed",
           "text": "Sync could skip some changes from another device"
+        },
+        {
+          "type": "fixed",
+          "text": "Migrate a source forgot the sources and the data to carry over after each run, and editing one title's source list dropped that title's own source from the saved list"
         },
         {
           "type": "fixed",

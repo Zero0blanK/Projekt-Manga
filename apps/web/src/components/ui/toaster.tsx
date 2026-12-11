@@ -1,7 +1,14 @@
 'use client';
 
-import { isValidElement, useEffect, useRef, useState, type ReactNode } from 'react';
-import { AlertTriangle, Check, Copy } from 'lucide-react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from 'react';
+import { Check, CircleAlert, Copy } from 'lucide-react';
 
 import {
   Toast,
@@ -12,14 +19,6 @@ import {
   ToastViewport,
 } from '@/components/ui/toast';
 import { useToast } from '@/hooks/use-toast';
-
-function extractText(node: ReactNode): string {
-  if (node == null || typeof node === 'boolean') return '';
-  if (typeof node === 'string' || typeof node === 'number') return String(node);
-  if (Array.isArray(node)) return node.map(extractText).join('');
-  if (isValidElement<{ children?: ReactNode }>(node)) return extractText(node.props.children);
-  return '';
-}
 
 async function writeClipboardText(text: string): Promise<boolean> {
   try {
@@ -53,8 +52,6 @@ function CopyErrorButton({ text }: { text: string }) {
     };
   }, []);
 
-  if (!text) return null;
-
   const handleCopy = async () => {
     if (!(await writeClipboardText(text))) return;
     setCopied(true);
@@ -68,7 +65,7 @@ function CopyErrorButton({ text }: { text: string }) {
       onClick={() => void handleCopy()}
       aria-label={copied ? 'Error copied' : 'Copy error'}
       title={copied ? 'Copied' : 'Copy error'}
-      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-destructive-foreground/25 bg-destructive-foreground/10 px-2 text-[11px] font-medium text-destructive-foreground transition hover:bg-destructive-foreground/20 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-destructive-foreground/60"
+      className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 text-[11px] font-medium transition hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
     >
       {copied ? (
         <Check className="h-3 w-3" aria-hidden="true" />
@@ -80,35 +77,86 @@ function CopyErrorButton({ text }: { text: string }) {
   );
 }
 
+/** Space between toasts while the stack is open; styles.css bridges it for the pointer. */
+const GAP = 8;
+
+/** Tells the stack how tall this toast's content is, so older ones open out above it. */
+function ToastBody({
+  id,
+  onHeight,
+  children,
+}: {
+  id: string;
+  onHeight: (id: string, height: number) => void;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const body = ref.current;
+    if (!body) return;
+    // Plus the toast's own padding and border.
+    const measure = () => onHeight(id, body.offsetHeight + 26);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [id, onHeight]);
+  return (
+    <div ref={ref} data-toast-body className="flex items-center justify-between gap-3">
+      {children}
+    </div>
+  );
+}
+
+/** Newest in front, older ones peeking out behind it; pointing at them opens the stack. */
 export function Toaster() {
   const { toasts } = useToast();
+  const [heights, setHeights] = useState<Record<string, number>>({});
+  const onHeight = useCallback(
+    (id: string, height: number) =>
+      setHeights((current) => (current[id] === height ? current : { ...current, [id]: height })),
+    [],
+  );
+  const open = toasts.filter((toast) => toast.open);
   const hasOpenToasts = toasts.some((toast) => toast.open);
 
   return (
     // Reset Radix's paused timer state when the last open toast closes.
     <ToastProvider key={hasOpenToasts ? 'active' : 'idle'} duration={5000}>
-      {toasts.map(function ({ id, title, description, action, variant, ...props }) {
-        const errorCopyText =
-          variant === 'destructive'
-            ? [extractText(title).trim(), extractText(description).trim()]
-                .filter(Boolean)
-                .join(': ')
-            : '';
+      {toasts.map(function ({ id, title, description, action, variant, copyText, ...props }, at) {
+        // Only open ones hold a place, so the rest close up while one leaves.
+        const newer = toasts.slice(0, at).filter((toast) => toast.open);
+        const style = {
+          '--index': newer.length,
+          '--offset': `${newer.reduce((sum, toast) => sum + (heights[toast.id] ?? 0) + GAP, 0)}px`,
+          '--height': heights[id] ? `${heights[id]}px` : 'auto',
+          '--front-height': heights[open[0]?.id] ? `${heights[open[0].id]}px` : 'auto',
+          zIndex: toasts.length - at,
+        } as CSSProperties;
         return (
-          <Toast key={id} variant={variant} {...props}>
-            <div className="flex min-w-0 items-start gap-2.5">
-              {variant === 'destructive' && (
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-destructive-foreground" />
-              )}
-              <div className="grid min-w-0 gap-0.5">
-                {title && <ToastTitle>{title}</ToastTitle>}
-                {description && <ToastDescription>{description}</ToastDescription>}
+          <Toast
+            key={id}
+            variant={variant}
+            {...props}
+            data-front={newer.length === 0}
+            style={style}
+          >
+            <ToastBody id={id} onHeight={onHeight}>
+              <div className="flex min-w-0 items-start gap-2.5">
+                {variant === 'destructive' && (
+                  <CircleAlert className="h-4 w-4 shrink-0 text-destructive" aria-hidden />
+                )}
+                <div className="grid min-w-0 gap-0.5">
+                  {title && <ToastTitle>{title}</ToastTitle>}
+                  {description && <ToastDescription>{description}</ToastDescription>}
+                </div>
               </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {variant === 'destructive' && <CopyErrorButton text={errorCopyText} />}
-              {action}
-            </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {copyText && <CopyErrorButton text={copyText} />}
+                {action}
+              </div>
+            </ToastBody>
             <ToastClose />
           </Toast>
         );

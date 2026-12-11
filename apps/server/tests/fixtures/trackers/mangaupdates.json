@@ -3,7 +3,10 @@
   "login": {
     "status": "success",
     "reason": "Successfully logged in",
-    "context": { "session_token": "mu-session", "uid": 777 }
+    "context": {
+      "session_token": "mu-session",
+      "uid": 777
+    }
   },
   "search": {
     "total_hits": 2,
@@ -19,22 +22,40 @@
               "original": "https://cdn.mangaupdates.com/image/i1.jpg",
               "thumb": "https://cdn.mangaupdates.com/image/thumb/i1.jpg"
             }
-          }
+          },
+          "type": "Manga",
+          "year": "1989"
         },
         "hit_title": "Berserk"
       },
       {
-        "record": { "series_id": 12345, "title": "No Cover", "image": { "url": null } },
+        "record": {
+          "series_id": 12345,
+          "title": "No Cover",
+          "image": {
+            "url": null
+          }
+        },
         "hit_title": "No Cover"
       }
     ]
   },
   "listEntry": {
-    "series": { "id": 55099564912, "title": "Berserk" },
+    "series": {
+      "id": 55099564912,
+      "title": "Berserk"
+    },
     "list_id": 4,
-    "status": { "volume": 3, "chapter": 120 },
+    "status": {
+      "volume": 3,
+      "chapter": 120
+    },
     "priority": 0,
-    "time_added": { "timestamp": 1700000000 }
+    "time_added": {
+      "timestamp": 1700000000
+    }
   },
-  "rating": { "rating": 8.5 }
+  "rating": {
+    "rating": 8.5
+  }
 }

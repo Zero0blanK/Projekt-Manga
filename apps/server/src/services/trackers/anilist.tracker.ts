@@ -142,6 +142,12 @@ const searchMedia = async (
         id: number;
         title: { romaji: string; english: string | null };
         coverImage: { medium: string | null };
+        format?: string | null;
+        status?: string | null;
+        chapters?: number | null;
+        episodes?: number | null;
+        startDate?: { year: number | null } | null;
+        nextAiringEpisode?: { episode: number } | null;
       }[];
     };
   }>(
@@ -152,6 +158,9 @@ const searchMedia = async (
           id
           title { romaji english }
           coverImage { medium }
+          format status chapters episodes
+          startDate { year }
+          nextAiringEpisode { episode }
         }
       }
     }`,
@@ -162,6 +171,11 @@ const searchMedia = async (
     tracker_media_id: String(m.id),
     title: m.title.english || m.title.romaji,
     cover_image_url: m.coverImage?.medium ?? null,
+    format: m.format,
+    status: m.status,
+    start_year: m.startDate?.year,
+    total_units: kind === 'anime' ? m.episodes : m.chapters,
+    latest_unit: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : undefined,
   }));
 };
 
@@ -175,7 +189,7 @@ const getProgress = async (
       mediaListEntry: {
         status: string;
         progress: number;
-        scoreRaw: number;
+        score: number;
         updatedAt: number | null;
       } | null;
     };
@@ -183,7 +197,7 @@ const getProgress = async (
     accessToken,
     `query ($id: Int, $type: MediaType) {
       Media(id: $id, type: $type) {
-        mediaListEntry { status progress scoreRaw updatedAt }
+        mediaListEntry { status progress score(format: POINT_100) updatedAt }
       }
     }`,
     { id: Number(mediaId), type: mediaTypeOf(kind) },
@@ -196,9 +210,8 @@ const getProgress = async (
   return {
     status: entry.status,
     progress: entry.progress,
-    // scoreRaw is always the 0-100 point scale regardless of the account's own display
-    // format (POINT_10, POINT_5, ...) — no per-account format lookup/conversion needed.
-    score: entry.scoreRaw > 0 ? entry.scoreRaw : null,
+    // Asked for as POINT_100, so the account's own display format doesn't matter.
+    score: entry.score > 0 ? Math.round(entry.score) : null,
     // AniList's updatedAt is unix seconds, not milliseconds.
     updated_at: entry.updatedAt ? new Date(entry.updatedAt * 1000) : null,
   };

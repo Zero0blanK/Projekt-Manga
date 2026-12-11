@@ -7,9 +7,10 @@ import {
   searchSourceMangaPage,
   type PublicUser,
 } from '@projekt-manga/api-client';
-import type { Mangas } from '@projekt-manga/types';
+import type { ContentKind, Mangas } from '@projekt-manga/types';
 import type { Manga } from './manga-data';
 import type { ShelfStatus } from './app-store';
+import { KIND_META } from './content-kinds';
 import { queryClient, queryKeys } from './query-client';
 import { scheduleSourceSearch } from './source-search-queue';
 import { migrationReadTargets, type MigrationOptions } from './migration-state';
@@ -43,10 +44,9 @@ export interface BulkMigrationState {
   /** The account the work belongs to; another account starts over. */
   owner: string;
   stage: BulkStage;
+  /** What is being moved: manga only goes to manga sources, anime to anime ones. */
+  kind: ContentKind;
   from: string;
-  /** Null until the reader changes it: the page then starts from the migration order. */
-  order: string[] | null;
-  options: MigrationOptions | null;
   rows: BulkRow[];
 }
 
@@ -61,9 +61,8 @@ export interface LibrarySnapshot {
 const initial = (owner: string): BulkMigrationState => ({
   owner,
   stage: 'choose',
+  kind: 'manga',
   from: '',
-  order: null,
-  options: null,
   rows: [],
 });
 
@@ -99,7 +98,12 @@ function restore(owner: string): BulkMigrationState {
       search: row.search === 'waiting' || row.search === 'searching' ? 'missing' : row.search,
       run: row.run.state === 'running' ? { state: 'idle' } : row.run,
     }));
-    return { ...saved, rows, stage: saved.stage === 'running' ? 'finished' : saved.stage };
+    return {
+      ...initial(owner),
+      ...saved,
+      rows,
+      stage: saved.stage === 'running' ? 'finished' : saved.stage,
+    };
   } catch {
     return initial(owner);
   }
@@ -153,6 +157,7 @@ function showProgress() {
     description: createElement(BulkMigrationProgress, {
       done: progress.done,
       total: progress.total,
+      kind: state.kind,
     }),
     duration: Infinity,
   };
@@ -205,15 +210,9 @@ const searchSource = (signal: AbortSignal) => {
 
 export const bulkMigration = {
   /** Picks the source to move titles from and goes on to choosing where to. */
-  chooseSource(from: string) {
+  chooseSource(from: string, kind: ContentKind) {
     ownState();
-    set({ from, stage: 'targets' });
-  },
-  setOrder(order: string[]) {
-    set({ order });
-  },
-  setOptions(options: MigrationOptions) {
-    set({ options });
+    set({ from, kind, stage: 'targets' });
   },
   backToSources() {
     controller?.abort();
@@ -289,7 +288,9 @@ export const bulkMigration = {
       if (!match) continue;
       const checkpoint = checkpoints.get(manga.id) ?? newMigrationCheckpoint();
       checkpoints.set(manga.id, checkpoint);
-      updateRow(manga.id, { run: { state: 'running', label: 'Loading chapters…' } });
+      updateRow(manga.id, {
+        run: { state: 'running', label: `Loading ${KIND_META[state.kind].units.toLowerCase()}…` },
+      });
       try {
         const [details, original] = await Promise.all([
           getSourceMangaDetails(match.sourceId, match.slug),

@@ -1,16 +1,7 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import {
-  Bookmark,
-  CheckCheck,
-  CircleDot,
-  Download,
-  LayoutGrid,
-  List,
-  Search,
-  X,
-} from 'lucide-react';
+import { Bookmark, CheckCheck, Download, EyeOff, LayoutGrid, List, Search, X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /** The chapter-list status filters, shared by library titles and source previews. */
@@ -18,7 +9,7 @@ export const STATUS_FILTERS = ['All', 'Unread', 'Read', 'Downloaded', 'Bookmarke
 export type StatusFilter = (typeof STATUS_FILTERS)[number];
 
 const STATUS_ICONS = {
-  Unread: CircleDot,
+  Unread: EyeOff,
   Read: CheckCheck,
   Downloaded: Download,
   Bookmarked: Bookmark,

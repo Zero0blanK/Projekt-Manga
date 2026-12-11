@@ -9,6 +9,7 @@ import type {
   TrackerRefreshResult,
   TrackerTokens,
 } from './tracker.interface.js';
+import { yearOf } from './tracker.interface.js';
 
 /**
  * Shikimori: standard OAuth2 authorization-code flow (no PKCE) with short-lived access
@@ -32,6 +33,12 @@ export interface ShikimoriTitle {
   name: string;
   russian?: string | null;
   poster?: { previewUrl?: string | null } | null;
+  kind?: string | null;
+  status?: string | null;
+  airedOn?: { year?: number | null } | null;
+  chapters?: number;
+  episodes?: number;
+  episodesAired?: number;
 }
 
 export interface ShikimoriUserRate {
@@ -214,6 +221,12 @@ export function mapShikimoriSearch(data: ShikimoriTitle[]): TrackerMediaSearchRe
     title: m.name || m.russian || m.id,
     // GraphQL poster URLs are absolute; a title without a poster has none.
     cover_image_url: m.poster?.previewUrl || null,
+    format: m.kind,
+    status: m.status,
+    start_year: m.airedOn?.year,
+    // 0 while the total is unknown.
+    total_units: m.chapters || m.episodes || undefined,
+    latest_unit: m.episodesAired || undefined,
   }));
 }
 
@@ -281,7 +294,8 @@ const searchMedia = async (
   const data = await graphql<Record<string, ShikimoriTitle[]>>(
     accessToken,
     `query ($search: String!) { ${field}(search: $search, limit: 10) {
-      id name russian poster { previewUrl } } }`,
+      id name russian poster { previewUrl }
+      kind status airedOn { year } ${kind === 'anime' ? 'episodes episodesAired' : 'chapters'} } }`,
     { search: query },
   );
   return mapShikimoriSearch(data[field]);

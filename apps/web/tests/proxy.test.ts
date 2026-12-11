@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { proxy } from '@/proxy';
 
-const call = (url: string) => proxy(new NextRequest(url));
+const call = (url: string) => proxy(new NextRequest(url, { headers: { host: new URL(url).host } }));
 
 describe('proxy', () => {
   afterEach(() => vi.unstubAllEnvs());
@@ -14,6 +14,17 @@ describe('proxy', () => {
     expect(res.headers.get('location')).toBe(
       'http://projektmanga.localhost:47811/api/trackers/shikimori/callback?code=c&state=s',
     );
+  });
+
+  it('does not bounce the app host back to itself while Next reports it as localhost', () => {
+    vi.stubEnv('PROJEKT_MANGA_API_PORT', '5123');
+    // What the desktop app's web server, bound to 127.0.0.1, is handed for its own host.
+    const res = proxy(
+      new NextRequest('http://127.0.0.1:47811/api/trackers/anilist/callback', {
+        headers: { host: 'projektmanga.localhost:47811' },
+      }),
+    );
+    expect(res.headers.get('location')).toBeNull();
   });
 
   it('proxies everything else, and leaves dev (no API port) alone', () => {

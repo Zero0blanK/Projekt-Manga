@@ -11,6 +11,7 @@ import {
 import type { MangaDetails, Mangas } from '@projekt-manga/types';
 import type { Manga } from '@/lib/manga-data';
 import type { FoundTitle } from '@/lib/title-match';
+import { metaOf } from '@/lib/content-kinds';
 import { Cover } from '@/components/cover';
 import { Button } from '@/components/ui/button';
 import {
@@ -161,7 +162,7 @@ export function MatchDialog({
                     )}
                     <dt className="text-muted-foreground">Status</dt>
                     <dd className="capitalize">{shown.value.status.toLowerCase() || 'unknown'}</dd>
-                    <dt className="text-muted-foreground">Chapters</dt>
+                    <dt className="text-muted-foreground">{metaOf(manga).units}</dt>
                     <dd>
                       {chapters.length}
                       {latest > 0 && ` · up to ${latest}`}

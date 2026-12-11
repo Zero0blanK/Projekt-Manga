@@ -85,25 +85,33 @@ describe('passing a source check in the background', () => {
     fail('/source/other/catalogue', 'NETWORK_ERROR');
     await waitFor(() => expect(getSourceCheck('manhuaus').status).toBe('passed'));
     expect(openBrowser).toHaveBeenCalledTimes(1);
-    expect(openBrowser).toHaveBeenCalledWith('manhuaus', { closeWhenPassed: true });
+    expect(openBrowser).toHaveBeenCalledWith('manhuaus', { closeWhenPassed: true, show: false });
   });
 
-  it('announces a check once when a remount joins it from another way in', async () => {
+  it('says nothing in the background, and once when a title of the source is open', async () => {
     const { toast } = await import('@/hooks/use-toast');
     vi.mocked(toast).mockClear();
     let finish: (value: typeof passed) => void = () => undefined;
+    const { unmount } = render(<SourceChallengeAutoOpen />);
+    openBrowser.mockResolvedValueOnce(notPassed);
+    fail('/source/elsewhere/catalogue');
+    await waitFor(() => expect(getSourceCheck('elsewhere').status).toBe('failed'));
+    await act(async () => undefined);
+    expect(toast).not.toHaveBeenCalled();
+
+    window.history.pushState({}, '', '/discover/preview/manhuaus/x');
     openBrowser.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
-    const first = render(<SourceChallengeAutoOpen />);
-    fail('/source/manhuaus/catalogue');
-    await waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(1));
+    fail('/source/manhuaus/manga/x');
+    await waitFor(() => expect(openBrowser).toHaveBeenCalledTimes(2));
     // Development mounts twice: the second mount's listener meets the same check.
-    first.unmount();
+    unmount();
     render(<SourceChallengeAutoOpen />);
     fail('/source/manhuaus/catalogue');
-    finish(passed);
-    await waitFor(() => expect(getSourceCheck('manhuaus').status).toBe('passed'));
+    finish(notPassed);
+    await waitFor(() => expect(getSourceCheck('manhuaus').status).toBe('failed'));
     await act(async () => undefined);
     expect(toast).toHaveBeenCalledTimes(1);
+    window.history.pushState({}, '', '/');
   });
 
   it('checks again when the clearance runs out later, not just once per run', async () => {
@@ -166,7 +174,10 @@ describe('passing a source check in the background', () => {
     ];
     render(<SourceChallengeAutoOpen />);
     await waitFor(() =>
-      expect(openBrowser).toHaveBeenCalledWith('quiet-source', { closeWhenPassed: true }),
+      expect(openBrowser).toHaveBeenCalledWith('quiet-source', {
+        closeWhenPassed: true,
+        show: false,
+      }),
     );
     expect(openBrowser).toHaveBeenCalledTimes(1);
   });
@@ -210,10 +221,13 @@ describe('the notice where a source asked for a check', () => {
   it('offers to try again when the check failed', async () => {
     openBrowser.mockResolvedValueOnce(notPassed).mockResolvedValueOnce(passed);
     render(<SourceChallengeNotice sourceId="manhuaus" sourceName="Manhuaus" />);
-    const retry = await screen.findByRole('button', { name: 'Try again' });
-    expect(screen.getByText('The window closed before the check was passed.')).toBeInTheDocument();
+    const retry = await screen.findByRole('button', { name: 'Open the check' });
+    expect(screen.getByText('The window closed before the check passed.')).toBeInTheDocument();
 
     await act(async () => fireEvent.click(retry));
-    expect(openBrowser).toHaveBeenCalledTimes(2);
+    expect(openBrowser).toHaveBeenLastCalledWith('manhuaus', {
+      closeWhenPassed: true,
+      show: true,
+    });
   });
 });

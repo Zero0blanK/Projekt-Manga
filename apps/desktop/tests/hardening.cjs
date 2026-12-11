@@ -340,7 +340,7 @@ test('source.openBrowser validates its argument before opening anything', async 
   });
   assert.equal(result.success, true);
   assert.deepEqual(calls, [
-    { name: 'openSourceBrowser', args: ['manga-site.en', { closeWhenPassed: false }] },
+    { name: 'openSourceBrowser', args: ['manga-site.en', { closeWhenPassed: false, show: false }] },
   ]);
 });
 
@@ -807,11 +807,15 @@ test('a source window the app opened by itself may close once the site shows pas
   assert.deepEqual(policy.parseOpenBrowserArgs({ sourceId: 'manhuaus' }), {
     sourceId: 'manhuaus',
     closeWhenPassed: false,
+    show: false,
   });
   assert.deepEqual(policy.parseOpenBrowserArgs({ sourceId: 'manhuaus', closeWhenPassed: true }), {
     sourceId: 'manhuaus',
     closeWhenPassed: true,
+    show: false,
   });
+  assert.equal(policy.parseOpenBrowserArgs({ sourceId: 'manhuaus', show: true }).show, true);
+  assert.throws(() => policy.parseOpenBrowserArgs({ sourceId: 'manhuaus', show: 'yes' }));
   assert.throws(() =>
     policy.parseOpenBrowserArgs({ sourceId: 'manhuaus', closeWhenPassed: 'yes' }),
   );

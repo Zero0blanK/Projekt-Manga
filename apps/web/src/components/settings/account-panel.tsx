@@ -13,6 +13,7 @@ import { ApiError } from '@projekt-manga/api-client';
 import { useSetting } from '@/lib/app-store';
 import { useMangaLibrary } from '@/lib/library-store';
 import { useCurrentUser, sessionActions } from '@/lib/session-resource';
+import { AyaAvatar } from '@/components/floating-nav';
 import { Panel, Field, Group, TextInput, ActionButton } from '@/components/settings/field-controls';
 import { Cloud, HardDrive, LogOut, ShieldCheck } from 'lucide-react';
 import {
@@ -373,18 +374,12 @@ export function AccountPanel() {
   const { manga } = useMangaLibrary();
   const { user, loading: userLoading } = useCurrentUser();
   const resolvedName = user?.display_name || displayName.trim() || 'Reader';
-  const initial = (user?.display_name || displayName).trim().charAt(0).toUpperCase() || 'M';
 
   return (
     <div className="space-y-6">
       <Panel title="Profile" subtitle="Your identity, library count, and account sync">
         <div className="flex flex-wrap items-center gap-4 pb-1">
-          <div
-            aria-hidden
-            className="grid h-14 w-14 shrink-0 place-items-center rounded-full bg-gradient-primary text-xl font-bold text-primary-foreground ring-2 ring-primary/20"
-          >
-            {initial}
-          </div>
+          <AyaAvatar size={50} className="shrink-0" />
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <div className="truncate text-lg font-semibold leading-tight text-foreground">

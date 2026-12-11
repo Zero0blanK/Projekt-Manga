@@ -17,8 +17,9 @@ import { ChangelogPanel } from '@/components/settings/changelog-panel';
 import { SyncPanel } from '@/components/settings/sync-panel';
 import { LibraryPanel } from '@/components/settings/library-panel';
 
+/** The part before any `?`: a tracker sign-in comes back to `#sync?tracker_connected=…`. */
 function sectionFromHash(): SectionId | null {
-  const id = window.location.hash.replace(/^#/, '');
+  const id = window.location.hash.replace(/^#/, '').split('?')[0];
   return (SECTION_IDS as readonly string[]).includes(id) ? (id as SectionId) : null;
 }
 
@@ -113,12 +114,14 @@ export function SettingsPageClient() {
       if (section) setActive(section);
     };
     sync();
+    // The router calls pushState inside an insertion effect, where React forbids state updates.
+    const syncSoon = () => queueMicrotask(sync);
     const navigation = (window as Window & { navigation?: EventTarget }).navigation;
     window.addEventListener('hashchange', sync);
-    navigation?.addEventListener('currententrychange', sync);
+    navigation?.addEventListener('currententrychange', syncSoon);
     return () => {
       window.removeEventListener('hashchange', sync);
-      navigation?.removeEventListener('currententrychange', sync);
+      navigation?.removeEventListener('currententrychange', syncSoon);
     };
   }, []);
 

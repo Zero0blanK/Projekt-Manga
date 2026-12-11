@@ -43,7 +43,7 @@ describe('bulk migration', () => {
   });
 
   it('keeps matches in shared state, with progress, and lets missing ones be chosen or skipped', async () => {
-    bulkMigration.chooseSource('old');
+    bulkMigration.chooseSource('old', 'manga');
     await bulkMigration.findMatches([title('1', 'Found'), title('2', 'Missing')], ['a', 'b']);
     // Read through a fresh hook, as a page opened again later would.
     const { result } = renderHook(() => useBulkMigration());
@@ -71,7 +71,7 @@ describe('bulk migration', () => {
 
   it('migrates only the included titles and reports the outcome', async () => {
     migrateTitle.mockResolvedValue({ state: 'done', targetId: 'new' });
-    bulkMigration.chooseSource('old');
+    bulkMigration.chooseSource('old', 'manga');
     await bulkMigration.findMatches([title('1', 'Found'), title('2', 'Missing')], ['b']);
     const refresh = vi.fn();
     await bulkMigration.migrate(

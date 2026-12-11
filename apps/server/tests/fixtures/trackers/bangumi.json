@@ -8,7 +8,11 @@
     "refresh_token": "bgm-refresh",
     "user_id": 99
   },
-  "me": { "id": 99, "username": "reader", "nickname": "Reader" },
+  "me": {
+    "id": 99,
+    "username": "reader",
+    "nickname": "Reader"
+  },
   "search": {
     "total": 2,
     "limit": 10,
@@ -22,9 +26,18 @@
         "images": {
           "small": "https://lain.bgm.tv/pic/cover/s/8000.jpg",
           "common": "https://lain.bgm.tv/pic/cover/c/8000.jpg"
-        }
+        },
+        "platform": "漫画",
+        "date": "1990-11-26",
+        "eps": 364
       },
-      { "id": 8001, "type": 1, "name": "No CN Title", "name_cn": "", "images": null }
+      {
+        "id": 8001,
+        "type": 1,
+        "name": "No CN Title",
+        "name_cn": "",
+        "images": null
+      }
     ]
   },
   "collection": {

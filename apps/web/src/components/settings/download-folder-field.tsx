@@ -56,8 +56,7 @@ export function DownloadFolderField() {
       })
       .catch(() =>
         toast({
-          description:
-            "Couldn't update the download folder — check the path exists and is writable.",
+          description: "Can't use that folder. Check that it exists and is writable.",
         }),
       )
       .finally(() => setBusy(false));

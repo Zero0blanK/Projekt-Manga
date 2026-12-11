@@ -82,7 +82,7 @@ const getAuthorizeUrl = async (req: Request, res: Response, next: NextFunction) 
  */
 const handleCallback = async (req: Request, res: Response) => {
   const { tracker } = req.params as { tracker: string };
-  const redirectBase = `${clientUrl()}/settings#account`;
+  const redirectBase = `${clientUrl()}/settings#sync`;
 
   if (!req.user) {
     return res.redirect(

@@ -47,9 +47,9 @@ your browser. Your library stays on your machine.
 ## Appearance
 
 Three interface styles, each with its own themes, and an accent colour that works with all of
-them (Settings › Appearance): **Classic** (Dark, Dim, Midnight, Light, Paper), **Frost**
-(Original, Dark, Midnight, Warm, Light) and **Ink** (Paper, Blueprint, Night). Each style can
-also follow your system's light or dark mode.
+them (Settings › Appearance): **Classic** (Aya, Dark, Dim, Midnight, Light, Paper), **Frost**
+(Aya, Original, Dark, Midnight, Warm, Light) and **Ink** (Aya, Paper, Blueprint, Night). Each
+style can also follow your system's light or dark mode.
 
 ![Every style and theme, one after another](./.github/assets/screenshots/appearances.gif)
 

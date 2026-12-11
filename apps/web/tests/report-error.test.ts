@@ -41,7 +41,26 @@ describe('reportError', () => {
     const arg = toast.mock.calls[0][0];
     expect(arg.variant).toBe('destructive');
     expect(arg.description).toContain("Couldn't load X.");
-    expect(arg.description).toContain('The server is unreachable.');
+    expect(arg.description).toContain("The server can't be reached.");
+  });
+
+  it('keeps the first sentence of what the server said', () => {
+    reportError(new FakeApiError('Already there. Pick another name.', 409, 'http'), 'Not saved.');
+    expect(toast.mock.calls[0][0].description).toBe('Not saved. Already there.');
+  });
+
+  it('offers the details to copy only for a crash', () => {
+    reportError(new TypeError('x is not a function'), 'One.');
+    reportError(new FakeApiError('boom', 500, 'http'), 'Two.');
+    reportError(new FakeApiError('source down', 503, 'http'), 'Three.');
+    reportError(new FakeApiError('timed out', 0, 'timeout'), 'Four.');
+    expect(toast.mock.calls[1][0].description).toBe('Two. Server error.');
+    expect(toast.mock.calls.map(([shown]) => shown.copyText)).toEqual([
+      'One. x is not a function',
+      'Two. boom',
+      undefined,
+      undefined,
+    ]);
   });
 
   it('stays silent for a cancelled request', () => {
@@ -95,8 +114,7 @@ describe('isAborted', () => {
     reportError(new FakeApiError('Not signed in', 401, 'http'), "Couldn't save that.");
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
-        description:
-          "Couldn't save that. Your sign-in has ended. Sign in again from Settings › Profile.",
+        description: "Couldn't save that. Sign in again in Settings › Profile.",
       }),
     );
   });
@@ -108,8 +126,7 @@ describe('isAborted', () => {
     );
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
-        description:
-          "Couldn't save that. The library server ran into a problem. Try again in a moment.",
+        description: "Couldn't save that. Server error.",
       }),
     );
   });

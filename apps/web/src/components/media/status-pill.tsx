@@ -13,12 +13,13 @@ const DOT_CLASSES: Record<KnownStatus, string> = {
 export function normalizeStatus(status: string | null | undefined): KnownStatus | null {
   if (!status) return null;
   const upper = status.trim().toUpperCase().replace(/\s+/g, '_');
-  // AniList says RELEASING; some sources say PUBLISHING.
-  if (upper === 'ONGOING' || upper === 'AIRING' || upper === 'RELEASING' || upper === 'PUBLISHING')
+  // AniList says RELEASING, Kitsu CURRENT, MyAnimeList CURRENTLY_…; some sources PUBLISHING.
+  if (/^(ONGOING|RELEASING|CURRENT|(CURRENTLY_)?(AIRING|PUBLISHING))$/.test(upper))
     return 'ONGOING';
-  if (upper === 'COMPLETED' || upper === 'FINISHED') return 'COMPLETED';
-  if (upper === 'HIATUS' || upper === 'ON_HIATUS') return 'HIATUS';
-  if (upper === 'CANCELLED' || upper === 'CANCELED') return 'CANCELLED';
+  // Shikimori says RELEASED.
+  if (/^(COMPLETED|RELEASED|FINISHED(_AIRING)?)$/.test(upper)) return 'COMPLETED';
+  if (/^((ON_)?HIATUS|PAUSED)$/.test(upper)) return 'HIATUS';
+  if (/^(CANCELL?ED|DISCONTINUED)$/.test(upper)) return 'CANCELLED';
   return null;
 }
 

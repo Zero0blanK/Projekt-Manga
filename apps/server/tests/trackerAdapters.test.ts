@@ -89,6 +89,10 @@ describe('Kitsu adapter', () => {
         tracker_media_id: '38',
         title: 'Berserk',
         cover_image_url: 'https://media.kitsu.app/manga/poster_images/38/small.jpg',
+        format: 'manga',
+        status: 'current',
+        start_year: 1989,
+        total_units: 364,
       },
       { tracker_media_id: '1', title: 'Shingeki no Kyojin', cover_image_url: null },
     ]);
@@ -177,6 +181,8 @@ describe('MangaUpdates adapter', () => {
         tracker_media_id: '55099564912',
         title: 'Berserk',
         cover_image_url: 'https://cdn.mangaupdates.com/image/thumb/i1.jpg',
+        format: 'Manga',
+        start_year: 1989,
       },
       { tracker_media_id: '12345', title: 'No Cover', cover_image_url: null },
     ]);
@@ -239,8 +245,19 @@ describe('Shikimori adapter', () => {
         tracker_media_id: '2',
         title: 'Berserk',
         cover_image_url: 'https://shikimori.io/uploads/poster/mangas/2/preview.webp',
+        format: 'manga',
+        status: 'ongoing',
+        start_year: 1989,
       },
-      { tracker_media_id: '3', title: 'Без обложки', cover_image_url: null },
+      {
+        tracker_media_id: '3',
+        title: 'Без обложки',
+        cover_image_url: null,
+        format: 'one_shot',
+        status: 'released',
+        start_year: null,
+        total_units: 1,
+      },
     ]);
   });
 
@@ -312,6 +329,9 @@ describe('Bangumi adapter', () => {
         tracker_media_id: '8000',
         title: '剑风传奇',
         cover_image_url: 'https://lain.bgm.tv/pic/cover/c/8000.jpg',
+        format: '漫画',
+        start_year: 1990,
+        total_units: 364,
       },
       { tracker_media_id: '8001', title: 'No CN Title', cover_image_url: null },
     ]);
