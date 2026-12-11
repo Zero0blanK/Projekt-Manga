@@ -106,7 +106,7 @@ describe('v2 library actions', () => {
     });
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 selected'));
     expect(fixture.toast).toHaveBeenLastCalledWith({
-      description: '1 title could not be updated. Retry the remaining selection.',
+      description: "1 title couldn't be updated. Still selected.",
     });
     fireEvent.click(screen.getByText('Open actions'));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Bookmark' }));

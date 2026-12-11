@@ -44,6 +44,7 @@ export function mergeVisibleOrder(full: string[], visible: string[]): string[] {
  * Pick-up-and-carry reordering for a vertical list. The pressed row follows the pointer,
  * the rows it passes slide aside to show where it will land, and the new order is only
  * committed on release. Rows carry `data-drag-id`; the list element takes `listRef`.
+ * Where rows have a `data-drag-grip`, touch drags by it alone, so the list still scrolls.
  */
 export function useDragReorder<T extends HTMLElement>({
   ids,
@@ -101,6 +102,13 @@ export function useDragReorder<T extends HTMLElement>({
   const start = (id: string, event: PointerEvent<HTMLElement>) => {
     const list = listRef.current;
     if (disabled || !list || event.button !== 0 || !event.isPrimary || session.current) return;
+    // A finger anywhere but the grip scrolls the list instead.
+    if (
+      event.pointerType === 'touch' &&
+      list.querySelector('[data-drag-grip]') &&
+      !(event.target as Element).closest('[data-drag-grip]')
+    )
+      return;
     const rows = latest.current.ids.map((rowId) =>
       list.querySelector<HTMLElement>(`[data-drag-id="${CSS.escape(rowId)}"]`),
     );

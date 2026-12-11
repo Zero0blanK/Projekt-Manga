@@ -115,12 +115,7 @@ function sourceDisplayLabel(sourceId: string): string {
 }
 
 export function reportSourceFailure(error: unknown, sourceLabel: string): void {
-  reportError(
-    error,
-    error instanceof ApiError
-      ? `${sourceLabel}:`
-      : `${sourceLabel}: Couldn't reach this source. Try again shortly.`,
-  );
+  reportError(error, `${sourceLabel} didn't load.`);
 }
 
 export type TaggedMangas = Mangas & { sourceName: string };

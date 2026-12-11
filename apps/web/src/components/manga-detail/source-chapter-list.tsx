@@ -266,7 +266,7 @@ export function SourceChapterList({
       }).catch(() => {
         if (still())
           toast({
-            description: `${meta.unit} marked ${pastVerbLower}, but recent history could not be saved.`,
+            description: `Marked ${pastVerbLower}, but not added to History.`,
           });
       });
     },
@@ -341,13 +341,13 @@ export function SourceChapterList({
         setSelected(failed);
         toast({
           description: failed.length
-            ? `${failed.length} ${failed.length === 1 ? unitLower : unitsLower} could not be queued. Retry the remaining selection.`
+            ? `${failed.length} ${failed.length === 1 ? unitLower : unitsLower} couldn't be queued. Still selected.`
             : `Selected ${unitsLower} queued for download.`,
         });
       }
     } catch {
       if (requestCurrent(requestGeneration))
-        toast({ description: 'Download status could not be checked. Retry your selection.' });
+        toast({ description: "Couldn't check downloads. Try again." });
     } finally {
       if (requestCurrent(requestGeneration)) {
         setBatchBusy(false);

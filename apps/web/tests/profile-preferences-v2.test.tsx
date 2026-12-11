@@ -82,7 +82,7 @@ describe('profile preference persistence', () => {
     expect(result.current[0]).toEqual(['one']);
     expect(toast).toHaveBeenCalledWith(
       expect.objectContaining({
-        description: expect.stringContaining('saved for this session only'),
+        description: expect.stringContaining('kept only until you close the app'),
       }),
     );
   });

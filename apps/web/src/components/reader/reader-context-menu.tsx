@@ -87,7 +87,7 @@ export function ReaderContextMenu({
     if (!(await translationAvailable())) {
       toast({
         variant: 'destructive',
-        description: "Translation isn't set up on this server (see TRANSLATE_PROVIDER).",
+        description: "Translation isn't set up on this server.",
       });
       return;
     }
@@ -104,7 +104,7 @@ export function ReaderContextMenu({
     if (!(await translationAvailable())) {
       toast({
         variant: 'destructive',
-        description: "Translation isn't set up on this server (see TRANSLATE_PROVIDER).",
+        description: "Translation isn't set up on this server.",
       });
       return;
     }

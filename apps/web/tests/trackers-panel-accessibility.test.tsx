@@ -89,6 +89,26 @@ describe('TrackersPanel connect paths', () => {
     expect(screen.getByText(/Not set up on this server/)).toBeInTheDocument();
   });
 
+  it('stops waiting when the sign-in window comes back with only a new hash', async () => {
+    const user = userEvent.setup();
+    getAvailableTrackers.mockResolvedValue([
+      { tracker: 'ANILIST', label: 'AniList', auth_kind: 'oauth', available: true },
+    ]);
+    // jsdom can't navigate away, so the page stays, as it does in the desktop app.
+    getTrackerAuthorizeUrl.mockResolvedValue({ url: 'https://anilist.co/api/v2/oauth/authorize' });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<TrackersPanel />);
+    await user.click(await screen.findByRole('button', { name: 'Connect' }));
+    expect(await screen.findByRole('button', { name: 'Redirecting…' })).toBeDisabled();
+
+    getConnectedTrackers.mockResolvedValue([{ tracker: 'ANILIST', tracker_username: 'reader' }]);
+    window.location.hash = '#sync?tracker_connected=anilist';
+
+    expect(await screen.findByRole('button', { name: 'Disconnect' })).toBeEnabled();
+    expect(screen.getByText('Connected as reader')).toBeInTheDocument();
+    expect(window.location.hash).toBe('#sync');
+  });
+
   it('connects a self-hosted tracker with a server URL and API key', async () => {
     const user = userEvent.setup();
     connectTrackerWithCredentials.mockResolvedValue({

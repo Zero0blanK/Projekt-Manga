@@ -88,11 +88,17 @@ export function resolveUiStyle(value: unknown): UiStyle {
   return value === 'frost' || value === 'ink' ? value : DEFAULT_UI_STYLE;
 }
 
-export type FrostThemeId = 'original' | 'dark' | 'midnight' | 'warm' | 'light' | 'auto';
+export type FrostThemeId = 'aya' | 'original' | 'dark' | 'midnight' | 'warm' | 'light' | 'auto';
 
 export type FrostThemeOption = Omit<ThemeOption, 'id'> & { id: FrostThemeId };
 
 export const FROST_THEMES: FrostThemeOption[] = [
+  {
+    id: 'aya',
+    label: 'Aya',
+    hint: 'Navy and cyan, from the app icon',
+    preview: { background: '#131720', surface: '#1c2230', foreground: '#eef2f8' },
+  },
   {
     id: 'original',
     label: 'Original',
@@ -126,19 +132,19 @@ export const FROST_THEMES: FrostThemeOption[] = [
   {
     id: 'auto',
     label: 'Auto',
-    hint: 'Original or Light, as your system',
-    preview: { background: '#0c0c0c', surface: '#f5f2ec', foreground: '#8a8880' },
+    hint: 'Aya or Light, as your system',
+    preview: { background: '#131720', surface: '#f5f2ec', foreground: '#8a8880' },
   },
 ];
 
-export const DEFAULT_FROST_THEME: FrostThemeId = 'original';
+export const DEFAULT_FROST_THEME: FrostThemeId = 'aya';
 
 export function resolveFrostTheme(theme: unknown): Exclude<FrostThemeId, 'auto'> {
   const id = String(theme || DEFAULT_FROST_THEME).toLowerCase();
   if (id === 'auto') {
     return typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'original'
+      ? 'aya'
       : 'light';
   }
   return (FROST_THEMES.some((t) => t.id === id) ? id : DEFAULT_FROST_THEME) as Exclude<
@@ -148,6 +154,7 @@ export function resolveFrostTheme(theme: unknown): Exclude<FrostThemeId, 'auto'>
 }
 
 export const FROST_ACCENTS: Record<Exclude<FrostThemeId, 'auto'>, string> = {
+  aya: DEFAULT_ACCENT,
   original: '#6b8f6b',
   dark: '#7aaa7a',
   midnight: '#6a7ab8',
@@ -155,11 +162,17 @@ export const FROST_ACCENTS: Record<Exclude<FrostThemeId, 'auto'>, string> = {
   light: '#3f9142',
 };
 
-export type InkThemeId = 'paper' | 'blueprint' | 'night' | 'auto';
+export type InkThemeId = 'aya' | 'paper' | 'blueprint' | 'night' | 'auto';
 
 export type InkThemeOption = Omit<ThemeOption, 'id'> & { id: InkThemeId };
 
 export const INK_THEMES: InkThemeOption[] = [
+  {
+    id: 'aya',
+    label: 'Aya',
+    hint: 'Navy page, black ink, cyan accent',
+    preview: { background: '#2d364c', surface: '#1a202e', foreground: '#eef2f8' },
+  },
   {
     id: 'paper',
     label: 'Paper',
@@ -181,19 +194,19 @@ export const INK_THEMES: InkThemeOption[] = [
   {
     id: 'auto',
     label: 'Auto',
-    hint: 'Paper or Night, as your system',
-    preview: { background: '#2c2b33', surface: '#fbf6ea', foreground: '#6b6873' },
+    hint: 'Aya or Paper, as your system',
+    preview: { background: '#2d364c', surface: '#fbf6ea', foreground: '#6b6873' },
   },
 ];
 
-export const DEFAULT_INK_THEME: InkThemeId = 'paper';
+export const DEFAULT_INK_THEME: InkThemeId = 'aya';
 
 export function resolveInkTheme(theme: unknown): Exclude<InkThemeId, 'auto'> {
   const id = String(theme || DEFAULT_INK_THEME).toLowerCase();
   if (id === 'auto') {
     return typeof window !== 'undefined' &&
       window.matchMedia('(prefers-color-scheme: dark)').matches
-      ? 'night'
+      ? 'aya'
       : 'paper';
   }
   return (INK_THEMES.some((t) => t.id === id) ? id : DEFAULT_INK_THEME) as Exclude<
@@ -203,10 +216,14 @@ export function resolveInkTheme(theme: unknown): Exclude<InkThemeId, 'auto'> {
 }
 
 export const INK_ACCENTS: Record<Exclude<InkThemeId, 'auto'>, string> = {
+  aya: DEFAULT_ACCENT,
   paper: '#ff5f4a',
   blueprint: '#5294ff',
   night: '#facc00',
 };
+
+/** Ink's palettes drawn on a dark page. */
+const DARK_INK_THEMES: InkThemeId[] = ['aya', 'night'];
 
 const FROST_TYPE_SCALE = 13 / 14;
 
@@ -313,7 +330,7 @@ export function applyAppearance(settings: AppearanceSettings) {
       ? 'light'
       : 'dark'
     : ink
-      ? ink === 'night'
+      ? DARK_INK_THEMES.includes(ink)
         ? 'dark'
         : 'light'
       : resolveTheme(settings.theme);
@@ -376,7 +393,7 @@ var u=s.uiStyle==="frost"||s.uiStyle==="ink"?s.uiStyle:"classic";
 if(u==="frost"){
 var M=${JSON.stringify(FROST_THEMES.map((theme) => theme.id))};
 var m=String(s.frostTheme||${JSON.stringify(DEFAULT_FROST_THEME)}).toLowerCase();
-if(m==="auto"){m=window.matchMedia("(prefers-color-scheme: dark)").matches?"original":"light";}
+if(m==="auto"){m=window.matchMedia("(prefers-color-scheme: dark)").matches?"aya":"light";}
 if(M.indexOf(m)===-1){m=${JSON.stringify(DEFAULT_FROST_THEME)};}
 r.setAttribute("data-frost",m);t=m==="light"?"light":"dark";
 if(s.frostGlass===false){r.classList.add("frost-off");}
@@ -384,9 +401,9 @@ if(s.frostGlass===false){r.classList.add("frost-off");}
 if(u==="ink"){
 var K=${JSON.stringify(INK_THEMES.map((theme) => theme.id))};
 var k=String(s.inkTheme||${JSON.stringify(DEFAULT_INK_THEME)}).toLowerCase();
-if(k==="auto"){k=window.matchMedia("(prefers-color-scheme: dark)").matches?"night":"paper";}
+if(k==="auto"){k=window.matchMedia("(prefers-color-scheme: dark)").matches?"aya":"paper";}
 if(K.indexOf(k)===-1){k=${JSON.stringify(DEFAULT_INK_THEME)};}
-r.setAttribute("data-ink",k);t=k==="night"?"dark":"light";
+r.setAttribute("data-ink",k);t=${JSON.stringify(DARK_INK_THEMES)}.indexOf(k)===-1?"light":"dark";
 if(s.inkTone===false){r.classList.add("ink-tone-off");}
 }
 r.setAttribute("data-theme",t);

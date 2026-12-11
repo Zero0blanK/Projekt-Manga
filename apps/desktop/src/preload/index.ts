@@ -88,10 +88,11 @@ contextBridge.exposeInMainWorld('desktop', {
     setEnabled: (enabled: boolean) => ipcRenderer.invoke(STARTUP_BACKGROUND_SET_CHANNEL, enabled),
   },
   source: {
-    openBrowser: (sourceId: string, options?: { closeWhenPassed?: boolean }) =>
+    openBrowser: (sourceId: string, options?: { closeWhenPassed?: boolean; show?: boolean }) =>
       ipcRenderer.invoke(SOURCE_OPEN_BROWSER_CHANNEL, {
         sourceId,
         closeWhenPassed: options?.closeWhenPassed === true,
+        show: options?.show === true,
       }),
   },
   window: {

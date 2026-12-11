@@ -57,8 +57,7 @@ export function useProfilePreference<T>(
       );
       if (!persisted)
         toast({
-          description:
-            'This preference is saved for this session only. Device storage is unavailable or full; export your data before closing the app.',
+          description: 'Device storage is full, so this is kept only until you close the app.',
         });
     },
     [key, loading, parse, fallback, owner],

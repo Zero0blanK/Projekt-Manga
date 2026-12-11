@@ -297,9 +297,9 @@ export function registerIpcHandlers(
   });
   handleFromApp(DESKTOP_CHANNELS.startupBackgroundGet, async () => ok(getStartupBackgroundState()));
   handleFromApp(DESKTOP_CHANNELS.sourceOpenBrowser, async (_event, args: unknown) => {
-    const { sourceId, closeWhenPassed } = parseOpenBrowserArgs(args);
+    const { sourceId, ...options } = parseOpenBrowserArgs(args);
     try {
-      return ok(await openSourceBrowser(sourceId, { closeWhenPassed }));
+      return ok(await openSourceBrowser(sourceId, options));
     } catch (error) {
       return {
         success: false,

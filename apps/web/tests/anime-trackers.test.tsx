@@ -48,6 +48,7 @@ vi.mock('@/components/settings/field-controls', () => ({
 }));
 vi.mock('@projekt-manga/api-client', () => ({
   ApiError: class ApiError extends Error {},
+  buildImageProxyUrl: (url: string) => `proxy:${url}`,
   getAvailableTrackers,
   getConnectedTrackers,
   getMangaTrackerLinks,
@@ -89,6 +90,15 @@ describe('TrackerLinkButton anime vs manga support', () => {
     getMangaTrackerLinks.mockResolvedValue([]);
     searchTrackerMedia.mockResolvedValue([
       { tracker_media_id: '154587', title: 'Frieren', cover_image_url: null },
+      {
+        tracker_media_id: '30013',
+        title: 'Berserk',
+        cover_image_url: 'https://img/berserk.jpg',
+        format: 'MANGA',
+        status: 'RELEASING',
+        start_year: 1989,
+        total_units: 380,
+      },
     ]);
   });
 
@@ -139,6 +149,8 @@ describe('TrackerLinkButton anime vs manga support', () => {
     await waitFor(() =>
       expect(searchTrackerMedia).toHaveBeenCalledWith('ANILIST', 'Berserk', 'manga'),
     );
+    expect(await screen.findByText('Manga · 1989 · Ongoing · 380 chapters')).toBeVisible();
+    expect(document.querySelector('img[src="proxy:https://img/berserk.jpg"]')).not.toBeNull();
   });
 });
 

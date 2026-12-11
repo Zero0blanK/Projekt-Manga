@@ -21,8 +21,7 @@ export function RestoreJobMonitor() {
         if (!stopped && state === 'waiting') timer = setTimeout(check, 1500);
       } catch (error) {
         if (stopped) return;
-        if (!reported)
-          reportError(error, "Couldn't check restore status. Retrying in the background.");
+        if (!reported) reportError(error, "Couldn't check the restore. Trying again.");
         reported = true;
         timer = setTimeout(check, 5000);
       }

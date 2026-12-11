@@ -9,6 +9,7 @@ import type {
   TrackerProgress,
   TrackerTokens,
 } from './tracker.interface.js';
+import { yearOf } from './tracker.interface.js';
 
 /**
  * MangaUpdates (Baka-Updates) has no OAuth: `PUT /account/login` with the reader's
@@ -31,6 +32,8 @@ export interface MangaUpdatesSearchResponse {
       series_id: number;
       title: string;
       image?: { url?: { original?: string | null; thumb?: string | null } | null } | null;
+      type?: string | null;
+      year?: string | null;
     };
   }[];
 }
@@ -127,6 +130,8 @@ export function mapMangaUpdatesSearch(
     tracker_media_id: String(record.series_id),
     title: record.title,
     cover_image_url: record.image?.url?.thumb ?? record.image?.url?.original ?? null,
+    format: record.type,
+    start_year: yearOf(record.year),
   }));
 }
 

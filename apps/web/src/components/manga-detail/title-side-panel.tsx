@@ -184,7 +184,7 @@ function TrackingCards({
       <div className="flex flex-wrap gap-1.5">
         {card.available && !card.isConnected && (
           <Link
-            href="/settings#account"
+            href="/settings#sync"
             aria-label={`Connect ${card.label}`}
             title={`Connect ${card.label}`}
             className={button}

@@ -20,6 +20,7 @@ import type {
   TrackerProgress,
   TrackerTokens,
 } from './trackers/index.js';
+import { withLatestChapters } from './trackers/latestChapter.js';
 import { encryptToken, decryptToken } from '../utils/tokenCrypto.js';
 import {
   NotFoundError,
@@ -235,7 +236,10 @@ const searchMedia = async (
   const adapter = getTrackerAdapter(tracker);
   assertSupportsKind(adapter, kind);
   const accessToken = await getValidAccessToken(user_id, tracker, account);
-  return await adapter.searchMedia(accessToken, query, kind);
+  const results = await adapter.searchMedia(accessToken, query, kind);
+  // A reader's own server (Komga, Kavita) lists what it holds, not what is out.
+  if (kind !== 'manga' || adapter.authKind === 'api_key') return results;
+  return withLatestChapters(results, query, tracker === 'MANGAUPDATES');
 };
 
 async function computeLocalProgress(user_id: string, manga_id: string): Promise<number> {

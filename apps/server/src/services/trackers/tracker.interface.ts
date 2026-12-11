@@ -4,7 +4,19 @@ export interface TrackerMediaSearchResult {
   tracker_media_id: string;
   title: string;
   cover_image_url: string | null;
+  /** What the tracker says about the entry; absent or null when it doesn't. */
+  format?: string | null;
+  status?: string | null;
+  start_year?: number | null;
+  /** Chapters, or episodes for anime. */
+  total_units?: number | null;
+  /** The newest one out, while the total isn't known. */
+  latest_unit?: number | null;
 }
+
+/** "1989-08-25" or "1989" to 1989. */
+export const yearOf = (date: string | null | undefined): number | undefined =>
+  Number(/^\d{4}/.exec(date ?? '')?.[0]) || undefined;
 
 export interface TrackerProgress {
   /** Tracker-native status string. */

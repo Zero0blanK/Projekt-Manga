@@ -742,7 +742,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const handleScreenshot = useCallback(() => {
       const element = video.current;
       if (!element || element.videoWidth <= 0 || element.videoHeight <= 0) {
-        toast({ description: 'Wait for the video frame to load before capturing a screenshot.' });
+        toast({ description: 'Wait for the video to load first.' });
         return;
       }
       try {
@@ -771,8 +771,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       } catch {
         toast({
           variant: 'destructive',
-          description:
-            "Couldn't capture screenshot because this stream's server blocks cross-origin frame access.",
+          description: "This stream doesn't allow screenshots.",
         });
       }
     }, [screenshotLabel, showOsd]);

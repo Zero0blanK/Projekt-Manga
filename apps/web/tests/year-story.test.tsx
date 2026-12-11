@@ -88,6 +88,14 @@ describe('YearStory', () => {
     expect(screen.getByText('2026')).toBeInTheDocument();
   });
 
+  it('lets Space press a focused button instead of moving on', () => {
+    render(<YearStory stats={stats} open onOpenChange={() => {}} />);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Pause' }), { key: ' ' });
+    expect(screen.getByText('1 / 11')).toBeInTheDocument();
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: ' ' });
+    expect(screen.getByText('2 / 11')).toBeInTheDocument();
+  });
+
   it('leaves out slides the year has nothing for', () => {
     render(
       <YearStory
@@ -100,6 +108,26 @@ describe('YearStory', () => {
     for (let i = 0; i < 12; i++) fireEvent.keyDown(dialog, { key: 'ArrowRight' });
     // Intro, chapters, top title, month, streak, hour, kind, summary.
     expect(screen.getByText('8 / 8')).toBeInTheDocument();
+  });
+
+  it('tells a month as a month, with its days in place of the months', () => {
+    const month: YearInManga = {
+      ...stats,
+      month: 2,
+      days: Array.from({ length: 31 }, (_, day) => (day === 13 ? 12 : 1)),
+    };
+    render(<YearStory stats={month} open onOpenChange={() => {}} />);
+    const dialog = screen.getByRole('dialog', { name: 'Your March 2026 in manga' });
+    const seen: string[] = [];
+    for (let i = 0; i < 12; i++) {
+      seen.push(dialog.textContent ?? '');
+      fireEvent.keyDown(dialog, { key: 'ArrowRight' });
+    }
+    const story = seen.join(' ');
+    expect(story).toContain('Your biggest day');
+    expect(story).toContain('New to you in March');
+    expect(story).not.toMatch(/this year|your year|biggest month/i);
+    expect(screen.getByText('My March 2026 in manga')).toBeInTheDocument();
   });
 
   it('moves on one slide at a time by itself, even after one was skipped by hand', () => {

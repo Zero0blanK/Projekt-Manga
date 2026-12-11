@@ -76,8 +76,10 @@ describe('ReadingCalendar', () => {
     render(
       <ReadingCalendar
         stats={stats}
+        unitLower="chapter"
         unitsLower="chapters"
         unitShort="Ch."
+        doneLower="read"
         onPickMonth={onPickMonth}
       />,
     );
@@ -91,5 +93,24 @@ describe('ReadingCalendar', () => {
     expect(tooltip).toHaveTextContent('Frieren · Ch. 4');
     await userEvent.click(day);
     expect(onPickMonth).toHaveBeenCalledWith(2);
+  });
+
+  it('lays a month out as a wall calendar, with its days under their weekdays', () => {
+    const entry = { title: 'Frieren', manga_id: 'm1', manga_slug: 'f', chapter_number: 3 };
+    const history = [{ ...entry, last_read: '2026-03-04T21:15:00', time_read: 0 }];
+    const { container } = render(
+      <ReadingCalendar
+        stats={yearInManga(history as never, 2026, undefined, 2)}
+        unitLower="chapter"
+        unitsLower="chapters"
+        unitShort="Ch."
+        doneLower="read"
+        onPickMonth={() => {}}
+      />,
+    );
+    expect(screen.getAllByRole('button', { name: /March \d+: / })).toHaveLength(31);
+    // 4 March 2026 is a Wednesday: the fourth column, in the first week.
+    const cells = [...container.querySelector('.grid-cols-7')!.children].slice(7);
+    expect(cells[3]).toHaveAccessibleName(/March 4: 1 chapter$/);
   });
 });

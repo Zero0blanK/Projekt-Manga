@@ -40,6 +40,20 @@ export function parseMigrationPreferences(value: unknown): MigrationPreferences 
     hideUnmatched: input.hideUnmatched === true,
   };
 }
+/**
+ * The saved order after the reader changes the sources a screen offered. Sources it did
+ * not offer (the title's own, the other kind's, hidden or uninstalled ones) keep their
+ * place, so one migration never forgets what another chose.
+ */
+export function updateSourceOrder(
+  saved: readonly string[],
+  offered: readonly string[],
+  chosen: readonly string[],
+): string[] {
+  const shown = new Set(offered);
+  const queue = [...chosen];
+  return [...saved.flatMap((id) => (shown.has(id) ? queue.splice(0, 1) : [id])), ...queue];
+}
 export function useMigrationPreferences() {
   return useProfilePreference(
     'migration',

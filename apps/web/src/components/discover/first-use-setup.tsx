@@ -68,7 +68,7 @@ export function FirstUseSetup({
       await extensionActions.addRepository(nextUrl);
       setSetup((current) => ({ ...current, step: 2 }));
     } catch {
-      toast({ description: "Couldn't add that repository. Check its URL and try again." });
+      toast({ description: "Couldn't add that repository. Check its URL." });
     } finally {
       submitting.current = false;
       setBusy(false);

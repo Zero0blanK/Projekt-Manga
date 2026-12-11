@@ -21,12 +21,14 @@ import { queryClient, queryKeys } from '@/lib/query-client';
 import { useInstalledExtensions } from '@/lib/extensions-store';
 import { installedExtensionFor } from '@projekt-manga/types';
 import { isAdultSource, useContentPrivacy } from '@/components/discover/content-privacy';
+import { kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import { scheduleSourceSearch } from '@/lib/source-search-queue';
 import {
   useMigrationPreferences,
   saveMigrationSearch,
   takeMigrationSearch,
   migrationReadTargets,
+  updateSourceOrder,
 } from '@/lib/migration-state';
 import { migrateTitle, newMigrationCheckpoint } from '@/lib/migrate-title';
 import { setPreviousLocation } from '@/lib/nav-history';
@@ -55,7 +57,7 @@ export function SourceSwitch({ manga }: { manga: Manga }) {
   return (
     <Link
       href={`/manga/${encodeURIComponent(manga.id)}/migrate`}
-      aria-label="Migrate manga"
+      aria-label={`Migrate ${metaOf(manga).label.toLowerCase()}`}
       title="Migrate or link another source"
       className="grid h-10 w-10 place-items-center rounded-full border border-border/60 bg-surface/60 text-foreground transition hover:bg-surface"
     >
@@ -65,7 +67,8 @@ export function SourceSwitch({ manga }: { manga: Manga }) {
 }
 
 export function SourceMigration({ manga }: { manga: Manga }) {
-  const { sources, loading: sourcesLoading } = useSources('manga');
+  const { sources, loading: sourcesLoading } = useSources(kindOf(manga));
+  const meta = metaOf(manga);
   const router = useRouter();
   const { installed } = useInstalledExtensions();
   const [privacy] = useContentPrivacy();
@@ -292,9 +295,7 @@ export function SourceMigration({ manga }: { manga: Manga }) {
       rails,
     });
     setPreviousLocation(`/manga/${encodeURIComponent(manga.id)}/migrate`);
-    router.push(
-      `/discover/preview/${encodeURIComponent(item.source)}/${encodeURIComponent(item.id)}`,
-    );
+    router.push(meta.previewHref(item.source, item.id));
   };
   const searchAgain = (resume: boolean) => {
     const allowed = new Set(candidates.map((entry) => entry.id));
@@ -367,7 +368,7 @@ export function SourceMigration({ manga }: { manga: Manga }) {
         existing?.id ?? (await addSourceMangaToLibrary(selected.source, details, details, false));
       await linkMangaSource(manga.id, id);
       toast({ description: `${details.title} is now another source of this title.` });
-      router.push(`/manga/${encodeURIComponent(manga.id)}`);
+      router.push(titleHref(manga));
     } catch (error) {
       toast({
         variant: 'destructive',
@@ -413,7 +414,7 @@ export function SourceMigration({ manga }: { manga: Manga }) {
         setTransfer({
           state: 'partial',
           failed: result.failed,
-          message: `${result.failed.length} chapter transfers failed. The original remains in your library. Retry to finish.`,
+          message: `${result.failed.length} ${meta.unit.toLowerCase()} transfers failed. The original remains in your library. Retry to finish.`,
         });
         void refresh();
         return;
@@ -490,7 +491,17 @@ export function SourceMigration({ manga }: { manga: Manga }) {
           options={options}
           hideUnmatched={hideUnmatched}
           disabled={sessionLoading || sourcesLoading}
-          onSources={(sourceOrder) => setPreferences((current) => ({ ...current, sourceOrder }))}
+          kind={kindOf(manga)}
+          onSources={(ids) =>
+            setPreferences((current) => ({
+              ...current,
+              sourceOrder: updateSourceOrder(
+                current.sourceOrder,
+                candidates.map((source) => source.id),
+                ids,
+              ),
+            }))
+          }
           onHideUnmatched={(hideUnmatched) =>
             setPreferences((current) => ({ ...current, hideUnmatched }))
           }
@@ -500,6 +511,7 @@ export function SourceMigration({ manga }: { manga: Manga }) {
       )}
       {stage === 'matches' && (
         <MigrationMatchesStage
+          kind={kindOf(manga)}
           results={results}
           sources={searchStatus.sourceIds.flatMap((id) => {
             const source = candidates.find((entry) => entry.id === id);

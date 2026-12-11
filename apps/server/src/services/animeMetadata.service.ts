@@ -353,7 +353,7 @@ async function fetchAniListEntry(
   return media && typeof media.id === 'number' ? media : null;
 }
 
-const normalizeName = (value: string) =>
+export const normalizeName = (value: string) =>
   value
     .normalize('NFKC')
     .toLowerCase()

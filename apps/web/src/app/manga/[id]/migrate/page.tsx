@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, ArrowRightLeft } from 'lucide-react';
 import { getRequestManga } from '@/lib/server-manga';
+import { metaOf, titleHref } from '@/lib/content-kinds';
 import { SourceMigration } from '@/components/manga-detail/source-switch';
 
 export async function generateMetadata({
@@ -24,7 +25,7 @@ export default async function MigrationPage({ params }: { params: Promise<{ id: 
     // A <div>: the app layout already provides the page's single <main> landmark.
     <div className="mx-auto max-w-5xl px-4 py-8 sm:px-8">
       <Link
-        href={`/manga/${encodeURIComponent(id)}`}
+        href={titleHref(manga)}
         title={`Back to ${manga.title}`}
         className="inline-flex max-w-full items-center gap-2 text-sm text-muted-foreground hover:text-primary"
       >
@@ -36,7 +37,9 @@ export default async function MigrationPage({ params }: { params: Promise<{ id: 
           <ArrowRightLeft size={20} aria-hidden="true" />
         </span>
         <div className="min-w-0">
-          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">Migrate manga</h1>
+          <h1 className="text-3xl font-semibold tracking-tight sm:text-4xl">
+            Migrate {metaOf(manga).label.toLowerCase()}
+          </h1>
           <p className="mt-1.5 text-sm text-muted-foreground">
             Move this title to another source and keep what you choose.
           </p>

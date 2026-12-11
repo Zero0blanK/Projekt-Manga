@@ -172,7 +172,7 @@ export function LibrarySelectionBar({
       }
       toast({
         description: failed.length
-          ? `${failed.length} ${failed.length === 1 ? 'title' : 'titles'} could not be updated. Retry the remaining selection.`
+          ? `${failed.length} ${failed.length === 1 ? 'title' : 'titles'} couldn't be updated. Still selected.`
           : `${ids.length} ${ids.length === 1 ? 'title' : 'titles'} updated.`,
       });
     } finally {

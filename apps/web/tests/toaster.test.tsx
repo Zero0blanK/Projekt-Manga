@@ -88,7 +88,7 @@ describe('toast dismissal', () => {
     expect(screen.getByLabelText('Retained notifications')).toHaveTextContent('0');
   });
 
-  it('shows a copy button on error toasts and copies the error text', async () => {
+  it('offers to copy only an error that came with details', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText },
@@ -97,11 +97,11 @@ describe('toast dismissal', () => {
 
     render(<Harness />);
     act(() => {
-      toast({ description: 'Normal info toast' });
+      toast({ variant: 'destructive', description: "You're offline." });
       toast({
         variant: 'destructive',
-        title: 'Install failed',
-        description: 'VerifyError: Stack map mismatch',
+        description: 'Install failed.',
+        copyText: 'Install failed: VerifyError: Stack map mismatch',
       });
     });
 
@@ -113,5 +113,18 @@ describe('toast dismissal', () => {
     });
     expect(writeText).toHaveBeenCalledWith('Install failed: VerifyError: Stack map mismatch');
     expect(screen.getByRole('button', { name: 'Error copied' })).toBeInTheDocument();
+  });
+
+  it('stacks the newest in front, and closes the gap when it leaves', () => {
+    render(<Harness />);
+    act(() => {
+      toast({ description: 'Older' });
+      toast({ description: 'Newer' });
+    });
+    const at = (text: string) => screen.getByText(text).closest<HTMLElement>('[data-toast]')!;
+    expect(at('Newer').dataset.front).toBe('true');
+    expect(at('Older').style.getPropertyValue('--index')).toBe('1');
+    fireEvent.click(screen.getAllByRole('button', { name: 'Close notification' })[0]!);
+    expect(at('Older').dataset.front).toBe('true');
   });
 });

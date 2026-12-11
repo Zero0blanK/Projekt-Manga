@@ -8,7 +8,17 @@
     "scope": "public",
     "created_at": 1730000000
   },
-  "self": { "data": [{ "id": "123456", "type": "users", "attributes": { "name": "reader" } }] },
+  "self": {
+    "data": [
+      {
+        "id": "123456",
+        "type": "users",
+        "attributes": {
+          "name": "reader"
+        }
+      }
+    ]
+  },
   "search": {
     "data": [
       {
@@ -16,11 +26,19 @@
         "type": "manga",
         "attributes": {
           "canonicalTitle": "Berserk",
-          "titles": { "en": "Berserk", "en_jp": "Berserk", "ja_jp": "ベルセルク" },
+          "titles": {
+            "en": "Berserk",
+            "en_jp": "Berserk",
+            "ja_jp": "ベルセルク"
+          },
           "posterImage": {
             "tiny": "https://media.kitsu.app/manga/poster_images/38/tiny.jpg",
             "small": "https://media.kitsu.app/manga/poster_images/38/small.jpg"
-          }
+          },
+          "subtype": "manga",
+          "status": "current",
+          "startDate": "1989-08-25",
+          "chapterCount": 364
         }
       },
       {
@@ -28,7 +46,10 @@
         "type": "manga",
         "attributes": {
           "canonicalTitle": "Shingeki no Kyojin",
-          "titles": { "en": "", "en_jp": "Shingeki no Kyojin" },
+          "titles": {
+            "en": "",
+            "en_jp": "Shingeki no Kyojin"
+          },
           "posterImage": null
         }
       }
@@ -48,5 +69,7 @@
       }
     ]
   },
-  "emptyEntry": { "data": [] }
+  "emptyEntry": {
+    "data": []
+  }
 }

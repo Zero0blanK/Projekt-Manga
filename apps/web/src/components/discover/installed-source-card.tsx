@@ -55,6 +55,7 @@ import {
 } from '@/lib/source-language';
 import { extensionActions, type CatalogEntry } from '@/lib/extensions-store';
 import { toast } from '@/hooks/use-toast';
+import { reportError } from '@/lib/report-error';
 import { useSourceHealthStatus } from '@/lib/source-health-status';
 import { sourceIconUrl, websiteUrl } from '@/lib/source-url';
 import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
@@ -141,13 +142,7 @@ export function InstalledSourceCard({
       await extensionActions.install(edition.repositoryId, key, confirmUnsigned);
       toast({ description: `${repairSourceName(edition.entry.name)} installed.` });
     } catch (error) {
-      toast({
-        variant: 'destructive',
-        description:
-          error instanceof Error
-            ? error.message
-            : `Couldn't install ${languageName(edition.entry.lang)}.`,
-      });
+      reportError(error, `Couldn't install ${languageName(edition.entry.lang)}.`);
     } finally {
       pendingInstall.current = false;
       if (mounted.current) setInstalling(null);

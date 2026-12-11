@@ -9,6 +9,7 @@ import type {
   TrackerRefreshResult,
   TrackerTokens,
 } from './tracker.interface.js';
+import { yearOf } from './tracker.interface.js';
 
 /**
  * Bangumi (bgm.tv): OAuth2 authorization-code flow (no PKCE) with a refresh grant, same
@@ -37,6 +38,9 @@ export interface BangumiSubject {
   name: string;
   name_cn?: string | null;
   images?: { small?: string | null; common?: string | null } | null;
+  platform?: string | null;
+  date?: string | null;
+  eps?: number;
 }
 
 export interface BangumiCollection {
@@ -172,6 +176,10 @@ export function mapBangumiSearch(data: { data: BangumiSubject[] }): TrackerMedia
     tracker_media_id: String(s.id),
     title: s.name_cn || s.name,
     cover_image_url: s.images?.common || s.images?.small || null,
+    format: s.platform,
+    start_year: yearOf(s.date),
+    // 0 while the total is unknown.
+    total_units: s.eps || undefined,
   }));
 }
 

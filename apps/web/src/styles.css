@@ -333,6 +333,11 @@
     overflow-y: auto;
     scrollbar-gutter: stable;
   }
+  /* The story covers the whole window, the reserved strip included. */
+  html:has([data-year-story]) {
+    overflow-y: hidden;
+    scrollbar-gutter: auto;
+  }
   html,
   body {
     background-color: var(--color-background);
@@ -615,7 +620,7 @@ html[data-skip-splash] .splash-root {
   --font-frost-mono: 'DM Mono', 'Fira Mono';
 }
 
-/* Original (the default palette). */
+/* Original, which the palettes below start from. */
 :root[data-ui='frost'] {
   color-scheme: dark;
   --fr-void: #080808;
@@ -683,6 +688,30 @@ html[data-skip-splash] .splash-root {
   --shadow-glow: 0 0 0 0 transparent;
   --default-transition-duration: 0.14s;
   --default-transition-timing-function: ease;
+}
+
+:root[data-ui='frost'][data-frost='aya'] {
+  --fr-void: #0d1119;
+  --fr-base: #131720;
+  --fr-surface: #171c28;
+  --fr-raised: #1c2230;
+  --fr-overlay: #232a3a;
+  --fr-subtle: #2b3346;
+  --fr-border-dim: #222938;
+  --fr-border: #2d3649;
+  --fr-border-strong: #3c4760;
+  --fr-border-focus: #2f87b0;
+  --fr-text: #eef2f8;
+  --fr-text-secondary: #c9d2e0;
+  --fr-text-muted: #94a1b7;
+  --fr-text-faint: #55617a;
+  --fr-accent: #23a7e0;
+  --fr-accent-dim: #123a57;
+  --fr-accent-fg: #8fd6f5;
+  --fr-on-accent: #0d1119;
+  --fr-frost-bg: rgba(28, 34, 48, 0.72);
+  --fr-frost-border: rgba(60, 71, 96, 0.55);
+  --fr-frost-shadow: 0 1px 0 rgba(255, 255, 255, 0.06) inset, 0 8px 28px rgba(0, 2, 8, 0.55);
 }
 
 :root[data-ui='frost'][data-frost='dark'] {
@@ -935,7 +964,7 @@ html[data-skip-splash] .splash-root {
   --font-ink-display: 'Space Grotesk Variable', 'Space Grotesk';
 }
 
-/* Paper (the default palette): black ink on cream, red accent. */
+/* Paper, which the palettes below start from: black ink on cream, red accent. */
 :root[data-ui='ink'] {
   color-scheme: light;
   --ink: #111111;
@@ -998,6 +1027,24 @@ html[data-skip-splash] .splash-root {
   --shadow-glow: 0 0 0 0 transparent;
   --default-transition-duration: 0.1s;
   --default-transition-timing-function: ease-out;
+}
+
+/* Aya: the app icon's navy and cyan. As in Night, the page is lighter than the surfaces so
+   black ink still stands out on it. */
+:root[data-ui='ink'][data-ink='aya'] {
+  color-scheme: dark;
+  --ink: #05070c;
+  --ink-page: #2d364c;
+  --ink-surface: #1a202e;
+  --ink-raised: #242c3e;
+  --ink-text: #eef2f8;
+  --ink-muted: #a9b5c9;
+  --ink-line: #46526c;
+  --ink-accent: #23a7e0;
+  --ink-on-accent: #05070c;
+  --ink-error: #ff6b6b;
+  --ink-on-error: #05070c;
+  --ink-tone: rgba(5, 7, 12, 0.24);
 }
 
 /* Blueprint: pale blue page and blue accent, after neobrutalism.dev's blue palette. */
@@ -1117,6 +1164,57 @@ html[data-skip-splash] .splash-root {
 :root[data-ui='ink'] ::-webkit-scrollbar-thumb {
   border-radius: 0;
   border-width: 3px;
+}
+
+/* Toasts: a stack with the newest in front, opened out by pointing at it or focusing in it.
+   components/ui/toaster.tsx sets the variables. Moves use `transform`; swiping, coming in
+   and going out use `translate`, so the two never fight. */
+[data-toast] {
+  height: var(--front-height);
+  transform: translateY(calc(var(--index) * -12px)) scale(calc(1 - var(--index) * 0.05));
+  transform-origin: top;
+  transition:
+    transform 300ms ease,
+    height 300ms ease,
+    translate 200ms ease;
+}
+[data-toast-body] {
+  transition: opacity 200ms ease;
+}
+[data-toast][data-front='false'] [data-toast-body] {
+  opacity: 0;
+}
+[data-toast-viewport]:is(:hover, :focus-within) [data-toast] {
+  height: var(--height);
+  transform: translateY(calc(var(--offset) * -1));
+}
+[data-toast-viewport]:is(:hover, :focus-within) [data-toast] [data-toast-body] {
+  opacity: 1;
+}
+/* The gap under an opened toast still counts as pointing at the stack. */
+[data-toast]::after {
+  content: '';
+  position: absolute;
+  inset: 100% 0 auto;
+  height: 10px;
+}
+[data-toast][data-state='open'] {
+  animation: toast-in 250ms ease;
+}
+[data-toast][data-state='closed'] {
+  animation: toast-out 200ms ease forwards;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    translate: 0 100%;
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    translate: 100% 0;
+  }
 }
 
 /* Toasts sit above a page's sticky action bar (Migrate's Apply, for one) instead of on

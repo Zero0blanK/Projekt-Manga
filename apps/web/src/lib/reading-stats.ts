@@ -132,6 +132,8 @@ export interface YearCovers {
   /** The year's titles. */
   all: YearTitle[];
   busiestDay: YearTitle[];
+  /** The most-read title of each day with reading, by day key. */
+  days: Record<string, YearTitle>;
   biggestMonth: YearTitle[];
   /** By genre and by source, for the top ones. */
   genres: Record<string, YearTitle[]>;
@@ -262,6 +264,9 @@ export function yearInManga(
   const covers: YearCovers = {
     all: coversOf(titleCounts, COVERS_IN_ALL),
     busiestDay: busiest ? coversOf(titlesIn.get(`day:${busiest[0]}`)) : [],
+    days: Object.fromEntries(
+      [...perDay.keys()].map((key) => [key, coversOf(titlesIn.get(`day:${key}`), 1)[0]]),
+    ),
     biggestMonth: coversOf(titlesIn.get(`month:${biggestMonth}`)),
     genres: Object.fromEntries(
       topGenres.map(([genre]) => [genre, coversOf(titlesIn.get(`genre:${genre}`))]),

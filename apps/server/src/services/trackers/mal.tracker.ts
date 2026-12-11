@@ -9,6 +9,7 @@ import type {
   TrackerTokens,
   TrackerRefreshResult,
 } from './tracker.interface.js';
+import { yearOf } from './tracker.interface.js';
 
 /**
  * MyAnimeList requires MAL to approve an API application before it works at all — this
@@ -163,15 +164,31 @@ const searchMedia = async (
   kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
   const data = await apiGet<{
-    data: { node: { id: number; title: string; main_picture?: { medium: string } } }[];
+    data: {
+      node: {
+        id: number;
+        title: string;
+        main_picture?: { medium: string };
+        media_type?: string;
+        status?: string;
+        start_date?: string;
+        num_chapters?: number;
+        num_episodes?: number;
+      };
+    }[];
   }>(
     accessToken,
-    `/${resourceOf(kind)}?q=${encodeURIComponent(query)}&limit=10&fields=id,title,main_picture`,
+    `/${resourceOf(kind)}?q=${encodeURIComponent(query)}&limit=10&fields=id,title,main_picture,media_type,status,start_date,${kind === 'anime' ? 'num_episodes' : 'num_chapters'}`,
   );
   return data.data.map((entry) => ({
     tracker_media_id: String(entry.node.id),
     title: entry.node.title,
     cover_image_url: entry.node.main_picture?.medium ?? null,
+    format: entry.node.media_type,
+    status: entry.node.status,
+    start_year: yearOf(entry.node.start_date),
+    // 0 while the total is unknown.
+    total_units: entry.node.num_chapters || entry.node.num_episodes || undefined,
   }));
 };
 

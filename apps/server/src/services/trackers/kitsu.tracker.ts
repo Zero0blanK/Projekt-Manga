@@ -10,6 +10,7 @@ import type {
   TrackerRefreshResult,
   TrackerTokens,
 } from './tracker.interface.js';
+import { yearOf } from './tracker.interface.js';
 
 /**
  * Kitsu uses the OAuth2 *password* grant: the reader's email/username and password are
@@ -48,6 +49,11 @@ export interface KitsuManga {
     canonicalTitle: string;
     titles?: Record<string, string | null>;
     posterImage?: { small?: string | null; tiny?: string | null } | null;
+    subtype?: string | null;
+    status?: string | null;
+    startDate?: string | null;
+    chapterCount?: number | null;
+    episodeCount?: number | null;
   };
 }
 
@@ -186,6 +192,10 @@ export function mapKitsuSearch(data: { data: KitsuManga[] }): TrackerMediaSearch
     tracker_media_id: m.id,
     title: m.attributes.titles?.en || m.attributes.canonicalTitle,
     cover_image_url: m.attributes.posterImage?.small ?? m.attributes.posterImage?.tiny ?? null,
+    format: m.attributes.subtype,
+    status: m.attributes.status,
+    start_year: yearOf(m.attributes.startDate),
+    total_units: m.attributes.chapterCount ?? m.attributes.episodeCount,
   }));
 }
 
@@ -250,7 +260,7 @@ const searchMedia = async (
   const params = new URLSearchParams({
     'filter[text]': query,
     'page[limit]': '10',
-    [`fields[${mediaKind}]`]: 'canonicalTitle,titles,posterImage',
+    [`fields[${mediaKind}]`]: `canonicalTitle,titles,posterImage,subtype,status,startDate,${mediaKind === 'anime' ? 'episodeCount' : 'chapterCount'}`,
   });
   return mapKitsuSearch(
     await apiGet<{ data: KitsuManga[] }>(accessToken, `/${mediaKind}?${params.toString()}`),

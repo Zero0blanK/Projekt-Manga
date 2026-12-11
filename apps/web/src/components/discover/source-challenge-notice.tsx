@@ -20,8 +20,7 @@ import { SourceSessionManager } from './source-session-manager';
  *
  * On the desktop app there is nothing to press: the check is passed in the background
  * (lib/source-check.ts) and whatever failed is retried when it passes. The reader is only
- * asked for something when the check needs them, in the window that opens by itself, or
- * when it failed. Pasting a session from another browser stays available as a fallback,
+ * asked for something when the check needs a click or failed: one button opens its window. Pasting a session from another browser stays available as a fallback,
  * and is the way in a plain browser, which can't run the check for the server.
  */
 export function SourceChallengeNotice({
@@ -92,8 +91,7 @@ export function SourceChallengeNotice({
           {check.status === 'needs-you' && (
             <p className="flex items-center gap-1.5 text-muted-foreground">
               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-              {sourceName}&apos;s check needs you: finish it in the window that opened. It closes by
-              itself once you&apos;re through.
+              Finish {sourceName}&apos;s check in the window that opened. It closes by itself.
             </p>
           )}
           {check.status === 'passed' && (
@@ -110,7 +108,7 @@ export function SourceChallengeNotice({
                 className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 font-medium text-foreground transition hover:bg-accent"
               >
                 <ShieldQuestion className="h-3.5 w-3.5" aria-hidden />
-                {check.status === 'failed' ? 'Try again' : 'Pass the check'}
+                Open the check
               </button>
             </>
           )}

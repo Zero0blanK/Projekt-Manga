@@ -205,6 +205,50 @@ describe('migration source and option interactions', () => {
     expect(changed).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });
+  it('scrolls a source list in its own box only once it passes 15', () => {
+    const many = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `${index}`,
+        name: `S${index}`,
+        lang: 'en',
+      }));
+    const stage = (available: number, selected: number) => (
+      <MigrationOptionsStage
+        sources={many(available + selected)}
+        selectedIds={many(selected).map((source) => source.id)}
+        options={{ read: true, shelf: true, bookmark: true, categories: true }}
+        hideUnmatched={false}
+        disabled={false}
+        onSources={changed}
+        onOptions={vi.fn()}
+        onHideUnmatched={vi.fn()}
+        onApply={apply}
+      />
+    );
+    const scrolls = () =>
+      [/^Selected/, /^Available/].map(
+        (name) => !!screen.getByRole('region', { name }).querySelector('.overflow-y-auto'),
+      );
+    const view = render(stage(15, 15));
+    expect(scrolls()).toEqual([false, false]);
+    view.rerender(stage(16, 16));
+    expect(scrolls()).toEqual([true, true]);
+  });
+  it('lets a finger scroll the list, and drags by the grip alone', () => {
+    render(<Fixture />);
+    const list = selectedList().querySelector('ul')!;
+    const carry = (from: Element) => {
+      const press = new TestPointerEvent('pointerdown', { ...point(100), bubbles: true });
+      Object.defineProperty(press, 'pointerType', { value: 'touch' });
+      fireEvent(from, press);
+      fireEvent.pointerMove(list, point(220));
+      fireEvent.pointerUp(list, point(220));
+    };
+    carry(within(row('Alpha')).getByText('Alpha'));
+    expect(changed).not.toHaveBeenCalled();
+    carry(row('Alpha').querySelector('[data-drag-grip]')!);
+    expect(order()).toEqual(['Beta', 'Gamma', 'Alpha']);
+  });
   it('requires at least one selected source to advance', async () => {
     render(<Fixture initial={[]} />);
     expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();

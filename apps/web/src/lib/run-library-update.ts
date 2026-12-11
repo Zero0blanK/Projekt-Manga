@@ -29,6 +29,8 @@ export type LibraryUpdateResult = {
    * library list the caller holds). */
   foundTitles: Record<string, string>;
   failedBySource: Record<string, number>;
+  /** Titles in `failed` only waiting on their source's browser check; not in `failedBySource`. */
+  waitingOnCheck?: string[];
   cancelled: boolean;
 };
 
@@ -132,6 +134,7 @@ async function performLibraryUpdate(
   const foundByManga: Record<string, number> = {};
   const foundTitles: Record<string, string> = {};
   const failedBySource: Record<string, number> = {};
+  const waitingOnCheck: string[] = [];
   const startedSources = new Set<string>();
   let cancelled = false;
   const manga = [...requested];
@@ -200,6 +203,10 @@ async function performLibraryUpdate(
       }
       if (result.failed) {
         failed.push(entry.title);
+        if (result.errorCode === CHALLENGE_REQUIRED) {
+          waitingOnCheck.push(entry.title);
+          continue;
+        }
         failedBySource[entry.source] = (failedBySource[entry.source] ?? 0) + 1;
         continue;
       }
@@ -222,5 +229,14 @@ async function performLibraryUpdate(
   }
 
   if (!cancelled) invalidateRecentChapters();
-  return { found, failed, foundBySource, foundByManga, foundTitles, failedBySource, cancelled };
+  return {
+    found,
+    failed,
+    foundBySource,
+    foundByManga,
+    foundTitles,
+    failedBySource,
+    waitingOnCheck,
+    cancelled,
+  };
 }

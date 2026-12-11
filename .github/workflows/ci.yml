@@ -405,6 +405,18 @@ jobs:
         if: github.workflow != 'Release'
         run: npx --workspace=@projekt-manga/extensions playwright install chromium
 
+      # The same smokes as nightly-smoke.yml. Run only at night, a page change that broke one
+      # was merged and failed four nights in a row; here it stops the pull request.
+      - name: Smoke — desktop
+        if: github.workflow != 'Release'
+        run: npm run smoke -- desktop
+
+      - name: Smoke — restore across a restart
+        if: github.workflow != 'Release'
+        run: npm run smoke:restore-restart
+        env:
+          DATABASE_URL: file:./data/ci-generate.db
+
       # Offline: the packaged API on a throwaway database, a fake source in the packaged
       # sandbox, the packaged web server's pages and static files, text recognition on the
       # OCR files it serves, and databases from every release migrated (and a failed

@@ -30,7 +30,7 @@ export function LibraryMoreMenu({
   kind = 'manga',
 }: {
   library: Manga[];
-  /** The library's kind: the year recap opens on it. */
+  /** The library's kind: the year recap and migration open on it. */
   kind?: ContentKind;
 }) {
   const router = useRouter();
@@ -71,7 +71,7 @@ export function LibraryMoreMenu({
           <>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild>
-              <Link href="/migrate">
+              <Link href={kind === 'manga' ? '/migrate' : `/migrate?kind=${kind}`}>
                 <ArrowRightLeft /> Migrate a source
               </Link>
             </DropdownMenuItem>

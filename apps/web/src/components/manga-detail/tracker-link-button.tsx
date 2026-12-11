@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  buildImageProxyUrl,
   getAvailableTrackers,
   getConnectedTrackers,
   getMangaTrackerLinks,
@@ -17,7 +18,8 @@ import {
 import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { useCurrentUser } from '@/lib/session-resource';
 import { useLibraryState, libraryActions } from '@/lib/library-store';
-import { kindOf, metaOf } from '@/lib/content-kinds';
+import { KIND_META, kindOf, metaOf } from '@/lib/content-kinds';
+import { statusLabelFor } from '@/components/media/status-pill';
 import { formatRelative, type Manga } from '@/lib/manga-data';
 import {
   Dialog,
@@ -34,6 +36,25 @@ import { queryClient } from '@/lib/query-client';
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof ApiError ? error.message : fallback;
+}
+
+/** "Manga · 1989 · Ongoing · 386 chapters so far": whatever the tracker says, to tell entries apart. */
+function resultLine(result: TrackerSearchResult, kind: ContentKind): string {
+  const { unit, units } = KIND_META[kind];
+  const count = result.total_units ?? result.latest_unit;
+  return [
+    result.format
+      ?.replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/^(tv|ona|ova)\b|^./, (start) => start.toUpperCase()),
+    result.start_year,
+    statusLabelFor(result.status, kind),
+    count
+      ? `${count} ${(count === 1 ? unit : units).toLowerCase()}${result.total_units ? '' : ' so far'}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 const DEFAULT_SUPPORTED_KINDS: readonly ContentKind[] = [CONTENT_KIND_VALUES[0]];
@@ -221,7 +242,7 @@ function LinkDialogBody({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 space-y-3">
       <div className="flex gap-2">
         <Input
           value={query}
@@ -240,13 +261,31 @@ function LinkDialogBody({
         </button>
       </div>
 
-      <div className="max-h-72 space-y-1 overflow-y-auto">
+      <div className="max-h-96 space-y-1 overflow-y-auto">
         {results.map((result) => (
           <div
             key={result.tracker_media_id}
             className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2"
           >
-            <span className="min-w-0 truncate text-xs text-foreground">{result.title}</span>
+            <span className="flex min-w-0 items-center gap-2.5">
+              {result.cover_image_url ? (
+                // The tracker's cover through the image proxy; next/image can't optimize the proxy.
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={buildImageProxyUrl(result.cover_image_url)}
+                  alt=""
+                  className="h-16 w-11 shrink-0 rounded bg-muted object-cover"
+                />
+              ) : (
+                <span aria-hidden className="h-16 w-11 shrink-0 rounded bg-muted" />
+              )}
+              <span className="min-w-0">
+                <span className="line-clamp-2 text-sm text-foreground">{result.title}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {resultLine(result, kind)}
+                </span>
+              </span>
+            </span>
             <button
               type="button"
               onClick={() => link(result.tracker_media_id)}

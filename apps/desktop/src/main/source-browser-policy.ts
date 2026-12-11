@@ -5,18 +5,26 @@ const SOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export function parseOpenBrowserArgs(args: unknown): {
   sourceId: string;
   closeWhenPassed: boolean;
+  show: boolean;
 } {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) {
     throw new Error('openBrowser expects { sourceId }');
   }
-  const { sourceId, closeWhenPassed } = args as { sourceId?: unknown; closeWhenPassed?: unknown };
+  const { sourceId, closeWhenPassed, show } = args as {
+    sourceId?: unknown;
+    closeWhenPassed?: unknown;
+    show?: unknown;
+  };
   if (typeof sourceId !== 'string' || !SOURCE_ID.test(sourceId)) {
     throw new Error('sourceId must be a source key');
   }
   if (closeWhenPassed !== undefined && typeof closeWhenPassed !== 'boolean') {
     throw new Error('closeWhenPassed must be true or false');
   }
-  return { sourceId, closeWhenPassed: closeWhenPassed === true };
+  if (show !== undefined && typeof show !== 'boolean') {
+    throw new Error('show must be true or false');
+  }
+  return { sourceId, closeWhenPassed: closeWhenPassed === true, show: show === true };
 }
 
 export function isChallengeTitle(title: string): boolean {

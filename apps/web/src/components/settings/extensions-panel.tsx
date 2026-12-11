@@ -104,7 +104,7 @@ export function ExtensionsPanel() {
         </Field>
         <Field
           label="Pass browser checks automatically"
-          hint="Desktop app: when a source asks for a Cloudflare check, pass it in the background, showing its window only if the check needs you"
+          hint="Desktop app: when a source asks for a Cloudflare check, pass it in the background. One that needs a click waits until you use the source"
         >
           <Toggle settingKey={AUTO_OPEN_CHALLENGE_SETTING} defaultOn />
         </Field>

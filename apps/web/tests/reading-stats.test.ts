@@ -90,6 +90,9 @@ describe('year in manga', () => {
     expect(names(covers.genres.Fantasy)).toEqual(['Frieren', 'Dandadan']);
     // Old title was read in 2025; both of 2026's titles were new that year.
     expect(names(covers.newTitles)).toEqual(['Frieren', 'Dandadan']);
+    // One cover a day, for days with reading only.
+    expect(Object.keys(covers.days)).toHaveLength(4);
+    expect(covers.days['2026-01-03'].title).toBe('Frieren');
   });
 
   it('counts new titles, pages, sources and the hours of the day for the story', () => {

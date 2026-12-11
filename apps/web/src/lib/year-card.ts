@@ -27,6 +27,21 @@ export function yearWords(content: ContentKind = 'manga') {
   };
 }
 
+const monthOf = (stats: Pick<YearInManga, 'year' | 'month'>) =>
+  stats.month == null
+    ? null
+    : new Date(stats.year, stats.month).toLocaleDateString(undefined, { month: 'long' });
+
+/** "2026", or "July 2026" for a month's recap. */
+export const periodLabel = (stats: Pick<YearInManga, 'year' | 'month'>) =>
+  [monthOf(stats), stats.year].filter(Boolean).join(' ');
+
+/** "this year", or "in July". */
+export const inPeriod = (stats: Pick<YearInManga, 'year' | 'month'>) => {
+  const month = monthOf(stats);
+  return month ? `in ${month}` : 'this year';
+};
+
 /** What each kind of reader is called, and the line that goes with it. */
 export function readerKindCopy(
   stats: YearInManga,
@@ -34,6 +49,7 @@ export function readerKindCopy(
 ): { name: string; line: string } {
   const top = stats.topTitles[0];
   const w = yearWords(content);
+  const period = stats.month == null ? 'year' : 'month';
   const kinds: Record<ReaderKind, () => { name: string; line: string }> = {
     binger: () => ({
       name: 'The Binger',
@@ -49,11 +65,11 @@ export function readerKindCopy(
     }),
     devoted: () => ({
       name: 'The Devoted',
-      line: `One story had your heart: ${top?.title ?? ''} was ${Math.round(((top?.chapters ?? 0) / Math.max(1, stats.chapters)) * 100)}% of your year.`,
+      line: `One story had your heart: ${top?.title ?? ''} was ${Math.round(((top?.chapters ?? 0) / Math.max(1, stats.chapters)) * 100)}% of your ${period}.`,
     }),
     explorer: () => ({
       name: 'The Explorer',
-      line: `${stats.newTitles} of your ${stats.titles} titles were new to you this year.`,
+      line: `${stats.newTitles} of your ${stats.titles} titles were new to you ${inPeriod(stats)}.`,
     }),
     steady: () => ({
       name: `The Steady ${w.person}`,
@@ -107,25 +123,25 @@ export async function drawYearCard(
   const ctx = canvas.getContext('2d');
   if (!ctx) return Promise.resolve(null);
   const gradient = ctx.createLinearGradient(0, 0, 1080, 1350);
-  gradient.addColorStop(0, '#1d1712');
-  gradient.addColorStop(1, '#3a2614');
+  gradient.addColorStop(0, '#0f1526');
+  gradient.addColorStop(1, '#123a57');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, 1080, 1350);
 
-  ctx.fillStyle = '#e9a25a';
+  ctx.fillStyle = '#3db5ea';
   ctx.font = '600 44px system-ui, sans-serif';
   const w = yearWords(options.content);
-  ctx.fillText(`My ${stats.year} in ${w.name}`, 80, 130);
+  ctx.fillText(`My ${periodLabel(stats)} in ${w.name}`, 80, 130);
   const kind = readerKindCopy(stats, options.content);
-  ctx.fillStyle = '#f4f0ea';
+  ctx.fillStyle = '#f1f6fd';
   ctx.font = 'italic 400 64px Georgia, serif';
   ctx.fillText(kind.name, 80, 215);
 
   const big = (label: string, value: string, x: number, y: number) => {
-    ctx.fillStyle = '#f4f0ea';
+    ctx.fillStyle = '#f1f6fd';
     ctx.font = '700 88px system-ui, sans-serif';
     ctx.fillText(value, x, y);
-    ctx.fillStyle = '#a39c8f';
+    ctx.fillStyle = '#a3b6cc';
     ctx.font = '400 30px system-ui, sans-serif';
     ctx.fillText(label, x, y + 44);
   };
@@ -135,7 +151,7 @@ export async function drawYearCard(
   big('longest streak (days)', String(stats.longestStreak), 560, 540);
 
   // The most read as a row of covers, each with its rank and name under it.
-  ctx.fillStyle = '#f4f0ea';
+  ctx.fillStyle = '#f1f6fd';
   ctx.font = '600 34px system-ui, sans-serif';
   ctx.fillText(`Most ${w.done}`, 80, 660);
   const coverWidth = 160;
@@ -148,7 +164,7 @@ export async function drawYearCard(
     ctx.beginPath();
     ctx.roundRect(x, coverTop, coverWidth, coverHeight, 14);
     ctx.clip();
-    ctx.fillStyle = '#2b2219';
+    ctx.fillStyle = '#1a2740';
     ctx.fillRect(x, coverTop, coverWidth, coverHeight);
     if (image) {
       // Fill the box like CSS object-fit: cover.
@@ -159,28 +175,28 @@ export async function drawYearCard(
       ctx.drawImage(image, x + (coverWidth - w) / 2, coverTop + (coverHeight - h) / 2, w, h);
       ctx.filter = 'none';
     } else {
-      ctx.fillStyle = '#a39c8f';
+      ctx.fillStyle = '#a3b6cc';
       ctx.font = 'italic 400 96px Georgia, serif';
       ctx.textAlign = 'center';
       ctx.fillText(entry.title.charAt(0), x + coverWidth / 2, coverTop + coverHeight / 2 + 32);
       ctx.textAlign = 'start';
     }
     ctx.restore();
-    ctx.fillStyle = '#e9a25a';
+    ctx.fillStyle = '#3db5ea';
     ctx.beginPath();
     ctx.arc(x + 24, coverTop + 24, 18, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#1d1712';
+    ctx.fillStyle = '#0f1526';
     ctx.font = '700 22px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(String(index + 1), x + 24, coverTop + 32);
     ctx.textAlign = 'start';
-    ctx.fillStyle = '#f4f0ea';
+    ctx.fillStyle = '#f1f6fd';
     ctx.font = '400 24px system-ui, sans-serif';
     ctx.fillText(clip(entry.title, 12), x, coverTop + coverHeight + 36);
   });
   if (stats.topGenres.length) {
-    ctx.fillStyle = '#a39c8f';
+    ctx.fillStyle = '#a3b6cc';
     ctx.font = '400 30px system-ui, sans-serif';
     ctx.fillText(
       clip(
@@ -195,19 +211,27 @@ export async function drawYearCard(
     );
   }
 
-  const max = Math.max(1, ...stats.months);
-  stats.months.forEach((count, index) => {
+  // A year's months, or a month's days, as bars across the same width.
+  const bars = stats.month == null ? stats.months : stats.days;
+  const step = 936 / bars.length;
+  const barWidth = Math.round(step * 0.67);
+  const max = Math.max(1, ...bars);
+  bars.forEach((count, index) => {
     const height = Math.round((count / max) * 170);
-    ctx.fillStyle = '#e9a25a';
-    ctx.fillRect(80 + index * 78, 1245 - height, 52, height);
-    ctx.fillStyle = '#a39c8f';
+    ctx.fillStyle = '#3db5ea';
+    ctx.fillRect(80 + index * step, 1245 - height, barWidth, height);
+    ctx.fillStyle = '#a3b6cc';
     ctx.font = '400 26px system-ui, sans-serif';
-    ctx.fillText(MONTHS[index], 94 + index * 78, 1290);
+    // Every fifth day is enough to read a month by.
+    const label = stats.month == null ? MONTHS[index] : (index + 1) % 5 ? '' : String(index + 1);
+    ctx.textAlign = 'center';
+    ctx.fillText(label, 80 + index * step + barWidth / 2, 1290);
+    ctx.textAlign = 'start';
   });
   return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
 }
 
-/** Saves the card as `projekt-manga-<year>.png`. */
+/** Saves the card as `projekt-manga-<year>.png`, or `-<year>-<month>.png` for a month. */
 export async function saveYearCard(
   stats: YearInManga,
   options: YearCardOptions = {},
@@ -217,7 +241,8 @@ export async function saveYearCard(
   const href = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = href;
-  anchor.download = `projekt-manga-${stats.year}.png`;
+  const month = stats.month == null ? '' : `-${String(stats.month + 1).padStart(2, '0')}`;
+  anchor.download = `projekt-manga-${stats.year}${month}.png`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(href), 10_000);
 }
