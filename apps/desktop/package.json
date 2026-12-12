@@ -27,7 +27,7 @@
     "stage": "node scripts/stage-installer.mjs"
   },
   "dependencies": {
-    "@paralleldrive/cuid2": "^2.2.2",
+    "@paralleldrive/cuid2": "^3.3.0",
     "electron-updater": "^6.8.11",
     "image-size": "2.3.0",
     "yauzl": "^3.4.0"
