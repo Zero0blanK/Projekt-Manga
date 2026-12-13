@@ -48,6 +48,7 @@ vi.mock('@/lib/library-store', () => ({
 }));
 vi.mock('@/lib/source-display-language', () => ({
   useSourceDisplayLanguage: () => ['all', vi.fn()],
+  parseDisplayLanguageList: () => [],
   sourceLanguageFilter: () => null,
 }));
 
@@ -206,10 +207,7 @@ describe('InstalledSourceCard for torrent sources', () => {
         pinned={false}
         privateReading={false}
         onTogglePin={vi.fn()}
-        onToggleIncognito={vi.fn()}
-        canMoveUp={false}
-        canMoveDown={false}
-        onMovePin={vi.fn()}
+        onOpenOptions={vi.fn()}
       />,
     );
 

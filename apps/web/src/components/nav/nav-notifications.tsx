@@ -1,93 +1,77 @@
 'use client';
 
-import { useState } from 'react';
 import { NAV_ITEM_SIZE, NavLabel } from '@/components/nav/nav-button';
 import Link from 'next/link';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
 import { formatRelative } from '@/lib/manga-data';
 import { Cover } from '@/components/cover';
 import { useLibraryState, libraryActions, applyLibraryAction } from '@/lib/library-store';
-import { useRecentChapters, groupChaptersByManga } from '@/lib/notifications-store';
+import { KIND_META } from '@/lib/content-kinds';
+import {
+  groupChaptersByManga,
+  newUnitHref,
+  newUnitsLabel,
+  nextUnit,
+  useRecentChapters,
+  type MangaUpdate,
+} from '@/lib/notifications-store';
 import { useSetting } from '@/lib/app-store';
 import { useUnreadUpdateTitles } from '@/lib/unread-updates';
-import { Bell, BellOff, ChevronDown } from 'lucide-react';
+import { Bell, BellOff } from 'lucide-react';
 
 /** Titles listed in the dropdown before it defers to the full page. */
 const PREVIEW_LIMIT = 5;
 
 function UpdateRow({
   update,
-  unread,
+  unseen,
   onNavigate,
 }: {
-  update: ReturnType<typeof groupChaptersByManga>[number];
-  unread: boolean;
+  update: MangaUpdate;
+  unseen: boolean;
   onNavigate: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const newest = update.chapters[0];
-  const multiple = update.chapters.length > 1;
+  const meta = KIND_META[update.kind];
+  const next = nextUnit(update);
 
   return (
-    <li className="border-b border-border/40 last:border-0">
-      <div className="flex items-center gap-3 px-3 py-2 transition hover:bg-accent">
-        <Link
-          href={`/manga/${update.mangaId}`}
-          onClick={onNavigate}
-          className="flex min-w-0 flex-1 items-center gap-3"
-        >
-          <span className="relative shrink-0">
-            <Cover
-              mangaId={update.mangaId}
-              src={update.thumbnailUrl ? buildImageProxyUrl(update.thumbnailUrl) : null}
-              alt=""
-              className="h-9 w-7"
-            />
-            {unread && (
-              <span className="absolute -left-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />
-            )}
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium text-foreground">
-              {update.title}
-            </span>
-            <span className="block text-xs text-muted-foreground">
-              {multiple
-                ? `${update.chapters.length} new chapters`
-                : `Chapter ${newest.chapter_number}`}
-              {update.fetchedAt ? ` · ${formatRelative(update.fetchedAt)}` : ''}
-            </span>
-          </span>
-        </Link>
-        {multiple && (
-          <button
-            type="button"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            aria-label={`${open ? 'Hide' : 'Show'} chapters for ${update.title}`}
-            className="shrink-0 rounded-md p-1 text-muted-foreground transition hover:bg-accent hover:text-foreground"
+    <li className="flex items-center gap-2 pr-3 transition hover:bg-accent/60">
+      <Link
+        href={meta.detailHref(update.mangaId)}
+        onClick={onNavigate}
+        className="flex min-w-0 flex-1 items-center gap-3 py-2 pl-4"
+      >
+        <Cover
+          mangaId={update.mangaId}
+          src={update.thumbnailUrl ? buildImageProxyUrl(update.thumbnailUrl) : null}
+          alt=""
+          className="h-12 w-9 shrink-0"
+        />
+        <span className="min-w-0 flex-1">
+          <span
+            className={`block truncate text-xs ${unseen ? 'font-semibold text-foreground' : 'text-muted-foreground'}`}
           >
-            <ChevronDown className={`h-3.5 w-3.5 transition ${open ? 'rotate-180' : ''}`} />
-          </button>
-        )}
-      </div>
-
-      {multiple && open && (
-        <ul className="border-t border-border/40 bg-background/40 py-1">
-          {update.chapters.map((chapter) => (
-            <li key={chapter.id}>
-              <Link
-                href={`/reader/${update.mangaId}?ch=${chapter.chapter_number}`}
-                onClick={onNavigate}
-                className="block truncate px-3 py-1.5 pl-13 text-[11px] text-muted-foreground transition hover:bg-accent hover:text-foreground"
-              >
-                Chapter {chapter.chapter_number}
-                {chapter.name ? ` · ${chapter.name}` : ''}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
+            {unseen && (
+              <span className="mr-1.5 inline-block h-1.5 w-1.5 rounded-full bg-primary align-middle">
+                <span className="sr-only">New: </span>
+              </span>
+            )}
+            {update.title}
+          </span>
+          <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+            {newUnitsLabel(update)}
+            {update.fetchedAt ? `, ${formatRelative(update.fetchedAt)}` : ''}
+          </span>
+        </span>
+      </Link>
+      <Link
+        href={newUnitHref(update, next)}
+        onClick={onNavigate}
+        aria-label={`${meta.verb} ${update.title}, ${meta.unit} ${next.chapter_number}`}
+        className="grid h-8 shrink-0 place-items-center rounded-full border border-border px-3 text-[11px] font-medium text-foreground transition hover:border-primary hover:text-primary pointer-coarse:h-11"
+      >
+        {meta.verb}
+      </Link>
     </li>
   );
 }
@@ -120,16 +104,7 @@ export function NavNotifications({
         }
         aria-expanded={open}
         aria-controls="nav-notifications-panel"
-        onClick={() => {
-          const next = !open;
-          onOpenChange(next);
-          if (next && unreadMangaIds.length > 0) {
-            applyLibraryAction(
-              libraryActions.markAllNotificationsRead(unreadMangaIds),
-              "Couldn't mark every update as read — try again.",
-            );
-          }
-        }}
+        onClick={() => onOpenChange(!open)}
         className={`relative grid h-11 w-full place-items-center rounded-full transition nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl focus-visible:outline-2 focus-visible:outline-primary ${
           open
             ? 'bg-accent text-foreground'
@@ -146,31 +121,46 @@ export function NavNotifications({
       {open && (
         <div
           id="nav-notifications-panel"
-          className="absolute right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
+          // On a phone two more items follow the bell: reach past them, or the left side is cut off.
+          className="absolute right-0 max-sm:-right-24 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
         >
-          <div className="border-b border-border/60 px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-            New chapters
+          <div className="flex min-h-11 items-center justify-between gap-2 border-b border-border/60 pl-4 pr-2">
+            <span className="text-sm font-semibold text-foreground">New chapters</span>
+            {unreadMangaIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() =>
+                  applyLibraryAction(
+                    libraryActions.markAllNotificationsRead(unreadMangaIds),
+                    "Couldn't mark every update as seen.",
+                  )
+                }
+                className="rounded-md px-2 py-1.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-foreground pointer-coarse:min-h-11"
+              >
+                Mark all as seen
+              </button>
+            )}
           </div>
           {!alertsEnabled ? (
             <div className="px-4 py-5 text-center text-xs text-muted-foreground">
-              New chapter alerts are off — turn them back on in Settings › Notifications.
+              Alerts are off. Turn them on in Settings › Notifications.
             </div>
           ) : updates.length === 0 ? (
             <div className="px-4 py-5 text-center text-xs text-muted-foreground">
-              No new chapters — run Update Library to check your sources.
+              No new chapters yet.
             </div>
           ) : (
-            <ul className="max-h-80 overflow-auto py-1">
+            <ul className="max-h-96 overflow-auto py-1">
               {updates.slice(0, PREVIEW_LIMIT).map((update) => (
                 <UpdateRow
                   key={update.mangaId}
                   update={update}
-                  unread={!readNotifications.includes(update.mangaId)}
+                  unseen={!readNotifications.includes(update.mangaId)}
                   onNavigate={() => {
                     onOpenChange(false);
                     applyLibraryAction(
                       libraryActions.markNotificationRead(update.mangaId),
-                      "Couldn't mark this update as read — try again.",
+                      "Couldn't mark this update as seen.",
                     );
                   }}
                 />
@@ -182,7 +172,7 @@ export function NavNotifications({
             onClick={() => onOpenChange(false)}
             className="block border-t border-border/60 px-4 py-2.5 text-center text-[11px] font-medium text-primary transition hover:bg-accent"
           >
-            View all notifications →
+            View all
           </Link>
         </div>
       )}

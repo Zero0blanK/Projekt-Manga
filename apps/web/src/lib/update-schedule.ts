@@ -1,3 +1,4 @@
+import type { ContentKind } from '@projekt-manga/types';
 import type { ShelfStatus } from '@/lib/app-store';
 import { parseShelfRuleKey } from '@/lib/category-preferences';
 
@@ -199,11 +200,13 @@ export function chapterAlertTitles(
   foundByManga: Readonly<Record<string, number>>,
   titleOf: (mangaId: string) => string | undefined,
   options: Parameters<typeof notifiableTitles>[1],
-): Array<{ title: string; count: number }> {
+  kindOf: (mangaId: string) => ContentKind | null | undefined = () => undefined,
+): Array<{ title: string; count: number; kind?: ContentKind }> {
   return notifiableTitles(foundByManga, options)
     .map(([mangaId, count]) => ({
       title: (titleOf(mangaId) ?? 'A title').trim().slice(0, 200) || 'A title',
       count: Math.min(count, 10_000),
+      kind: kindOf(mangaId) ?? undefined,
     }))
     .slice(0, 200);
 }

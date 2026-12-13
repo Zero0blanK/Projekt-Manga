@@ -13,11 +13,15 @@ import prisma from '../../src/configs/prisma.config.js';
  */
 
 const sourceMocks = vi.hoisted(() => ({
-  installed: new Set(['fake-src']),
+  installed: new Set(['fake-src', 'anime-src']),
 }));
 
 vi.mock('../../src/services/sourceResolver.service.js', () => ({
-  resolveSource: vi.fn(async (id: string) => (sourceMocks.installed.has(id) ? { id } : undefined)),
+  resolveSource: vi.fn(async (id: string) =>
+    sourceMocks.installed.has(id)
+      ? { id, ...(id === 'anime-src' ? { kind: 'anime' } : {}) }
+      : undefined,
+  ),
 }));
 
 vi.mock('../../src/services/source.service.js', () => ({
@@ -250,6 +254,54 @@ describe('restoring downloads found on disk', () => {
       expect(scan.roots).toEqual([root]);
       expect(scan.titles.map((title) => title.title)).toEqual(['New Title']);
     }
+  });
+
+  it('brings back a finished episode as anime, and leaves an unfinished one as leftover', async () => {
+    const showDir = path.join(root, 'Show [anime-src]');
+    await mkdir(showDir, { recursive: true });
+    await writeTitleIdentity(showDir, {
+      source: 'anime-src',
+      slug: 'show',
+      title: 'Show',
+      author: null,
+      thumbnailUrl: null,
+    });
+    for (const number of [1, 2]) {
+      const dir = path.join(showDir, `Chapter_${number} - ep-${number}`);
+      await mkdir(dir, { recursive: true });
+      await writeChapterIdentity(dir, {
+        source: 'anime-src',
+        mangaSlug: 'show',
+        mangaTitle: 'Show',
+        chapterKey: `ep-${number}`,
+        chapterNumber: number,
+        chapterName: null,
+        scanlator: null,
+        pageCount: 120,
+      });
+      await writeFile(path.join(dir, 'episode.mp4'), 'video');
+      // Episode 2 stopped before its manifest, the last thing a download writes.
+      if (number === 1) {
+        await writeFile(path.join(dir, 'media.json'), '{"kind":"mp4","mediaFile":"episode.mp4"}');
+      }
+      await utimes(dir, DAY_AGO, DAY_AGO);
+    }
+
+    const orphans = await downloadService.getOrphanedDownloadFolders();
+    expect(orphans.map((orphan) => orphan.chapterFolder)).toEqual(['Chapter_2 - ep-2']);
+
+    const scan = await scanForDownloadsToRestore();
+    const show = scan.titles.find((title) => title.title === 'Show');
+    expect(show).toMatchObject({ status: 'ready', chapters: { ready: 1 } });
+    expect(await restoreDownloads([show!.id])).toMatchObject({ restored: 1 });
+    expect(await prisma.manga.findFirst({ where: { slug: 'show' } })).toMatchObject({
+      kind: 'anime',
+    });
+    // Its bytes count as anime disk use, not manga.
+    downloadService.invalidateDownloadStorageUsage();
+    const stats = await downloadService.getDownloadStats();
+    expect(stats?.sizeByKind.anime).toBeGreaterThan(0);
+    expect(stats?.sizeByKind.manga).toBe(0);
   });
 
   it('offers only incomplete or unidentifiable folders for deletion', async () => {

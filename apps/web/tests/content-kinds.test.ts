@@ -3,6 +3,8 @@ import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import {
   KIND_META,
   kindOf,
+  newUnitsLabel,
+  unitCounts,
   metaOf,
   sourceKindOf,
   titleHref,
@@ -70,5 +72,20 @@ describe('content kinds', () => {
     expect(KIND_META.anime.resumeHref('a1', { unit: 3 })).toBe('/watch/a1');
     expect(KIND_META.anime.resumeLabel({})).toBe('Start Watching');
     expect(KIND_META.anime.resumeLabel({ unit: 3 })).toBe('Continue Ep. 3');
+  });
+});
+
+describe('what a library update found', () => {
+  const kinds: Record<string, 'manga' | 'anime'> = { m: 'manga', a: 'anime' };
+  const kindOfId = (id: string) => kinds[id];
+
+  it('names chapters, episodes, or both by the titles that had something new', () => {
+    expect(newUnitsLabel(1, { m: 1 }, kindOfId)).toBe('1 new chapter');
+    expect(newUnitsLabel(3, { a: 3, m: 0 }, kindOfId)).toBe('3 new episodes');
+    expect(newUnitsLabel(4, { a: 1, m: 3 }, kindOfId)).toBe('4 new chapters and episodes');
+    expect(newUnitsLabel(2, { other: 2 }, () => undefined)).toBe('2 new chapters');
+    expect(unitCounts([{ kind: 'manga' }, {}, { kind: 'anime' }])).toBe('2 chapters and 1 episode');
+    expect(unitCounts([{ kind: 'anime' }, { kind: 'anime' }])).toBe('2 episodes');
+    expect(unitCounts([])).toBe('');
   });
 });

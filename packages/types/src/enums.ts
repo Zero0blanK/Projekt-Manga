@@ -62,3 +62,8 @@ export const isDevicePlatform = (v: unknown): v is DevicePlatform =>
 export const isTrackerService = (v: unknown): v is TrackerService =>
   isMember(TRACKER_SERVICE_VALUES, v);
 export const isContentKind = (v: unknown): v is ContentKind => isMember(CONTENT_KIND_VALUES, v);
+
+/** An episode counts as watched once this much of it has played: the credits and the next
+ * episode preview usually fill the rest. The server marks it watched; the player drops its
+ * download on leaving it. */
+export const EPISODE_WATCHED_FRACTION = 0.9;

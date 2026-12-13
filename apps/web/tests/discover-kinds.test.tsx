@@ -108,6 +108,7 @@ vi.mock('@/lib/source-health-status', () => ({
 }));
 vi.mock('@/lib/source-display-language', () => ({
   useSourceDisplayLanguage: () => ['all', vi.fn()],
+  parseDisplayLanguageList: () => [],
   sourceLanguageFilter: () => null,
   sourceLanguageValues: () => ({}),
 }));

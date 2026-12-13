@@ -836,7 +836,7 @@ export function SourceChapterList({
                       <ChapterRowText
                         number={c.chapter_number}
                         title={c.name || `${meta.unit} ${c.chapter_number}`}
-                        date={c.release_date ? formatRelative(c.release_date) : 'Unknown date'}
+                        date={c.release_date ? formatRelative(c.release_date) : null}
                         group={groupName}
                         read={read}
                         unitShort={meta.unitShort}

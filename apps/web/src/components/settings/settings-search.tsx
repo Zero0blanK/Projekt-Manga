@@ -55,7 +55,7 @@ const groups: Array<{ section: SectionId; description: string; labels: string[] 
       'Mute new-chapter alerts',
       'Check a title when you reload its page',
       'Refresh covers during update',
-      'Check for new chapters automatically',
+      'Check for new chapters and episodes automatically',
       'Check interval',
       'Source alerts and cadence',
     ],
@@ -129,10 +129,11 @@ const groups: Array<{ section: SectionId; description: string; labels: string[] 
     description: 'Where downloads are kept, disk storage and automatic downloads',
     labels: [
       'Open folder',
+      'Downloads at once',
       'Storage limit',
-      'Download new chapters',
+      'Download new chapters and episodes',
       'Download ahead',
-      'Delete after reading',
+      'Delete after reading or watching',
     ],
   },
   {

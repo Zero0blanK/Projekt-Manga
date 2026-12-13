@@ -3,10 +3,10 @@ import { NotificationsPageClient } from './client';
 
 export const metadata: Metadata = {
   title: 'Notifications — Projekt Manga',
-  description: 'New chapters for series in your library, plus the source update log.',
+  description: 'New chapters and episodes for titles in your library, plus the source update log.',
   openGraph: {
     title: 'Notifications — Projekt Manga',
-    description: 'New chapters for series in your library.',
+    description: 'New chapters and episodes for titles in your library.',
   },
 };
 

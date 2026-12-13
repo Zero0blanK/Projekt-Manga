@@ -50,9 +50,9 @@ const OPTIONS: { key: keyof WipeSelection; label: string; detail: string }[] = [
   },
   {
     key: 'downloads',
-    label: 'Downloaded chapters',
+    label: 'Downloaded chapters and episodes',
     detail:
-      'Delete every downloaded chapter on this server, including files shared with other accounts.',
+      'Delete every downloaded chapter and episode on this server, including files shared with other accounts.',
   },
 ];
 

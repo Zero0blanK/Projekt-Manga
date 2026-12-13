@@ -232,7 +232,10 @@ export function fromMangaDetails(item: MangaWithDetails): Manga {
 export function resumePosition(
   chapters: MangaChapterRecord[],
 ): Pick<Manga, 'currentChapter' | 'currentChapterTitle' | 'currentPage'> {
-  const touched = chapters.filter((c) => c.is_read || c.last_page_read > 0);
+  // An episode carries how far it played rather than a page.
+  const touched = chapters.filter(
+    (c) => c.is_read || c.last_page_read > 0 || (c.last_position_sec ?? 0) > 0,
+  );
   const lastTouched = sortByChapterNumber(touched)[0];
   const finished = lastTouched
     ? lastTouched.is_read ||

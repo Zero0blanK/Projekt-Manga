@@ -361,6 +361,7 @@ const api = createServer((request, response) => {
       failed: 0,
       totalSize: 0,
       storageLimit: 10 * 1024 ** 3,
+      atOnce: 3,
       freeBytes: null,
     };
   }

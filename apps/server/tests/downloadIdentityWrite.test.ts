@@ -74,6 +74,7 @@ describe('a finished download', () => {
       { id: 'download-1', file_path: filePath },
       chapter,
       source,
+      new AbortController(),
     );
 
     const chapterDir = path.join(root, filePath);

@@ -270,7 +270,9 @@ function ProgressRow({ entry }: { entry: JoinedEntry }) {
           style={{ width: `${entry.progress * 100}%` }}
         />
       </div>
-      <span className="text-xs tabular-nums text-muted-foreground">{entry.progressLabel}</span>
+      <span className="shrink-0 whitespace-nowrap text-xs tabular-nums text-muted-foreground">
+        {entry.progressLabel}
+      </span>
     </div>
   );
 }

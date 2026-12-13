@@ -77,6 +77,32 @@ describe('identifying a chapter folder', () => {
     expect(await isRestorableChapterFolder(dir)).toBe(true);
   });
 
+  it('counts an episode folder by its finished video, not page files', async () => {
+    root = await mkdtemp(path.join(os.tmpdir(), 'pm-identity-'));
+    const dir = path.join(root, 'Show [src]', 'Chapter_1 - key');
+    await mkdir(dir, { recursive: true });
+    await writeChapterIdentity(dir, {
+      source: 'src',
+      mangaSlug: 'show',
+      mangaTitle: 'Show',
+      chapterKey: 'ep-1',
+      chapterNumber: 1,
+      pageCount: 237,
+    });
+    // Downloading: no manifest yet, so not finished.
+    await writeFile(path.join(dir, 'episode.mp4'), 'video');
+    expect(await isRestorableChapterFolder(dir)).toBe(false);
+
+    await writeFile(path.join(dir, 'media.json'), '{"kind":"mp4","mediaFile":"episode.mp4"}');
+    const folder = await identifyChapterFolder(dir);
+    expect(folder.complete).toBe(true);
+    expect(folder.pages).toEqual({ count: 237, highest: 237, sizeBytes: 5 });
+    expect(await isRestorableChapterFolder(dir)).toBe(true);
+
+    await writeFile(path.join(dir, 'media.json'), '{"kind":"mp4","mediaFile":"../episode.mp4"}');
+    expect(await isRestorableChapterFolder(dir)).toBe(false);
+  });
+
   it('treats a folder with a gap in its pages as incomplete', async () => {
     root = await mkdtemp(path.join(os.tmpdir(), 'pm-identity-'));
     const dir = path.join(root, 'Title [src]', 'Chapter_2 - key');

@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import downloadRepository from '../repositories/download.repository.js';
 import chapterRepository from '../repositories/chapter.repository.js';
 import mangaRepository from '../repositories/manga.repository.js';
+import userChapterStateRepository from '../repositories/userChapterState.repository.js';
 import downloadWorker from '../workers/download.worker.js';
 import { createImageRequestHeaders } from '../utils/userAgent.js';
 import {
@@ -37,7 +38,13 @@ import {
   type OrphanedDownloadFolder,
 } from '../utils/downloadOrphans.js';
 import { isRestorableChapterFolder, sanitizePathSegment } from '../utils/downloadIdentity.js';
-import type { DownloadedEpisodeMedia } from '@projekt-manga/types';
+import {
+  CONTENT_KIND_VALUES,
+  isContentKind,
+  type ContentKind,
+  type DownloadedEpisodeMedia,
+} from '@projekt-manga/types';
+import { DOWNLOADS_AT_ONCE, updateDownloadsAtOnceBodySchema } from '@projekt-manga/schemas';
 import { isSafeMediaFilename, readEpisodeMediaManifest } from './episodeDownload.service.js';
 
 function responseStatusOf(error: unknown): number | undefined {
@@ -65,12 +72,15 @@ const pageFilename = (page: number, ext: string) => `page_${String(page).padStar
 class DownloadService {
   private static readonly DEFAULT_DOWNLOAD_STORAGE_BYTES = 10 * 1024 * 1024 * 1024;
   private storageLimitBytes = DownloadService.DEFAULT_DOWNLOAD_STORAGE_BYTES;
+  private downloadsAtOnce: number = DOWNLOADS_AT_ONCE.default;
   private readonly storageConfigPath: string;
   private readonly folderConfigPath: string;
   private static readonly MAX_PAGE_BYTES = 50 * 1024 * 1024;
   private downloadDir: string =
     process.env.DOWNLOAD_DIR || DownloadService.resolveDefaultDownloadDir();
   private storageUsageBytes: number | null = null;
+  /** Disk use of finished downloads by kind of title, kept until the total is invalidated. */
+  private storageUsageByKind: Record<ContentKind, number> | null = null;
   private storageWriteLock: Promise<void> = Promise.resolve();
   private folderMaintenanceLock: Promise<void> = Promise.resolve();
   private pathPolicy!: DownloadPathPolicy;
@@ -111,6 +121,8 @@ class DownloadService {
         )
           throw new Error('Invalid download storage configuration');
         this.storageLimitBytes = saved.bytes;
+        const atOnce = updateDownloadsAtOnceBodySchema.safeParse(saved);
+        if (atOnce.success) this.downloadsAtOnce = atOnce.data.atOnce;
       } catch (error) {
         if (!isMissingFile(error))
           console.warn(
@@ -188,7 +200,7 @@ class DownloadService {
     fs.mkdirSync(resolved, { recursive: true });
     const approved = this.pathPolicy.approve(resolved);
     this.downloadDir = approved;
-    this.storageUsageBytes = null;
+    this.invalidateDownloadStorageUsage();
     this.saveDownloadDirChoice(this.downloadDir);
     return this.downloadDir;
   }
@@ -200,7 +212,7 @@ class DownloadService {
     fs.mkdirSync(resolved, { recursive: true });
     const approved = this.pathPolicy.approve(resolved);
     this.downloadDir = approved;
-    this.storageUsageBytes = null;
+    this.invalidateDownloadStorageUsage();
     this.saveDownloadDirChoice(null);
     return this.downloadDir;
   }
@@ -227,25 +239,41 @@ class DownloadService {
     if (!Number.isSafeInteger(bytes) || bytes <= 0)
       throw new ValidationError('Storage limit must be a positive integer number of bytes.');
     await this.withStorageWriteLock(async () => {
-      if (process.env.NODE_ENV !== 'test') {
-        const temporary = `${this.storageConfigPath}.${randomUUID()}.tmp`;
-        try {
-          await fsp.mkdir(path.dirname(this.storageConfigPath), { recursive: true });
-          await fsp.writeFile(temporary, JSON.stringify({ bytes }), { mode: 0o600 });
-          await fsp.rename(temporary, this.storageConfigPath);
-        } catch {
-          throw new ServiceUnavailableError('Could not save the download storage limit.');
-        } finally {
-          await fsp.rm(temporary, { force: true });
-        }
-      }
+      await this.saveDownloadConfig({ bytes, atOnce: this.downloadsAtOnce });
       this.storageLimitBytes = bytes;
     });
+  }
+
+  getDownloadsAtOnce(): number {
+    return this.downloadsAtOnce;
+  }
+
+  async setDownloadsAtOnce(atOnce: number): Promise<void> {
+    await this.withStorageWriteLock(async () => {
+      await this.saveDownloadConfig({ bytes: this.storageLimitBytes, atOnce });
+      this.downloadsAtOnce = atOnce;
+    });
+    downloadWorker.setMaxConcurrent(atOnce);
+  }
+
+  private async saveDownloadConfig(config: { bytes: number; atOnce: number }): Promise<void> {
+    if (process.env.NODE_ENV === 'test') return;
+    const temporary = `${this.storageConfigPath}.${randomUUID()}.tmp`;
+    try {
+      await fsp.mkdir(path.dirname(this.storageConfigPath), { recursive: true });
+      await fsp.writeFile(temporary, JSON.stringify(config), { mode: 0o600 });
+      await fsp.rename(temporary, this.storageConfigPath);
+    } catch {
+      throw new ServiceUnavailableError('Could not save the download settings.');
+    } finally {
+      await fsp.rm(temporary, { force: true });
+    }
   }
 
   /** Discards the cached storage usage total (call after external deletions/cancellations). */
   invalidateDownloadStorageUsage(): void {
     this.storageUsageBytes = null;
+    this.storageUsageByKind = null;
   }
 
   /** Verifies that writing `additionalBytes` will not exceed the configured storage limit. */
@@ -750,9 +778,20 @@ class DownloadService {
     }
   }
 
-  async getAllDownloads(page?: { limit?: number; offset?: number }) {
+  /** Every download with where its reader got to: the account's own place when signed in. */
+  async getAllDownloads(page?: { limit?: number; offset?: number }, user_id?: string) {
     try {
       const downloads = await downloadRepository.getAllDownloads(page);
+      const userStates = user_id
+        ? new Map(
+            (
+              await userChapterStateRepository.getForChapters(
+                user_id,
+                downloads.map((d) => d.chapter_id),
+              )
+            ).map((state) => [state.chapter_id, state]),
+          )
+        : null;
       return await mapConcurrent(downloads, DownloadService.FOLDER_CHECK_CONCURRENCY, async (d) => {
         const recordedPath = d.downloaded_path
           ? path.isAbsolute(d.downloaded_path)
@@ -772,6 +811,7 @@ class DownloadService {
         ) {
           safeDownloadPath = '';
         }
+        const progress = userStates ? userStates.get(d.chapter_id) : d.chapter;
 
         return {
           id: d.id,
@@ -782,6 +822,11 @@ class DownloadService {
           mangaSlug: d.manga.slug,
           status: downloadWorker.isPaused(d.id) ? 'PAUSED' : d.status,
           mangaTitle: d.manga.title,
+          kind: isContentKind(d.manga.kind) ? d.manga.kind : 'manga',
+          is_read: progress?.is_read ?? false,
+          last_page_read: progress?.last_page_read ?? 0,
+          last_position_sec: progress?.last_position_sec ?? 0,
+          duration_sec: d.chapter.duration_sec ?? null,
           chapterTitle: d.chapter.name || `Chapter ${d.chapter.chapter_number}`,
           chapterNumber: d.chapter.chapter_number,
           pages_total: d.pages_total,
@@ -1078,6 +1123,7 @@ class DownloadService {
       const failed = downloads.filter((d) => d.status === 'FAILED');
 
       const totalSize = await this.getDownloadStorageUsage();
+      const sizeByKind = await this.getStorageUsageByKind(completed);
 
       let freeBytes: number | null = null;
       try {
@@ -1093,12 +1139,36 @@ class DownloadService {
         inProgress: inProgress.length,
         failed: failed.length,
         totalSize,
+        sizeByKind,
         storageLimit: this.getDownloadStorageLimitBytes(),
+        atOnce: this.downloadsAtOnce,
         freeBytes,
       };
     } catch (error) {
       rethrowKnownOrWrap(error, new PrismaError('Failed to get download stats'));
     }
+  }
+
+  /** Each finished download's folder, summed by the kind of title it belongs to. */
+  private async getStorageUsageByKind(
+    completed: Awaited<ReturnType<typeof downloadRepository.getAllDownloads>>,
+  ): Promise<Record<ContentKind, number>> {
+    if (this.storageUsageByKind) return this.storageUsageByKind;
+    const totals = Object.fromEntries(CONTENT_KIND_VALUES.map((kind) => [kind, 0])) as Record<
+      ContentKind,
+      number
+    >;
+    await mapConcurrent(completed, DownloadService.FOLDER_CHECK_CONCURRENCY, async (d) => {
+      const recorded = d.downloaded_path
+        ? path.resolve(this.downloadDir, d.downloaded_path)
+        : path.resolve(this.downloadDir, d.file_path);
+      const folder = this.pathPolicy.resolveAllowedExistingPath(recorded);
+      if (!folder) return;
+      totals[isContentKind(d.manga.kind) ? d.manga.kind : 'manga'] +=
+        await this.getDirectorySize(folder);
+    });
+    this.storageUsageByKind = totals;
+    return totals;
   }
 
   private async getDirectorySize(dirPath: string): Promise<number> {

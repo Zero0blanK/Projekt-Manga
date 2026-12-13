@@ -17,6 +17,7 @@ import {
   isLibraryUpdateRunning,
   runLibraryUpdate,
 } from '@/lib/run-library-update';
+import { newUnitsLabel } from '@/lib/content-kinds';
 import { actions, useAppState, useNumberSetting, useSetting } from '@/lib/app-store';
 import { showWindowNotification } from '@/lib/window-notification';
 import { isQuietHours } from '@/lib/notification-preferences';
@@ -195,8 +196,9 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
             shelf,
           });
           if (notifiedNewChapters > 0 && notifyNewChapters) {
-            const summary = `${notifiedNewChapters} new chapter${notifiedNewChapters === 1 ? '' : 's'} found automatically.`;
-            toast({ title: 'New chapters available', description: summary });
+            const kindById = new Map(entries.map((entry) => [entry.id, entry.kind ?? undefined]));
+            const summary = `${newUnitsLabel(notifiedNewChapters, foundByManga, (id) => kindById.get(id))} found automatically.`;
+            toast({ title: 'New in your library', description: summary });
             const quiet =
               quietHoursEnabled && isQuietHours(new Date(), quietHoursStart, quietHoursEnd);
             // Settings › Notifications › Outside the app: the same titles, to the user's
@@ -214,12 +216,13 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
                   categoryMembers,
                   shelf,
                 },
+                (mangaId) => kindById.get(mangaId),
               );
               if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);
             }
             if (notifyOutsideApp && !quiet) {
               showWindowNotification({
-                title: 'New chapters available',
+                title: 'New in your library',
                 body: summary,
                 tag: 'library-update',
                 destination: '/notifications',

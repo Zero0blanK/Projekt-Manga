@@ -157,6 +157,20 @@ export async function listPageFiles(chapterDir: string): Promise<PageFiles> {
   return { count, highest, sizeBytes };
 }
 
+/** A downloaded episode: the video `media.json` names, which the download writes last. */
+async function episodeMediaSize(chapterDir: string): Promise<number | null> {
+  try {
+    const { mediaFile } = JSON.parse(
+      await fsp.readFile(path.join(chapterDir, 'media.json'), 'utf8'),
+    ) as { mediaFile?: unknown };
+    if (typeof mediaFile !== 'string' || mediaFile !== path.basename(mediaFile)) return null;
+    const stat = await fsp.lstat(path.join(chapterDir, mediaFile));
+    return stat.isFile() && stat.size > 0 ? stat.size : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface IdentifiedChapterFolder {
   /** From the chapter's info file, when it has one: exact. */
   identity: ChapterIdentity | null;
@@ -187,6 +201,17 @@ export async function identifyChapterFolder(chapterDir: string): Promise<Identif
           keySuffix: chapterFolder.keySuffix,
         }
       : null;
+  const episodeSize = pages.count === 0 ? await episodeMediaSize(chapterDir) : null;
+  if (episodeSize !== null) {
+    // Counted as the parts it was downloaded in, so a restored episode keeps that total.
+    const count = identity?.pageCount ?? 1;
+    return {
+      identity,
+      legacy,
+      pages: { count, highest: count, sizeBytes: episodeSize },
+      complete: true,
+    };
+  }
   const complete =
     pages.count > 0 &&
     pages.count === pages.highest &&

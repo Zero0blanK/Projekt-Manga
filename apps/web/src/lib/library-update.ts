@@ -156,9 +156,9 @@ export function dueForSmartUpdate(
   });
 }
 
-/** Entries that have been opened but not finished — at least one chapter read, with
- * chapters still to go. */
-export function isStarted(manga: Manga): boolean {
+/** Entries that have been opened but not finished: a chapter read, or (`opened`) one begun
+ * from history, such as an episode paused part-way, with more still to go. */
+export function isStarted(manga: Manga, opened = false): boolean {
   const progress = manga.progress ?? 0;
-  return progress > 0 && progress < 1;
+  return (progress > 0 || opened) && progress < 1;
 }

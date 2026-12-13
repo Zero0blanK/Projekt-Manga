@@ -21,6 +21,9 @@ import { useEpisodeProgress } from '@/components/player/use-episode-progress';
 import { WatchEpisodeRail } from '@/components/player/watch-episode-rail';
 import { WatchServerRow } from '@/components/player/watch-server-row';
 import { WatchToolbar, type EpisodeDownloadState } from '@/components/player/watch-toolbar';
+import { afterChapterRead, downloadAhead } from '@/lib/auto-downloads';
+import { isSourceIncognito } from '@/lib/incognito';
+import { EPISODE_WATCHED_FRACTION } from '@projekt-manga/types';
 import {
   DEFAULT_SKIP_INTRO_SEC,
   availableAudioTracks,
@@ -472,8 +475,31 @@ export function WatchPageClient({
       : null,
   );
 
+  // The reader's download automations, for episodes: keep the next ones downloaded, and
+  // once one is watched (the server's 90%), drop its download when the player leaves it —
+  // not while it may still be playing from that file.
+  const episodeByNumber = useMemo(
+    () => new Map((episodes ?? []).map((item) => [item.chapter_number, item])),
+    [episodes],
+  );
+  const watchedEpisode = useRef<string | null>(null);
+  useEffect(() => {
+    if (!episode || isSourceIncognito(manga.source)) return;
+    const numbers = [...episodeByNumber.keys()];
+    const pick = (number: number) => episodeByNumber.get(number);
+    void downloadAhead(manga, episode.chapter_number, numbers, pick).catch(() => undefined);
+    return () => {
+      if (watchedEpisode.current !== episode.id) return;
+      void afterChapterRead(manga, episode.chapter_number, numbers, pick).catch(() => undefined);
+    };
+    // Once per episode: the list refreshing must not queue or delete again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode?.id, episodeByNumber.size > 0]);
+
   const handlePlayerTime = useCallback(
     (position: number, duration: number | undefined, now?: boolean) => {
+      if (episode && duration && position >= duration * EPISODE_WATCHED_FRACTION)
+        watchedEpisode.current = episode.id;
       if (initialStartRef.current && Number.isFinite(position) && position > 0) {
         initialStartRef.current.startAt = position;
       }
@@ -496,7 +522,7 @@ export function WatchPageClient({
       prefetch.catch(() => {});
       inflightStreamPrefetches.set(cacheKey, prefetch);
     },
-    [report, manga.source, manga.slug],
+    [report, manga.source, manga.slug, episode],
   );
 
   const handleSelectStream = useCallback((streamIdx: number) => {

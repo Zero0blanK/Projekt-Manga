@@ -36,7 +36,8 @@ describe('Confirmed batch download cancellation', () => {
   it('requires confirmation and keeps only failed jobs selected for retry', async () => {
     const onChange = vi.fn();
     render(<ActiveDownloadsList rows={rows} onChange={onChange} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Select all active' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel selected (3)' }));
     expect(await screen.findByText(/remove their partial files/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -72,7 +73,8 @@ describe('Confirmed batch download cancellation', () => {
     );
     const onChange = vi.fn();
     const { rerender } = render(<ActiveDownloadsList rows={rows} onChange={onChange} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Select all active' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel selected (3)' }));
     await acceptCancel();
     await waitFor(() => expect(mocks.cancelDownload).toHaveBeenCalledTimes(1));

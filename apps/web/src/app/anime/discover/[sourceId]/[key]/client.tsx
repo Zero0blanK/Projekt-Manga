@@ -12,6 +12,7 @@ import {
 import type { Chapters, MangaDetails } from '@projekt-manga/types';
 import { Check, Play, Plus } from 'lucide-react';
 import { refreshDownloads } from '@/components/downloads/row-data';
+import { DownloadMenu } from '@/components/manga-detail/action-bar';
 import { MangaDetailLayout } from '@/components/manga-detail/detail-layout';
 import { SimilarTitles } from '@/components/manga-detail/similar-titles';
 import { SourceChapterList } from '@/components/manga-detail/source-chapter-list';
@@ -333,6 +334,8 @@ export function AnimePreviewClient({
               {busy === 'add' ? 'Adding…' : 'Add to library'}
             </button>
           )}
+          {/* As on a manga preview: downloads belong to a title in the library. */}
+          {libraryRow && <DownloadMenu manga={libraryRow} />}
         </>
       }
     >

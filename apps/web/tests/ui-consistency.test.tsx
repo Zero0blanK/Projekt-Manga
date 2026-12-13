@@ -32,6 +32,7 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
     failed: 0,
     totalSize: 0,
     storageLimit: 0,
+    atOnce: 3,
   })),
 }));
 vi.mock('@/lib/library-store', () => ({
@@ -62,6 +63,9 @@ vi.mock('@/lib/session-resource', () => ({
 }));
 vi.mock('@/components/cover', () => ({ Cover: () => <div data-testid="cover" /> }));
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
+vi.mock('@/components/downloads/row-data', () => ({
+  useDownloadRows: () => ({ completed: [], active: [] }),
+}));
 
 const { setPreviousLocation, getPreviousLocation, setLastVisitedPath, getLastVisitedPath } =
   await import('@/lib/nav-history');

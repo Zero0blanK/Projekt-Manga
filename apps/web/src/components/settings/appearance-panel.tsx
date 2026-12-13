@@ -363,7 +363,10 @@ export function AppearancePanel() {
         >
           <Toggle settingKey="showUnreadBadge" defaultOn />
         </Field>
-        <Field label="Download count on covers" hint="Chapters downloaded for offline reading">
+        <Field
+          label="Download count on covers"
+          hint="Chapters and episodes downloaded for offline use"
+        >
           <Toggle settingKey={DOWNLOAD_BADGE_SETTING} />
         </Field>
         <Field

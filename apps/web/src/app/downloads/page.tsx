@@ -3,10 +3,10 @@ import { DownloadsPageClient } from './client';
 
 export const metadata: Metadata = {
   title: 'Downloads — Projekt Manga',
-  description: 'Manage offline chapters, monitor active downloads, and free up storage.',
+  description: 'Open chapters and episodes offline, watch the download queue, and free up storage.',
   openGraph: {
     title: 'Downloads — Projekt Manga',
-    description: 'Manage offline chapters and storage.',
+    description: 'Chapters and episodes saved on this device.',
   },
 };
 

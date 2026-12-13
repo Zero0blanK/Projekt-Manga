@@ -29,6 +29,7 @@ beforeEach(() => {
     failed: 0,
     totalSize: 0,
     storageLimit: 10 * 1024 ** 3,
+    atOnce: 3,
     freeBytes: null,
   });
   getOrphanedDownloadFolders.mockResolvedValue([]);
@@ -52,11 +53,12 @@ describe('StorageStats', () => {
       failed: 1,
       totalSize: 2 * 1024 ** 3,
       storageLimit: 10 * 1024 ** 3,
+      atOnce: 3,
       freeBytes: 512 * 1024 ** 2,
     });
     render(<StorageStats />);
     expect(await screen.findByRole('status')).toHaveTextContent(/less than 1 GB free/i);
-    await waitFor(() => expect(screen.getByText('8.0 GB')).toBeTruthy());
+    expect(screen.getByText('8.0 GB left of your 10.0 GB limit')).toBeInTheDocument();
   });
 
   it('does not invent a free-space warning when the filesystem does not report capacity', async () => {
@@ -67,6 +69,7 @@ describe('StorageStats', () => {
       failed: 0,
       totalSize: 0,
       storageLimit: 10 * 1024 ** 3,
+      atOnce: 3,
       freeBytes: null,
     });
     render(<StorageStats />);
@@ -105,6 +108,6 @@ describe('StorageStats', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Retry scan' }));
     await waitFor(() => expect(getOrphanedDownloadFolders).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry scan' })).toBeNull());
-    expect(screen.getByText('Quota remaining')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Storage' })).toBeInTheDocument();
   });
 });

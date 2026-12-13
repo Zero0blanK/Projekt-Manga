@@ -142,6 +142,13 @@ export interface DownloadSummary {
   mangaSlug: string;
   status: string;
   mangaTitle: string;
+  /** `manga` or `anime`; a download of an `anime` title is an episode. */
+  kind: ContentKind;
+  /** Where this account got to in it. */
+  is_read: boolean;
+  last_page_read: number;
+  last_position_sec: number;
+  duration_sec: number | null;
   chapterTitle: string;
   chapterNumber: number;
   pages_total: number;
@@ -160,7 +167,11 @@ export interface DownloadStats {
   inProgress: number;
   failed: number;
   totalSize: number;
+  /** Disk use of finished downloads, by kind of title. */
+  sizeByKind?: Partial<Record<ContentKind, number>>;
   storageLimit: number;
+  /** How many downloads run side by side. */
+  atOnce: number;
   freeBytes: number | null;
 }
 

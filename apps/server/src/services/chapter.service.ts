@@ -1,4 +1,4 @@
-import type { Chapters } from '@projekt-manga/types';
+import { EPISODE_WATCHED_FRACTION, type Chapters } from '@projekt-manga/types';
 import type { AddChapterAsHistoryBody } from '@projekt-manga/schemas';
 import chapterRepository from '../repositories/chapter.repository.js';
 import historyRepository from '../repositories/history.repository.js';
@@ -163,10 +163,6 @@ const markChapterByLastPage = async (
     rethrowKnownOrWrap(error, new PrismaError('Failed to mark chapter by page count'));
   }
 };
-
-/** The share of an episode played after which it counts as watched; credits and the next
- * episode preview usually fill the rest. */
-export const EPISODE_WATCHED_FRACTION = 0.9;
 
 export const isEpisodeWatched = (position_sec: number, duration_sec?: number) =>
   !!duration_sec && position_sec >= duration_sec * EPISODE_WATCHED_FRACTION;
@@ -381,6 +377,26 @@ const markPreviousChaptersAsUnread = async (
   return markChaptersBulk(manga_slug, chapters, false, mangaMeta, user_id);
 };
 
+/** The chapters with this account's own read state; as stored when nobody is signed in. */
+const withUserState = async <T extends { id: string }>(chapters: T[], user_id?: string) => {
+  if (!user_id) return chapters;
+  const states = await userChapterStateRepository.getForChapters(
+    user_id,
+    chapters.map((c) => c.id),
+  );
+  const stateByChapter = new Map(states.map((s) => [s.chapter_id, s]));
+  return chapters.map((c) => {
+    const state = stateByChapter.get(c.id);
+    return {
+      ...c,
+      is_read: state?.is_read ?? false,
+      is_bookmark: state?.is_bookmark ?? false,
+      last_page_read: state?.last_page_read ?? 0,
+      last_position_sec: state?.last_position_sec ?? 0,
+    };
+  });
+};
+
 const getChapter = async (manga_slug: string, user_id?: string, source?: string) => {
   try {
     const manga = await mangaRepository.getMangaIdBySlug(manga_slug, source);
@@ -389,26 +405,7 @@ const getChapter = async (manga_slug: string, user_id?: string, source?: string)
       throw new MangaNotFoundError('Manga not found');
     }
 
-    const chapters = await chapterRepository.getChapter(manga.id);
-    if (!user_id) {
-      return chapters;
-    }
-
-    const states = await userChapterStateRepository.getForChapters(
-      user_id,
-      chapters.map((c) => c.id),
-    );
-    const stateByChapter = new Map(states.map((s) => [s.chapter_id, s]));
-    return chapters.map((c) => {
-      const state = stateByChapter.get(c.id);
-      return {
-        ...c,
-        is_read: state?.is_read ?? false,
-        is_bookmark: state?.is_bookmark ?? false,
-        last_page_read: state?.last_page_read ?? 0,
-        last_position_sec: state?.last_position_sec ?? 0,
-      };
-    });
+    return await withUserState(await chapterRepository.getChapter(manga.id), user_id);
   } catch (error) {
     rethrowKnownOrWrap(error, new PrismaError('Failed to get chapter'));
   }
@@ -470,10 +467,9 @@ const syncChapters = async (manga_slug: string, latest: Chapters[], source?: str
   }
 };
 
-const getChapterFetchDate = async () => {
+const getChapterFetchDate = async (user_id?: string) => {
   try {
-    const chapters = await chapterRepository.getChapterFetchDate();
-    return chapters;
+    return await withUserState(await chapterRepository.getChapterFetchDate(user_id), user_id);
   } catch (error) {
     rethrowKnownOrWrap(error, new PrismaError('Failed to get chapter fetch date'));
   }

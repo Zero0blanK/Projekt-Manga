@@ -44,3 +44,11 @@ export function requireAdmin(req: Request, _res: Response, next: NextFunction) {
   if (isHostRequest(req)) return next();
   return next(new ForbiddenError('This action is only available from the server host'));
 }
+
+/** Guards changes to things every account shares, such as downloaded files: a signed-in
+ * account or the server's own machine. On a hosted server this keeps out anyone who can
+ * merely reach it; the desktop app is the host, so nothing changes there. */
+export function requireAccountOrHost(req: Request, _res: Response, next: NextFunction) {
+  if (req.user || isHostRequest(req)) return next();
+  return next(new ForbiddenError('Sign in to change downloads on this server'));
+}

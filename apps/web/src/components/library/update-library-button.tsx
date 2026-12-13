@@ -14,6 +14,8 @@ import {
 } from '@/lib/update-schedule';
 import { entriesInGlobalUpdate, useGlobalUpdateRules } from '@/lib/library-update';
 import { runLibraryUpdate, useLibraryUpdateProgress } from '@/lib/run-library-update';
+import { kindOf, newUnitsLabel } from '@/lib/content-kinds';
+import type { ContentKind } from '@projekt-manga/types';
 import { RefreshCw } from 'lucide-react';
 import { showWindowNotification } from '@/lib/window-notification';
 
@@ -21,9 +23,14 @@ import { showWindowNotification } from '@/lib/window-notification';
  * "Update library": the button below, the command palette, and the desktop tray and app
  * menu all start the same check with the same toasts.
  */
-export function useUpdateLibrary() {
+/** `kind` limits the check to one library (the anime tab updates only anime); without it, everything. */
+export function useUpdateLibrary(kind?: ContentKind) {
   const progress = useLibraryUpdateProgress();
-  const { manga: library, filling, refresh } = useMangaLibrary();
+  const { manga: wholeLibrary, filling, refresh } = useMangaLibrary();
+  const library = useMemo(
+    () => (kind ? wholeLibrary.filter((m) => kindOf(m) === kind) : wholeLibrary),
+    [wholeLibrary, kind],
+  );
   const { shelf } = useLibraryState();
   // Settings > Library > Library updates. Smart update is for scheduled runs only:
   // pressing the button means "check everything now".
@@ -78,6 +85,7 @@ export function useUpdateLibrary() {
           categoryMembers,
           shelf,
         },
+        (mangaId) => byId.get(mangaId)?.kind,
       );
       if (titles.length) void sendChapterAlert({ titles }).catch(() => undefined);
     }
@@ -91,17 +99,17 @@ export function useUpdateLibrary() {
     const titles = `${manga.length} title${manga.length === 1 ? '' : 's'}`;
     const summary =
       found > 0
-        ? `${found} new chapter${found === 1 ? '' : 's'} across ${titles}.`
+        ? `${newUnitsLabel(found, foundByManga, (id) => manga.find((entry) => entry.id === id)?.kind ?? undefined)} across ${titles}.`
         : failed.length > 0
-          ? `No new chapters found in the titles that could be checked.`
-          : `No new chapters found across ${titles}.`;
+          ? `Nothing new found in the titles that could be checked.`
+          : `Nothing new found across ${titles}.`;
     toast({
       title: failed.length > 0 ? 'Library check incomplete' : 'Library up to date',
       description: summary,
     });
     if (found > 0 && showDesktop) {
       showWindowNotification({
-        title: 'New chapters available',
+        title: 'New in your library',
         body: summary,
         tag: 'library-update',
         destination: '/notifications',
@@ -123,8 +131,8 @@ export function useUpdateLibrary() {
   return { updateLibrary, progress, running, filling, titleCount: manga.length };
 }
 
-export function UpdateLibraryButton() {
-  const { updateLibrary, progress, running, filling, titleCount } = useUpdateLibrary();
+export function UpdateLibraryButton({ kind }: { kind?: ContentKind } = {}) {
+  const { updateLibrary, progress, running, filling, titleCount } = useUpdateLibrary(kind);
   return (
     <>
       {/* Icon-only, sized to match ViewToggle and the library filters beside it. It keeps

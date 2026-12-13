@@ -110,6 +110,14 @@ const remove = async (id: string, user_id: string | null) => {
   await notificationChannelRepository.remove(id);
 };
 
+/** "chapter(s)", "episode(s)", or both, by the kinds of title in the update. */
+function unitsOf(titles: ChapterAlertBody['titles'], total: number): string {
+  const kinds = new Set(titles.map((entry) => entry.kind ?? 'manga'));
+  if (kinds.size > 1) return 'chapters and episodes';
+  const unit = kinds.has('anime') ? 'episode' : 'chapter';
+  return total === 1 ? unit : `${unit}s`;
+}
+
 /** The message, from what an update found. Plain text: every service shows it as-is. */
 export function alertText(titles: ChapterAlertBody['titles']): { title: string; body: string } {
   const total = titles.reduce((sum, entry) => sum + entry.count, 0);
@@ -118,7 +126,7 @@ export function alertText(titles: ChapterAlertBody['titles']): { title: string; 
     .map((entry) => `• ${entry.title}: ${entry.count} new`);
   if (titles.length > LISTED_TITLES) lines.push(`and ${titles.length - LISTED_TITLES} more titles`);
   return {
-    title: `${total} new chapter${total === 1 ? '' : 's'}`,
+    title: `${total} new ${unitsOf(titles, total)}`,
     body: lines.join('\n'),
   };
 }

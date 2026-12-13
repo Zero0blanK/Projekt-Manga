@@ -501,7 +501,7 @@ export function PrivacyPanel() {
                 <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md bg-muted/50 p-3 text-sm">
                   <dt>Titles</dt>
                   <dd className="text-right">{backup.manga.length}</dd>
-                  <dt>Chapters</dt>
+                  <dt>Chapters and episodes</dt>
                   <dd className="text-right">
                     {backup.manga.reduce((total, title) => total + title.chapters.length, 0)}
                   </dd>
@@ -527,7 +527,7 @@ export function PrivacyPanel() {
                         <dd className="text-right">{mergePreview.matchingTitles}</dd>
                         <dt>New titles added</dt>
                         <dd className="text-right">{mergePreview.addedTitles}</dd>
-                        <dt>Incoming chapters skipped for matching titles</dt>
+                        <dt>Incoming chapters and episodes skipped for matching titles</dt>
                         <dd className="text-right">{mergePreview.skippedChapters}</dd>
                         <dt>Incoming shelf states skipped for matching titles</dt>
                         <dd className="text-right">{mergePreview.skippedLibraryStates}</dd>

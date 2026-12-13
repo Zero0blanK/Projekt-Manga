@@ -67,6 +67,22 @@
           "text": "Built-in shelves can be renamed"
         },
         {
+          "type": "added",
+          "text": "Settings › Downloads › Downloads at once: how many chapters download side by side, from 1 to 5. The rest of a batch waits its turn"
+        },
+        {
+          "type": "improved",
+          "text": "Notifications: open any new chapter straight from the list, Read starts at the first one you haven't read, and the update log shows each source's problem once instead of once per title"
+        },
+        {
+          "type": "improved",
+          "text": "Downloads: a shelf of covers, each with a button that opens the page you left off at and a list of everything downloaded of it. Covers fill with colour as their pages arrive, and failed downloads can be tried again"
+        },
+        {
+          "type": "improved",
+          "text": "Discover: the three dots on a source open its details, with switches for incognito, pinning and each of its languages"
+        },
+        {
           "type": "improved",
           "text": "Source health covers every installed source, Suwayomi extensions included, instead of only the app's own extensions"
         },
@@ -217,6 +233,14 @@
         {
           "type": "fixed",
           "text": "Light and Paper themes, read chapter rows, Unknown group and filter counts now meet text contrast guidelines, and toasts no longer cover a page's action bar"
+        },
+        {
+          "type": "fixed",
+          "text": "A batch of downloads started all at once instead of 3 at a time"
+        },
+        {
+          "type": "fixed",
+          "text": "Choosing another language for a multilingual extension turned its pin and its incognito mode off"
         }
       ]
     },

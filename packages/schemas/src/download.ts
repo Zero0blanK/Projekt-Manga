@@ -22,6 +22,14 @@ export const updateDownloadStorageLimitBodySchema = z.object({
 });
 export type UpdateDownloadStorageLimitBody = z.infer<typeof updateDownloadStorageLimitBodySchema>;
 
+/** How many chapters or episodes download side by side. */
+export const DOWNLOADS_AT_ONCE = { min: 1, max: 5, default: 3 } as const;
+
+export const updateDownloadsAtOnceBodySchema = z.object({
+  atOnce: z.number().int().min(DOWNLOADS_AT_ONCE.min).max(DOWNLOADS_AT_ONCE.max),
+});
+export type UpdateDownloadsAtOnceBody = z.infer<typeof updateDownloadsAtOnceBodySchema>;
+
 export const cleanupOrphanedDownloadsBodySchema = z.object({
   ids: z
     .array(z.string().regex(/^[a-f0-9]{64}$/))

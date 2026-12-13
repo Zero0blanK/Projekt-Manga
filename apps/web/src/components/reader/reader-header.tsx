@@ -59,7 +59,7 @@ export function ReaderHeader({
         fallbackHref={`/manga/${manga.id}`}
         label="Close reader"
         escapeKey
-        className="grid h-9 w-9 place-items-center rounded-lg text-white/70 hover:bg-white/5 hover:text-white"
+        className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-white/70 hover:bg-white/5 hover:text-white"
       >
         <X className="h-4 w-4" />
       </ExitReaderButton>
@@ -119,7 +119,7 @@ export function ReaderHeader({
             onClick={onZoomReset}
             aria-label="Reset zoom"
             title="Reset zoom"
-            className="w-11 text-center text-xs tabular-nums text-white/60 transition hover:text-white"
+            className="h-8 w-11 pointer-coarse:h-11 text-center text-xs tabular-nums text-white/60 transition hover:text-white"
           >
             {Math.round(zoom * 100)}%
           </button>
