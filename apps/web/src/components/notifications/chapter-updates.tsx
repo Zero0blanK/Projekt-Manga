@@ -86,9 +86,13 @@ function UpdateRow({ update, unseen }: { update: MangaUpdate; unseen: boolean })
       {/* On a phone the chapters and the button share a second line; wide screens give each
           its own column, so they line up down the list. */}
       <div className="col-span-3 flex items-end justify-between gap-3 lg:contents">
+        {/* One new chapter is the button beside it; the list keeps its column, unseen. */}
         <ul
           aria-label={`New ${meta.units.toLowerCase()}`}
-          className="flex min-w-0 flex-wrap gap-1.5"
+          className={cn(
+            'flex min-w-0 flex-wrap gap-1.5',
+            shown.length === 1 && hidden === 0 && 'invisible',
+          )}
         >
           {shown.map((chapter) => {
             const label = `${meta.unit} ${chapter.chapter_number}`;
@@ -134,7 +138,7 @@ function UpdateRow({ update, unseen }: { update: MangaUpdate; unseen: boolean })
             'flex h-9 shrink-0 items-center justify-center whitespace-nowrap rounded-full px-4 text-xs font-semibold transition pointer-coarse:h-11',
             next.is_read
               ? 'border border-border text-muted-foreground hover:text-foreground'
-              : 'bg-foreground text-background hover:opacity-90',
+              : 'bg-primary/15 text-primary hover:bg-primary/25',
           )}
         >
           {meta.verb} {meta.unitShort} {next.chapter_number}

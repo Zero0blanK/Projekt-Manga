@@ -32,6 +32,7 @@ import {
 import { Checkbox } from '@/components/ui/checkbox';
 import { Cover } from '@/components/cover';
 import { PageShell, PageHeader, EmptyState, RowList } from '@/components/page-shell';
+import { LoadError } from '@/components/load-error';
 import { RowListSkeleton } from '@/components/skeletons';
 import { Clock3, Play, Trash2, X, ChevronDown } from 'lucide-react';
 import { historyEntryKind, historyResumeHref, historyTitleHref } from '@/lib/history-navigation';
@@ -712,16 +713,9 @@ export function HistoryPageClient() {
         {loading ? (
           <RowListSkeleton count={8} />
         ) : error ? (
-          <EmptyState>
-            Couldn&apos;t load your history.
-            <button
-              type="button"
-              onClick={retry}
-              className="mt-3 block w-full text-xs text-primary hover:opacity-80"
-            >
-              Try again
-            </button>
-          </EmptyState>
+          <LoadError error={error} onRetry={retry}>
+            Your history didn&apos;t load.
+          </LoadError>
         ) : history.length === 0 ? (
           <EmptyState>
             Nothing read or watched yet — open a chapter or episode to start tracking.

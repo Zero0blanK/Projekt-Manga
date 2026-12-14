@@ -311,7 +311,7 @@ export function MangaCard({
       coverSrc={manga.thumbnailUrl}
       sourceId={manga.source}
       compact={compact}
-      subtitle={!compact && meta.showMangaCredits ? authorLine(manga) : undefined}
+      subtitle={!compact && meta.showMangaCredits && manga.authors ? authorLine(manga) : undefined}
       belowTitle={countsBelow ? <CoverCountsLine counts={counts} onCover={compact} /> : undefined}
       className={onSelect ? 'select-none touch-pan-y' : undefined}
       onClick={(event) => {

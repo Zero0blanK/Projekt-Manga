@@ -347,7 +347,7 @@ export function TitleSidePanel({
               type="button"
               onClick={() => setAllCharacters((value) => !value)}
               aria-expanded={allCharacters}
-              className="mt-3 text-xs font-medium text-primary hover:underline"
+              className="relative after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] mt-3 text-xs font-medium text-primary hover:underline"
             >
               {allCharacters ? 'Show fewer' : `Show all ${characters.length}`}
             </button>

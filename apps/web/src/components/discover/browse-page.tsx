@@ -382,12 +382,15 @@ export function DiscoverBrowsePage({
                       setQuery('');
                     }}
                     aria-label="Clear search"
-                    className="hover:text-foreground"
+                    className="relative after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] hover:text-foreground"
                   >
                     <X className="h-3.5 w-3.5" />
                   </button>
                 )}
-                <button type="submit" className="font-medium text-primary hover:opacity-80">
+                <button
+                  type="submit"
+                  className="relative after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] font-medium text-primary hover:opacity-80"
+                >
                   Search
                 </button>
               </form>

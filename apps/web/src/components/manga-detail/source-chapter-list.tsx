@@ -412,6 +412,8 @@ export function SourceChapterList({
       ].sort()
     : [];
   const sorted = sortByChapterNumber(filtered, sortDir);
+  // "Unknown group" on every row says nothing; the column shows once any chapter has one.
+  const showGroup = meta.showMangaCredits && chapters.some((c) => knownGroup(c.scanlator));
   const filterKey = JSON.stringify([q, status, group, sortDir]);
   useChapterFilterScroll(filterKey);
   const chapterWindow = useChapterWindow(
@@ -840,7 +842,7 @@ export function SourceChapterList({
                         group={groupName}
                         read={read}
                         unitShort={meta.unitShort}
-                        showGroup={meta.showMangaCredits}
+                        showGroup={showGroup}
                         progressTextOverride={playbackLabel}
                         progress={pageProgress}
                       />

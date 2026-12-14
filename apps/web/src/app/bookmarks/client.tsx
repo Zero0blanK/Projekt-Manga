@@ -5,13 +5,14 @@ import Link from 'next/link';
 import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { KIND_META, kindOf } from '@/lib/content-kinds';
 import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
-import { PAGE_FRAME } from '@/components/page-shell';
+import { EmptyState, PageHeader, PageShell } from '@/components/page-shell';
+import { SelectMenu } from '@/components/ui/select-menu';
 import { MangaCard } from '@/components/manga-card';
 import { MangaGrid } from '@/components/manga-grid';
 import { useMangaLibrary, useLibraryState } from '@/lib/library-store';
 import { MangaGridSkeleton } from '@/components/skeletons';
 import { LoadError } from '@/components/load-error';
-import { Bookmark, ArrowUpDown } from 'lucide-react';
+import { Bookmark } from 'lucide-react';
 
 type KindFilter = 'all' | ContentKind;
 
@@ -40,7 +41,6 @@ export function BookmarksPageClient() {
   const loadError = libraryError ?? stateError;
   const retry = () => Promise.all([libraryError && refreshLibrary(), stateError && refreshState()]);
   const [sort, setSort] = useState<(typeof sorts)[number]['value']>('recent');
-  const [sortOpen, setSortOpen] = useState(false);
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
 
   const allBookmarked = useMemo(() => {
@@ -82,58 +82,26 @@ export function BookmarksPageClient() {
   );
 
   return (
-    <div className={PAGE_FRAME}>
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h1 className="text-display text-3xl text-foreground sm:text-4xl lg:text-5xl">
-            Bookmarks
-          </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
+    <PageShell>
+      <PageHeader
+        title="Bookmarks"
+        description={
+          <>
             <span className="text-foreground">{manga.length}</span>{' '}
             {manga.length === 1 ? 'title' : 'titles'} bookmarked
-          </p>
-        </div>
-
-        {manga.length > 0 && (
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setSortOpen((v) => !v)}
-              className="flex items-center gap-2 rounded-lg border border-border/60 px-3 py-2 text-xs text-muted-foreground hover:text-foreground"
-            >
-              <ArrowUpDown className="h-3.5 w-3.5" /> {sorts.find((s) => s.value === sort)?.label}
-            </button>
-            {sortOpen && (
-              <>
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  aria-label="Close sort menu"
-                  className="fixed inset-0 z-10"
-                  onClick={() => setSortOpen(false)}
-                />
-                <div className="absolute right-0 top-11 z-20 w-44 overflow-hidden rounded-xl border border-border/70 bg-popover shadow-lg">
-                  {sorts.map((s) => (
-                    <button
-                      type="button"
-                      key={s.value}
-                      onClick={() => {
-                        setSort(s.value);
-                        setSortOpen(false);
-                      }}
-                      className={`block w-full px-3 py-2 text-left text-xs transition hover:bg-accent ${
-                        sort === s.value ? 'text-primary' : 'text-muted-foreground'
-                      }`}
-                    >
-                      {s.label}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </div>
+          </>
+        }
+        actions={
+          manga.length > 0 && (
+            <SelectMenu
+              label="Sort bookmarks"
+              value={sort}
+              options={sorts}
+              onChange={(value) => setSort(value as typeof sort)}
+            />
+          )
+        }
+      />
 
       {showKindTabs && (
         <div className="mt-6">
@@ -158,17 +126,13 @@ export function BookmarksPageClient() {
           </LoadError>
         </div>
       ) : manga.length === 0 ? (
-        <div className="mt-12 rounded-2xl border border-dashed border-border/60 p-12 text-center">
-          <Bookmark className="mx-auto h-8 w-8 text-muted-foreground" />
-          <p className="mt-3 text-sm text-muted-foreground">
+        <div className="mt-10">
+          <EmptyState icon={Bookmark}>
             Nothing bookmarked yet — tap the bookmark icon on any title to save it here.
-          </p>
-          <Link
-            href="/discover"
-            className="mt-3 inline-block text-xs text-primary hover:opacity-80"
-          >
-            Browse sources
-          </Link>
+            <Link href="/discover" className="mt-3 block text-xs text-primary hover:opacity-80">
+              Browse sources
+            </Link>
+          </EmptyState>
         </div>
       ) : (
         <MangaGrid className="mt-10">
@@ -177,6 +141,6 @@ export function BookmarksPageClient() {
           ))}
         </MangaGrid>
       )}
-    </div>
+    </PageShell>
   );
 }

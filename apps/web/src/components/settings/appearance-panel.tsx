@@ -256,7 +256,7 @@ export function AppearancePanel() {
               <button
                 type="button"
                 onClick={() => actions.setSetting('accent', '')}
-                className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                className="relative after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
               >
                 Reset
               </button>

@@ -75,7 +75,8 @@ export function KeyBindingsEditor() {
                         onClick={() =>
                           save({ ...bindings, [id]: bindings[id].filter((k) => k !== key) })
                         }
-                        className="text-muted-foreground hover:text-foreground"
+                        // The invisible layer widens a 12px icon to a usable tap target.
+                        className="relative rounded-sm text-muted-foreground after:absolute after:-inset-2 after:content-[''] hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
                       >
                         <X className="h-3 w-3" />
                       </button>

@@ -113,9 +113,21 @@ const STATUS_MAP: Record<string, Manga['status']> = {
   UNKNOWN: 'Unknown',
 };
 
+/** What sources put in a credit they don't know yet; shown, they read as a name. */
+const PLACEHOLDER_CREDITS = new Set([
+  'unknown',
+  'updating',
+  'n/a',
+  'na',
+  'none',
+  'tba',
+  'tbd',
+  '-',
+]);
+
 function credit(value: string | null | undefined): string[] | null {
   const trimmed = (value ?? '').trim();
-  return trimmed && trimmed.toLowerCase() !== 'unknown' ? [trimmed] : null;
+  return trimmed && !PLACEHOLDER_CREDITS.has(trimmed.toLowerCase()) ? [trimmed] : null;
 }
 
 function splitGenres(genres: string | undefined | null): string[] {

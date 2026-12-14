@@ -86,7 +86,7 @@ export function UpcomingPageClient() {
       ) : (
         <div className="mt-8 grid gap-6 lg:grid-cols-[auto_1fr]">
           <Calendar
-            className="h-fit rounded-2xl border border-border/60 bg-surface/40"
+            className="mx-auto h-fit rounded-2xl border border-border/60 bg-surface/40 lg:mx-0"
             modifiers={{ expected: expectedDays }}
             modifiersClassNames={{ expected: 'font-semibold text-primary' }}
             onDayClick={(date) =>

@@ -1122,7 +1122,10 @@ export function WatchPageClient({
           <div className="space-y-3 rounded-2xl border border-border/50 bg-card/60 p-4">
             <header>
               <div className="min-w-0">
-                <h1 className="truncate text-lg font-semibold leading-tight md:text-xl">
+                <h1
+                  title={episode ? (episodeExtra ?? episodeLabel(episode)) : undefined}
+                  className="line-clamp-2 text-lg font-semibold leading-tight md:text-xl"
+                >
                   {episode ? (episodeExtra ?? episodeLabel(episode)) : 'Loading…'}
                 </h1>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
