@@ -81,7 +81,7 @@ export function DownloadFolderField() {
           ? 'Loading…'
           : loadError
             ? "Couldn't load the folder; retry before changing it"
-            : `Chapters are saved to ${saved || 'the default folder'}`
+            : `Downloads are saved to ${saved || 'the default folder'}`
       }
     >
       <div className="flex flex-col items-end gap-2">

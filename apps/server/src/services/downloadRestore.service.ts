@@ -405,18 +405,22 @@ async function restoreNow(selected: Set<string>, root?: string): Promise<Downloa
     downloadService.approveDownloadRoot(resolved.found.root);
     const details = resolved.details;
     // Add as non-library shadow row so the user chooses whether to add to library.
-    const manga = await mangaRepository.addManga({
-      source: resolved.source,
-      slug: resolved.slug,
-      title: resolved.title,
-      author: resolved.author ?? 'Unknown',
-      thumbnail_url: resolved.thumbnailUrl ?? '',
-      description: details?.description ?? '',
-      genres: details?.genres.join(', ') ?? '',
-      status: details?.status ?? '',
-      in_library: false,
-      chapters: details?.chapters ?? [],
-    });
+    const manga = await mangaRepository.addManga(
+      {
+        source: resolved.source,
+        slug: resolved.slug,
+        title: resolved.title,
+        author: resolved.author ?? 'Unknown',
+        thumbnail_url: resolved.thumbnailUrl ?? '',
+        description: details?.description ?? '',
+        genres: details?.genres.join(', ') ?? '',
+        status: details?.status ?? '',
+        in_library: false,
+        chapters: details?.chapters ?? [],
+      },
+      undefined,
+      await verifiedSource.kindOf(resolved.source),
+    );
 
     for (const chapter of ready) {
       const row = await chapterRepository.resolveChapter(

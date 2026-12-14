@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   session: { user: null as { id: string } | null, loading: false },
   languages: ['en', 'en', 'en'],
+  multilingual: false,
   installed: [] as Array<{ source_key: string; repository_id: string; content_rating: null }>,
   repositories: [] as Array<{ id: string; url: string; name: string | null }>,
 }));
@@ -26,7 +27,10 @@ vi.mock('@/lib/library-store', () => ({
     loading: false,
     sources: ['A', 'B', 'C'].map((name, index) => ({
       id: name.toLowerCase(),
-      name: `Source ${name}`,
+      // Two languages of one extension, and a source beside them.
+      ...(mocks.multilingual && name !== 'C'
+        ? { name: 'Tidewater', provider: 'suwayomi' }
+        : { name: `Source ${name}` }),
       lang: mocks.languages[index],
       base_url: `https://${name.toLowerCase()}.example.com`,
       isNSFW: false,
@@ -48,11 +52,13 @@ vi.mock('@/components/discover/source-health-summary', () => ({
   SourceHealthSummary: () => null,
 }));
 import { DiscoverPageClient } from '@/app/discover/client';
+import { isSourceIncognito } from '@/lib/incognito';
 import { actions } from '@/lib/app-store';
 import { queryClient, queryKeys } from '@/lib/query-client';
 beforeEach(() => {
   mocks.session = { user: null, loading: false };
   mocks.languages = ['en', 'en', 'en'];
+  mocks.multilingual = false;
   mocks.installed = [];
   mocks.repositories = [];
   actions.resetAll();
@@ -74,13 +80,11 @@ describe('Source pin ordering and device persistence', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Pin Source B' }));
     expect(sourceOrder()).toEqual(['Source C', 'Source B', 'Source A']);
     await user.click(screen.getByRole('button', { name: 'Options for Source C' }));
-    expect(screen.getByRole('menuitem', { name: 'Move pin up' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    );
+    expect(screen.getByRole('button', { name: 'Move pin up' })).toBeDisabled();
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'Options for Source B' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move pin up' }));
+    await user.click(screen.getByRole('button', { name: 'Move pin up' }));
+    await user.keyboard('{Escape}');
     expect(sourceOrder()).toEqual(['Source B', 'Source C', 'Source A']);
     unmount();
     render(<DiscoverPageClient />);
@@ -88,6 +92,39 @@ describe('Source pin ordering and device persistence', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Unpin Source B' }));
     expect(sourceOrder()).toEqual(['Source C', 'Source A', 'Source B']);
     expect(screen.getByRole('button', { name: 'Pin Source B' })).toBeInTheDocument();
+  });
+  it('keeps the options open while its switches pin the source and turn on incognito', async () => {
+    const user = userEvent.setup();
+    render(<DiscoverPageClient />);
+    await user.click(screen.getByRole('button', { name: 'Options for Source B' }));
+    const options = screen.getByRole('dialog', { name: 'Source B' });
+    await user.click(within(options).getByRole('switch', { name: 'Pinned' }));
+    await user.click(within(options).getByRole('switch', { name: 'Incognito mode' }));
+    expect(screen.getByRole('dialog', { name: 'Source B' })).toBeInTheDocument();
+    expect(within(options).getByRole('switch', { name: 'Pinned' })).toBeChecked();
+    expect(within(options).getByRole('switch', { name: 'Incognito mode' })).toBeChecked();
+    await user.keyboard('{Escape}');
+    expect(sourceOrder()).toEqual(['Source B', 'Source A', 'Source C']);
+    expect(screen.getByText('Incognito')).toBeInTheDocument();
+  });
+  it('keeps a multilingual extension pinned and incognito in another language', async () => {
+    mocks.multilingual = true;
+    mocks.languages = ['en', 'ja', 'en'];
+    const user = userEvent.setup();
+    render(<DiscoverPageClient />);
+    await user.click(screen.getByRole('button', { name: 'Options for Tidewater' }));
+    const options = within(screen.getByRole('dialog', { name: 'Tidewater' }));
+    await user.click(options.getByRole('switch', { name: 'Pinned' }));
+    await user.click(options.getByRole('switch', { name: 'Incognito mode' }));
+    await user.click(options.getByRole('checkbox', { name: 'Japanese' }));
+    expect(options.getByRole('checkbox', { name: 'Japanese' })).toBeChecked();
+    expect(options.getByRole('switch', { name: 'Pinned' })).toBeChecked();
+    expect(options.getByRole('switch', { name: 'Incognito mode' })).toBeChecked();
+    expect(isSourceIncognito('b')).toBe(true);
+    await user.click(options.getByRole('switch', { name: 'Pinned' }));
+    await user.click(options.getByRole('switch', { name: 'Incognito mode' }));
+    expect(options.getByRole('switch', { name: 'Pinned' })).not.toBeChecked();
+    expect(isSourceIncognito('a') || isSourceIncognito('b')).toBe(false);
   });
   it('keeps each profile pin order independent', () => {
     const { rerender } = render(<DiscoverPageClient />);
@@ -137,7 +174,8 @@ describe('Source pin ordering and device persistence', () => {
         .map((article) => within(article).getByRole('heading').textContent);
     expect(pinned()).toEqual(['Source A', 'Source B']);
     await user.click(screen.getByRole('button', { name: 'Options for Source B' }));
-    await user.click(screen.getByRole('menuitem', { name: 'Move pin up' }));
+    await user.click(screen.getByRole('button', { name: 'Move pin up' }));
+    await user.keyboard('{Escape}');
     expect(pinned()).toEqual(['Source B', 'Source A']);
   });
 
@@ -180,7 +218,11 @@ describe('Source pin ordering and device persistence', () => {
     render(<DiscoverPageClient />);
     await user.click(screen.getByRole('button', { name: /^Source repository/ }));
     const options = await screen.findAllByRole('menuitem');
-    expect(options.map((option) => option.textContent)).toEqual(['All', '@Alice', '@Bob']);
+    expect(options.map((option) => option.textContent)).toEqual([
+      'All repositories',
+      '@Alice',
+      '@Bob',
+    ]);
     await user.click(options[2]);
     expect(sourceOrder()).toEqual(['Source B']);
   });

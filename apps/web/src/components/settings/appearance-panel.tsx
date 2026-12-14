@@ -256,7 +256,7 @@ export function AppearancePanel() {
               <button
                 type="button"
                 onClick={() => actions.setSetting('accent', '')}
-                className="text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                className="relative after:absolute after:-inset-x-1 after:-inset-y-3 after:content-[''] text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
               >
                 Reset
               </button>
@@ -363,7 +363,10 @@ export function AppearancePanel() {
         >
           <Toggle settingKey="showUnreadBadge" defaultOn />
         </Field>
-        <Field label="Download count on covers" hint="Chapters downloaded for offline reading">
+        <Field
+          label="Download count on covers"
+          hint="Chapters and episodes downloaded for offline use"
+        >
           <Toggle settingKey={DOWNLOAD_BADGE_SETTING} />
         </Field>
         <Field

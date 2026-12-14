@@ -70,6 +70,9 @@ export const getDownloadStats = (signal?: AbortSignal) =>
 export const setDownloadStorageLimit = (bytes: number) =>
   request<{ bytes: number }>('/downloads/storage-limit', { method: 'PATCH', body: { bytes } });
 
+export const setDownloadsAtOnce = (atOnce: number) =>
+  request<{ atOnce: number }>('/downloads/at-once', { method: 'PATCH', body: { atOnce } });
+
 export const getOrphanedDownloadFolders = (signal?: AbortSignal) =>
   request<OrphanedDownloadFolder[]>('/downloads/orphans', { signal });
 

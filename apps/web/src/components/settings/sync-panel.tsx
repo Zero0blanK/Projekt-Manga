@@ -2,9 +2,11 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
+import { DOWNLOADS_AT_ONCE } from '@projekt-manga/schemas';
 import {
   getDownloadStats,
   setDownloadStorageLimit,
+  setDownloadsAtOnce,
   getDownloadDirectory,
   hasLocalDataBridge,
   type DownloadStats,
@@ -36,6 +38,7 @@ import { allRuleCategories, combinedCategoryMembers } from '@/lib/category-prefe
 import { UPDATE_SETTING, parseCategoryList } from '@/lib/library-update';
 import { CATEGORY_UPDATE_SETTING, parseCategoryIntervals } from '@/lib/update-schedule';
 import { Button } from '@/components/ui/button';
+import { SelectMenu } from '@/components/ui/select-menu';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -159,6 +162,17 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
     }
   };
 
+  const saveAtOnce = async (value: string) => {
+    const before = stats;
+    setStats((current) => (current ? { ...current, atOnce: Number(value) } : current));
+    try {
+      await setDownloadsAtOnce(Number(value));
+    } catch (error) {
+      setStats(before);
+      reportError(error, "Couldn't save how many downloads run at once.");
+    }
+  };
+
   useEffect(() => {
     if (!isDesktop) return;
     const updateConnectivity = () => setOnline(navigator.onLine);
@@ -193,7 +207,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
   return (
     <div className="space-y-6">
       {show === 'downloads' && (
-        <Panel title="Storage" subtitle="Where downloaded chapters live">
+        <Panel title="Storage" subtitle="Where downloaded chapters and episodes live">
           <DownloadFolderField />
           <Field label="Open folder" hint="Reveal the download folder on this machine">
             <OpenFolderButton path={folder} label="Open download folder" withText />
@@ -201,9 +215,22 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
           <Field label="On disk" hint="Across every completed download">
             <span className="text-xs tabular-nums text-muted-foreground">
               {stats
-                ? `${stats.completed} ${stats.completed === 1 ? 'chapter' : 'chapters'} · ${formatBytes(stats.totalSize)}`
+                ? `${stats.completed} ${stats.completed === 1 ? 'download' : 'downloads'} · ${formatBytes(stats.totalSize)}`
                 : '—'}
             </span>
+          </Field>
+          <Field label="Downloads at once" hint="The rest of a batch waits its turn">
+            <SelectMenu
+              label="Downloads at once"
+              value={stats ? String(stats.atOnce) : ''}
+              placeholder="Loading…"
+              disabled={!stats}
+              options={Array.from({ length: DOWNLOADS_AT_ONCE.max }, (_, index) => ({
+                value: String(index + 1),
+                label: index === 0 ? '1 at a time' : `${index + 1} at a time`,
+              }))}
+              onChange={(value) => void saveAtOnce(value)}
+            />
           </Field>
           <Field label="Storage limit" hint="New downloads stop at this size; nothing is deleted">
             <div className="space-y-2">
@@ -411,8 +438,8 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
         <Panel title="Download automation" subtitle="Downloads that happen on their own">
           <Group label="Downloads" />
           <Field
-            label="Download new chapters"
-            hint="Chapters a library update finds, for the titles chosen here"
+            label="Download new chapters and episodes"
+            hint="What a library update finds, for the titles chosen here"
           >
             <OptionSelect
               settingKey={AUTO_DOWNLOAD_NEW}
@@ -424,24 +451,22 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
               ]}
             />
           </Field>
-          <Field label="Download ahead" hint="Chapters after the one you're reading">
+          <Field label="Download ahead" hint="Chapters or episodes after the one you're on">
             <NumberSelect
               settingKey={DOWNLOAD_AHEAD}
               defaultValue={0}
               options={[0, 1, 2, 3, 5]}
-              format={(value) =>
-                value === 0 ? 'Off' : `${value} chapter${value === 1 ? '' : 's'}`
-              }
+              format={(value) => (value === 0 ? 'Off' : `${value} ahead`)}
             />
           </Field>
-          <Field label="Delete after reading" hint="Bookmarked chapters are always kept">
+          <Field label="Delete after reading or watching" hint="Bookmarked ones are always kept">
             <OptionSelect
               settingKey={DELETE_AFTER_READ}
               defaultValue="off"
               options={[
                 { value: 'off', label: 'Off' },
-                { value: 'immediately', label: 'Right after reading' },
-                { value: 'afterNext', label: 'After the next chapter' },
+                { value: 'immediately', label: 'Right after finishing' },
+                { value: 'afterNext', label: 'After finishing the next one' },
               ]}
             />
           </Field>

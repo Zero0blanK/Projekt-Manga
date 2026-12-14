@@ -121,6 +121,8 @@ type ChapterRow = {
 interface ChapterItemProps {
   manga: Manga;
   chapter: ChapterRow;
+  /** Whether the group column is worth showing: some chapter of the title names one. */
+  showGroup?: boolean;
   missing?: number;
   downloaded: boolean;
   isNew: boolean;
@@ -199,6 +201,7 @@ function ChapterContextMenuBody({
 function ChapterListItem({
   manga,
   chapter,
+  showGroup = false,
   downloaded,
   isNew,
   onToggleRead,
@@ -283,7 +286,7 @@ function ChapterListItem({
               group={c.group}
               read={c.read}
               unitShort={meta.unitShort}
-              showGroup={meta.showMangaCredits}
+              showGroup={showGroup}
               progressTextOverride={
                 !c.read && meta.progressMode === 'playback' && c.positionSec > 0
                   ? formatPlaybackTime(c.positionSec)
@@ -862,6 +865,8 @@ export function ChapterList({ manga }: { manga: Manga }) {
     [records, showGaps, sort],
   );
   const sorted = [...filtered].sort((a, b) => flip * compare(a, b));
+  // "Unknown group" on every row says nothing; the column shows once any chapter has one.
+  const showGroup = metaOf(manga).showMangaCredits && chapters.some((c) => c.group);
   const filterKey = JSON.stringify([q, status, group, hiddenGroups, sort, sortDir]);
   useChapterFilterScroll(filterKey);
   const chapterWindow = useChapterWindow(
@@ -1206,6 +1211,7 @@ export function ChapterList({ manga }: { manga: Manga }) {
               key={c.id}
               manga={manga}
               chapter={c}
+              showGroup={showGroup}
               downloaded={downloadedIds.has(c.id)}
               isNew={newIds.has(c.id)}
               onToggleRead={(chapter) => {

@@ -33,6 +33,7 @@ import { LibraryMoreMenu } from '@/components/library/library-more-menu';
 import { LoadError } from '@/components/load-error';
 import { MangaGridSkeleton } from '@/components/skeletons';
 import { creditLinkedReading, mostRecentlyReadLibraryManga } from '@/lib/recent-reading';
+import { isStarted } from '@/lib/library-update';
 import { LibrarySelectionBar, parseDensity } from '@/components/library/library-tools';
 import { useProfilePreference } from '@/lib/profile-preferences';
 import { useCurrentUser } from '@/lib/session-resource';
@@ -229,6 +230,9 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
     return map;
   }, [history]);
 
+  // Opened and not finished, from history: a part-watched episode counts, unlike progress alone.
+  const inProgressCount = mangaLibrary.filter((m) => isStarted(m, lastReadAt.has(m.id))).length;
+
   // Quick filters that combine with the shelf/category pills.
   const [onlyUnread, setOnlyUnread] = useState(false);
   const [onlyDownloaded, setOnlyDownloaded] = useState(false);
@@ -337,7 +341,7 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
                 <p>
                   <span className="text-foreground">{mangaLibrary.length}</span>{' '}
                   {mangaLibrary.length === 1 ? 'title' : 'titles'} ·{' '}
-                  <span className="text-foreground">{reading.length}</span> in progress ·{' '}
+                  <span className="text-foreground">{inProgressCount}</span> in progress ·{' '}
                   <Link
                     href="/bookmarks"
                     className="text-foreground underline decoration-border underline-offset-4 hover:text-primary"
@@ -389,7 +393,7 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
                     {meta.findLabel}
                   </Link>
                 )}
-                {mangaLibrary.length > 0 && <UpdateLibraryButton />}
+                {mangaLibrary.length > 0 && <UpdateLibraryButton kind={kind} />}
                 {meta.hasReadingGoal && historyRows && (
                   <ReadingGoalProgress history={historyRows} compact />
                 )}

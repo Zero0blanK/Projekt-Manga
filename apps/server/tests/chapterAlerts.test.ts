@@ -18,6 +18,14 @@ describe('chapter alert messages', () => {
     expect(alertText(many).body.split('\n').at(-1)).toBe('and 2 more titles');
   });
 
+  it('says episodes for anime, and both when an update found both', () => {
+    const anime = [{ title: 'Frieren', count: 1, kind: 'anime' as const }];
+    expect(alertText(anime).title).toBe('1 new episode');
+    expect(alertText([...anime, { title: 'Dandadan', count: 2 }]).title).toBe(
+      '3 new chapters and episodes',
+    );
+  });
+
   it('formats each service the way it expects', () => {
     const message = alertText(titles);
     const ntfy = requestFor('ntfy', { url: 'https://ntfy.sh/mine', token: 'tk' }, message, titles);

@@ -222,7 +222,7 @@ function BookmarkButton({ manga }: { manga: Manga }) {
   );
 }
 
-function DownloadMenu({
+export function DownloadMenu({
   manga,
   knownChapters,
 }: {
@@ -264,7 +264,12 @@ function DownloadMenu({
     if (downloadsError) reportError(downloadsError, "Couldn't refresh download status.");
   }, [downloadsError]);
 
-  const unreadChapters = chapters.filter((c) => !c.is_read);
+  // Already downloaded or on the way: offering them again only queues duplicates.
+  const heldKeys = new Set(
+    downloads.filter((d) => d.status !== 'FAILED').map((d) => d.source_chapter_key),
+  );
+  const missingChapters = chapters.filter((c) => !heldKeys.has(c.source_chapter_key));
+  const unreadChapters = missingChapters.filter((c) => !c.is_read);
   // A single downloaded unit doesn't mean the title is available offline — the button
   // only reads as "done" once every unit is, and shows a count while partway there.
   // Matched by the source's key: on a source preview these units have no row ids.
@@ -286,7 +291,7 @@ function DownloadMenu({
         .catch(() => toast({ description: "Couldn't remove downloads — try again" }));
       return;
     }
-    const targets = mode === 'all' ? chapters : unreadChapters;
+    const targets = mode === 'all' ? missingChapters : unreadChapters;
     if (targets.length === 0) {
       toast({ description: 'Nothing to download' });
       return;
@@ -309,7 +314,7 @@ function DownloadMenu({
         toast({
           description:
             mode === 'all'
-              ? `Queued all ${chapters.length} ${chapters.length === 1 ? unitLower : unitsLower} for download`
+              ? `Queued ${missingChapters.length} ${missingChapters.length === 1 ? unitLower : unitsLower} for download`
               : `Queued ${unreadChapters.length} ${unreadLower} ${unreadChapters.length === 1 ? unitLower : unitsLower} for download`,
         });
         refreshDownloads();
@@ -355,7 +360,7 @@ function DownloadMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
         <DropdownMenuItem onSelect={() => queueDownload('all')}>
-          Download all {unitsLower} ({chapters.length})
+          Download all {unitsLower} ({missingChapters.length})
         </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => queueDownload('unread')}>
           Download {unreadLower} ({unreadChapters.length})

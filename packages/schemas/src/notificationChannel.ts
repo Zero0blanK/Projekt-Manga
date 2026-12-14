@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 
 /** Where new-chapter alerts can go outside the app. */
 export const notificationChannelKinds = ['ntfy', 'discord', 'telegram', 'webhook'] as const;
@@ -84,6 +85,8 @@ export const chapterAlertBodySchema = z
         z.object({
           title: z.string().trim().min(1).max(200),
           count: z.number().int().min(1).max(10_000),
+          /** Words the message: chapters, episodes, or both. Manga when left out. */
+          kind: z.enum(CONTENT_KIND_VALUES).optional(),
         }),
       )
       .min(1)

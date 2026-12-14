@@ -68,7 +68,7 @@ export function LibraryListRow({
     manga.chapters === 0
       ? `No ${unitName}s yet`
       : started
-        ? `${read} of ${manga.chapters} read`
+        ? `${read} of ${manga.chapters} ${meta.unit === 'Chapter' ? 'read' : 'watched'}`
         : `${manga.chapters} ${unitName}${manga.chapters === 1 ? '' : 's'}`;
   const updated = formatRelative(manga.updatedAt);
   const bar = (
@@ -131,8 +131,12 @@ export function LibraryListRow({
             {manga.title}
           </Link>
           <div className="mt-0.5 truncate text-xs text-muted-foreground">
-            {authorLine(manga)}
-            {manga.status !== 'Unknown' && ` · ${manga.status}`}
+            {[
+              meta.showMangaCredits ? authorLine(manga) : null,
+              manga.status !== 'Unknown' ? manga.status : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
             {/* Without columns, progress and the date ride along here. */}
             <span className="xl:hidden">
               {' '}

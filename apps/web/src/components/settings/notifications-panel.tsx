@@ -94,7 +94,10 @@ export function NotificationsPanel() {
         <Field label="Update errors" hint="Sources that failed during an update">
           <Toggle settingKey="notifyUpdateErrors" defaultOn />
         </Field>
-        <Field label="Download finished" hint="A toast when a chapter finishes downloading">
+        <Field
+          label="Download finished"
+          hint="A toast when a chapter or episode finishes downloading"
+        >
           <Toggle settingKey="notifyDownloadComplete" defaultOn />
         </Field>
       </Panel>

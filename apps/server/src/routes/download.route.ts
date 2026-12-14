@@ -1,13 +1,14 @@
 import express from 'express';
 import downloadController from '../controllers/download.controller.js';
 import { validateBody, validateQuery } from '../middleware/validate.middleware.js';
-import { requireAdmin } from '../middleware/admin.middleware.js';
+import { requireAccountOrHost, requireAdmin } from '../middleware/admin.middleware.js';
 import { cbzRateLimit, pageRateLimit } from '../middleware/fileRateLimit.middleware.js';
 import {
   initiateDownloadBodySchema,
   listPageQuerySchema,
   updateDownloadDirectoryBodySchema,
   updateDownloadStorageLimitBodySchema,
+  updateDownloadsAtOnceBodySchema,
   cleanupOrphanedDownloadsBodySchema,
   restoreDownloadsBodySchema,
   scanDownloadsQuerySchema,
@@ -39,6 +40,12 @@ router.patch(
   requireAdmin,
   validateBody(updateDownloadStorageLimitBodySchema),
   downloadController.updateDownloadStorageLimit,
+);
+router.patch(
+  '/at-once',
+  requireAdmin,
+  validateBody(updateDownloadsAtOnceBodySchema),
+  downloadController.updateDownloadsAtOnce,
 );
 router.get('/orphans', requireAdmin, downloadController.getOrphanedDownloadFolders);
 router.post(
@@ -111,12 +118,12 @@ router.get('/', validateQuery(listPageQuerySchema), downloadController.getAllDow
 router.get('/:downloadId', downloadController.getDownloadStatus);
 
 // PATCH /api/downloads/:downloadId/pause - Pause download
-router.patch('/:downloadId/pause', downloadController.pauseDownload);
+router.patch('/:downloadId/pause', requireAccountOrHost, downloadController.pauseDownload);
 
 // PATCH /api/downloads/:downloadId/resume - Resume paused download
-router.patch('/:downloadId/resume', downloadController.resumeDownload);
+router.patch('/:downloadId/resume', requireAccountOrHost, downloadController.resumeDownload);
 
 // DELETE /api/downloads/:downloadId - Cancel/Delete download
-router.delete('/:downloadId', downloadController.cancelDownload);
+router.delete('/:downloadId', requireAccountOrHost, downloadController.cancelDownload);
 
 export default router;

@@ -108,6 +108,45 @@ describe('DownloadWorker lifecycle', () => {
   });
 });
 
+describe('DownloadWorker downloads at once', () => {
+  it('starts only as many of a batch as the limit, and more when it is raised', async () => {
+    worker = new DownloadWorker();
+    const w = internals(worker) as WorkerInternals & {
+      executeDownload: (id: string, controller: AbortController) => Promise<void>;
+    };
+    const finish = new Map<string, () => void>();
+    const signals = new Map<string, AbortSignal>();
+    w.executeDownload = (id, controller) => {
+      signals.set(id, controller.signal);
+      return new Promise((resolve) => finish.set(id, resolve));
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+    for (let i = 1; i <= 10; i++) worker.addToQueue(`dl-${i}`);
+    await settle();
+    expect([...finish.keys()]).toEqual(['dl-1', 'dl-2', 'dl-3']);
+    expect(w.queue).toHaveLength(7);
+
+    worker.setMaxConcurrent(5);
+    await settle();
+    expect(finish.size).toBe(5);
+
+    // Lowered, the running ones finish and nothing new starts until there is room.
+    worker.setMaxConcurrent(1);
+    finish.get('dl-1')!();
+    await settle();
+    expect(finish.size).toBe(5);
+
+    // Pausing one that is still getting ready stops it and gives its slot back.
+    worker.setMaxConcurrent(4);
+    await worker.pauseDownload('dl-2');
+    expect(signals.get('dl-2')!.aborted).toBe(true);
+    finish.get('dl-2')!();
+    await settle();
+    expect([...finish.keys()].slice(5)).toEqual(['dl-6']);
+  });
+});
+
 describe('DownloadWorker queue scheduling', () => {
   it('reports a full queue instead of silently accepting dropped work', () => {
     const w = internals(worker);

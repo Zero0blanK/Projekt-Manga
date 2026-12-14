@@ -72,7 +72,7 @@ export function DiscoverFilterBar({
               rating: isEngineOrigin(origin) && value.rating === 'mixed' ? '' : value.rating,
             })
           }
-          options={[{ value: '', label: 'All' }, ...origins]}
+          options={[{ value: '', label: 'All repositories' }, ...origins]}
         />
       )}
       <FilterSelect

@@ -162,7 +162,7 @@ const getChapterProgressById = async (req: Request, res: Response, next: NextFun
 
 const getChapterFetchDate = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const chapters = await chapterService.getChapterFetchDate();
+    const chapters = await chapterService.getChapterFetchDate(req.user?.id);
     return HTTPSuccessResponse(res, 200, 'Chapter fetch date retrieved successfully', chapters);
   } catch (error) {
     next(error);

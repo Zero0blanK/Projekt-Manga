@@ -1,5 +1,5 @@
 import { BookOpen, Clapperboard, type LucideIcon } from 'lucide-react';
-import { isContentKind, type ContentKind } from '@projekt-manga/types';
+import { CONTENT_KIND_VALUES, isContentKind, type ContentKind } from '@projekt-manga/types';
 import type { ShelfStatus } from '@/lib/app-store';
 import { watchHref } from '@/lib/watch';
 
@@ -237,3 +237,28 @@ export const metaOf = (title: { kind?: ContentKind | null }): KindMeta => KIND_M
 
 export const titleHref = (title: { id: string; kind?: ContentKind | null }): string =>
   metaOf(title).detailHref(title.id);
+
+/** "18 chapters and 4 episodes" for a list of titles, naming only the kinds it holds. */
+export function unitCounts(items: readonly { kind?: ContentKind | null }[]): string {
+  return CONTENT_KIND_VALUES.flatMap((kind) => {
+    const n = items.filter((item) => kindOf(item) === kind).length;
+    const { unit, units } = KIND_META[kind];
+    return n > 0 ? [`${n} ${(n === 1 ? unit : units).toLowerCase()}`] : [];
+  }).join(' and ');
+}
+
+/** "new chapter(s)", "new episode(s)", or both, by which kinds of title had something new. */
+export function newUnitsLabel(
+  count: number,
+  foundByManga: Record<string, number>,
+  kindOf: (mangaId: string) => ContentKind | undefined,
+): string {
+  const kinds = new Set(
+    Object.entries(foundByManga)
+      .filter(([, n]) => n > 0)
+      .map(([id]) => kindOf(id) ?? 'manga'),
+  );
+  if (kinds.size > 1) return `${count} new chapters and episodes`;
+  const unit = KIND_META[kinds.has('anime') ? 'anime' : 'manga'].unit.toLowerCase();
+  return `${count} new ${unit}${count === 1 ? '' : 's'}`;
+}

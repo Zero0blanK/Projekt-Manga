@@ -144,8 +144,9 @@ export function NavSearch({
                           )}
                         </span>
                         <span className="block truncate text-xs text-muted-foreground">
-                          {authorLine(m)}
-                          {latestLabel ? ` · ${latestLabel}` : ''}
+                          {[meta.showMangaCredits ? authorLine(m) : null, latestLabel]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </span>
                       </span>
                     </button>

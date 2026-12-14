@@ -140,6 +140,14 @@ describe('POST /api/downloads/orphans/cleanup', () => {
 });
 
 describe('PATCH /api/downloads/:downloadId/pause', () => {
+  it('refuses someone who only reached the server, without signing in', async () => {
+    const remote = { 'X-Forwarded-For': '203.0.113.7' };
+    expect((await request(app).patch('/api/downloads/dl-1/pause').set(remote)).status).toBe(403);
+    expect((await request(app).patch('/api/downloads/dl-1/resume').set(remote)).status).toBe(403);
+    expect((await request(app).delete('/api/downloads/dl-1').set(remote)).status).toBe(403);
+    expect(prismaMock.download.findUnique).not.toHaveBeenCalled();
+  });
+
   it('404s when the download does not exist', async () => {
     prismaMock.download.findUnique.mockResolvedValueOnce(null);
 
@@ -180,6 +188,17 @@ describe('GET /api/downloads/stats', () => {
     expect(res.body.data.completed).toBe(1);
     expect(res.body.data.failed).toBe(1);
     expect(res.body.data.storageLimit).toBe(10 * 1024 * 1024 * 1024);
+    expect(res.body.data.atOnce).toBe(3);
+  });
+
+  it('saves how many downloads run at once, within the allowed range', async () => {
+    const save = (atOnce: unknown) => request(app).patch('/api/downloads/at-once').send({ atOnce });
+    expect((await save(0)).status).toBe(400);
+    expect((await save(6)).status).toBe(400);
+    expect((await save(5)).body.data).toEqual({ atOnce: 5 });
+    prismaMock.download.findMany.mockResolvedValueOnce([]);
+    expect((await request(app).get('/api/downloads/stats')).body.data.atOnce).toBe(5);
+    await save(3);
   });
 });
 

@@ -47,7 +47,7 @@ export function ContentPrivacyControls() {
           [
             'privateNotifications',
             'Private notification text',
-            'Use generic text instead of manga titles in notifications.',
+            'Use generic text instead of titles in notifications.',
           ],
         ] as const
       ).map(([key, label, hint]) => (

@@ -113,9 +113,21 @@ const STATUS_MAP: Record<string, Manga['status']> = {
   UNKNOWN: 'Unknown',
 };
 
+/** What sources put in a credit they don't know yet; shown, they read as a name. */
+const PLACEHOLDER_CREDITS = new Set([
+  'unknown',
+  'updating',
+  'n/a',
+  'na',
+  'none',
+  'tba',
+  'tbd',
+  '-',
+]);
+
 function credit(value: string | null | undefined): string[] | null {
   const trimmed = (value ?? '').trim();
-  return trimmed && trimmed.toLowerCase() !== 'unknown' ? [trimmed] : null;
+  return trimmed && !PLACEHOLDER_CREDITS.has(trimmed.toLowerCase()) ? [trimmed] : null;
 }
 
 function splitGenres(genres: string | undefined | null): string[] {
@@ -232,7 +244,10 @@ export function fromMangaDetails(item: MangaWithDetails): Manga {
 export function resumePosition(
   chapters: MangaChapterRecord[],
 ): Pick<Manga, 'currentChapter' | 'currentChapterTitle' | 'currentPage'> {
-  const touched = chapters.filter((c) => c.is_read || c.last_page_read > 0);
+  // An episode carries how far it played rather than a page.
+  const touched = chapters.filter(
+    (c) => c.is_read || c.last_page_read > 0 || (c.last_position_sec ?? 0) > 0,
+  );
   const lastTouched = sortByChapterNumber(touched)[0];
   const finished = lastTouched
     ? lastTouched.is_read ||

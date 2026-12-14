@@ -4,6 +4,7 @@ import {
   NO_UPDATE_RULES,
   dueForSmartUpdate,
   entriesInGlobalUpdate,
+  isStarted,
   parseCategoryList,
 } from '@/lib/library-update';
 
@@ -20,6 +21,15 @@ const library = [
 ];
 const shelf = { shelved: 'completed' as const };
 const members = { Weekly: ['caught-up', 'behind'], Paused: ['behind'] };
+
+describe('isStarted', () => {
+  it('counts a title opened from history with nothing finished yet, never a finished one', () => {
+    expect(isStarted(title('paused-episode', { progress: undefined }))).toBe(false);
+    expect(isStarted(title('paused-episode', { progress: undefined }), true)).toBe(true);
+    expect(isStarted(title('behind', { progress: 0.5 }))).toBe(true);
+    expect(isStarted(title('caught-up'), true)).toBe(false);
+  });
+});
 
 describe('library update rules', () => {
   it('checks everything with no rules', () => {

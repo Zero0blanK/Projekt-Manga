@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import type { ComponentProps } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { InstalledSourceCard } from '@/components/discover/installed-source-card';
+import { SourceOptionsDialog } from '@/components/discover/source-options-dialog';
 import {
   normalizeSourceLanguage,
   repairSourceName,
@@ -11,7 +11,6 @@ import {
 import type { CatalogEntry } from '@/lib/extensions-store';
 
 const mocks = vi.hoisted(() => ({ install: vi.fn(), toast: vi.fn() }));
-vi.mock('@/lib/source-health-status', () => ({ useSourceHealthStatus: () => 'ok' }));
 vi.mock('@/lib/extensions-store', () => ({ extensionActions: { install: mocks.install } }));
 vi.mock('@/hooks/use-toast', () => ({ toast: mocks.toast }));
 vi.mock('@/lib/library-store', () => ({
@@ -21,6 +20,7 @@ vi.mock('@/lib/library-store', () => ({
 vi.mock('@/lib/source-display-language', () => ({
   useSourceDisplayLanguage: () => ['all', vi.fn()],
   sourceLanguageFilter: () => null,
+  parseDisplayLanguageList: () => [],
 }));
 function edition(key: string, lang: string, repositoryId = 'repo'): CatalogEntry {
   return {
@@ -43,28 +43,27 @@ function edition(key: string, lang: string, repositoryId = 'repo'): CatalogEntry
   };
 }
 const entries = [edition('mangadex', 'en'), edition('mangadex-ja', 'ja')];
-function card(items = entries) {
+function options(props: Partial<ComponentProps<typeof SourceOptionsDialog>> = {}) {
   render(
-    <InstalledSourceCard
+    <SourceOptionsDialog
       source={{ id: 'mangadex', name: 'MangaDex', lang: 'en', isNSFW: false, accent: '#123456' }}
-      editionEntries={items}
+      editionEntries={entries}
       pinned={false}
       privateReading={false}
       onTogglePin={vi.fn()}
       onToggleIncognito={vi.fn()}
+      onToggleEdition={vi.fn()}
+      onResetEditions={vi.fn()}
       canMoveUp={false}
       canMoveDown={false}
       onMovePin={vi.fn()}
+      onClose={vi.fn()}
+      {...props}
     />,
   );
 }
-async function languages() {
-  const user = userEvent.setup();
-  await user.click(screen.getByRole('button', { name: 'Options for MangaDex' }));
-  await user.hover(screen.getByRole('menuitem', { name: 'Display languages' }));
-  await screen.findByRole('menuitemradio', { name: /Japanese/ });
-  return user;
-}
+const installJapanese = () =>
+  fireEvent.click(screen.getByRole('button', { name: 'Install Japanese' }));
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.install.mockResolvedValue(undefined);
@@ -81,39 +80,54 @@ describe('source language editions', () => {
     const other = edition('mangadex-fr', 'fr', 'other');
     expect(sourceLanguageEditions('mangadex', 'repo', [...entries, other])).toEqual(entries);
   });
-  it('installs an edition while retaining the current card and browse links', async () => {
+  it('installs another language from the options', async () => {
     let finish!: () => void;
     mocks.install.mockReturnValue(
       new Promise<void>((resolve) => {
         finish = resolve;
       }),
     );
-    card();
-    await languages();
-    expect(screen.getByRole('menuitemradio', { name: /English/ })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Japanese/ }));
+    options();
+    installJapanese();
     expect(mocks.install).toHaveBeenCalledExactlyOnceWith(
       'repo',
       'mangadex-ja',
       expect.any(Function),
     );
-    expect(screen.getByRole('status')).toHaveTextContent('Installing language edition');
+    expect(screen.getByRole('button', { name: 'Installing Japanese' })).toBeDisabled();
     await act(async () => finish());
-    await waitFor(() => expect(screen.queryByRole('status')).not.toBeInTheDocument());
-    expect(screen.getByRole('link', { name: 'Popular' })).toHaveAttribute(
-      'href',
-      '/discover/popular?source=mangadex&kind=manga',
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Install Japanese' })).toBeEnabled(),
     );
     expect(mocks.toast).toHaveBeenCalledWith({ description: 'MangaDex — ja installed.' });
   });
+  it('switches the languages of a multilingual extension on and off', () => {
+    const onToggleEdition = vi.fn();
+    const onResetEditions = vi.fn();
+    const member = (id: string, lang: string) => ({
+      id,
+      name: 'MangaDex',
+      lang,
+      isNSFW: false,
+      accent: '#123456',
+    });
+    options({
+      languageEditions: [member('mangadex', 'en'), member('two', 'ja')],
+      selectedEditions: ['two'],
+      onToggleEdition,
+      onResetEditions,
+    });
+    expect(screen.getByRole('checkbox', { name: 'Japanese' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'English' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'English' }));
+    expect(onToggleEdition).toHaveBeenCalledExactlyOnceWith('mangadex');
+    fireEvent.click(screen.getByRole('button', { name: 'Show all languages' }));
+    expect(onResetEditions).toHaveBeenCalledOnce();
+  });
   it('reports install failures and allows a retry', async () => {
     mocks.install.mockRejectedValueOnce(new Error('Repository unavailable'));
-    card();
-    await languages();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Japanese/ }));
+    options();
+    installJapanese();
     await waitFor(() =>
       expect(mocks.toast).toHaveBeenCalledWith({
         variant: 'destructive',
@@ -121,18 +135,15 @@ describe('source language editions', () => {
         copyText: "Couldn't install Japanese. Repository unavailable",
       }),
     );
-    await languages();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Japanese/ }));
+    installJapanese();
     expect(mocks.install).toHaveBeenCalledTimes(2);
     await waitFor(() =>
       expect(mocks.toast).toHaveBeenCalledWith({ description: 'MangaDex — ja installed.' }),
     );
   });
-  it('does not reinstall an already installed edition', async () => {
-    card([entries[0], { ...entries[1], installedId: 'ja-installed' }]);
-    await languages();
-    fireEvent.click(screen.getByRole('menuitemradio', { name: /Japanese/ }));
-    expect(mocks.install).not.toHaveBeenCalled();
-    expect(mocks.toast).toHaveBeenCalledWith({ description: 'Japanese is already installed.' });
+  it('does not offer an already installed edition again', () => {
+    options({ editionEntries: [entries[0], { ...entries[1], installedId: 'ja-installed' }] });
+    expect(screen.queryByRole('button', { name: /Install/ })).toBeNull();
+    expect(screen.getByText('Installed')).toBeInTheDocument();
   });
 });

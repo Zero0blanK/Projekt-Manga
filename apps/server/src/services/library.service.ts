@@ -5,6 +5,7 @@ import userMangaStateRepository from '../repositories/userMangaState.repository.
 import trackerService from './tracker.service.js';
 import { MangaNotFoundError } from '../utils/customErrors.js';
 import { estimateRelease } from '../utils/releaseEstimate.js';
+import { peekTitleMetadata, resolveEntry } from './animeMetadata.service.js';
 import type { UpdateLibraryStateBody } from '@projekt-manga/schemas';
 
 const getLibraryState = async (user_id?: string) => {
@@ -17,19 +18,39 @@ const getLibraryState = async (user_id?: string) => {
 /**
  * When each library title's next chapter is expected. Titles without enough dated
  * history are left out rather than guessed at. A chapter's own release date is used when
- * the source gives one; otherwise when this server first saw it.
+ * the source gives one; otherwise when this server first saw it. An anime whose AniList
+ * entry was already looked up (its title page was opened) uses the announced airing time.
  */
 const getReleaseEstimates = async (user_id?: string) => {
   const titles = await mangaRepository.listLibraryChapterDates(user_id ?? null);
-  return titles.flatMap(({ id, chapter }) => {
-    const estimate = estimateRelease(
-      chapter.map((row) => ({
+  const now = Date.now();
+  const estimates = await Promise.all(
+    titles.map(async ({ id, title, kind, chapter }) => {
+      const dated = chapter.map((row) => ({
         chapter_number: row.chapter_number,
         date: row.release_date ?? row.created_at,
-      })),
-    );
-    return estimate ? [{ manga_id: id, ...estimate }] : [];
-  });
+      }));
+      const estimate = estimateRelease(dated, now);
+      if (kind !== 'anime' || dated.length === 0) return estimate && { manga_id: id, ...estimate };
+      const airing = peekTitleMetadata({
+        title,
+        kind,
+        ...(await resolveEntry(id, user_id ?? null)),
+      })?.nextAiringEpisode;
+      if (!airing || airing.airingAt * 1000 <= now)
+        return estimate && { manga_id: id, ...estimate };
+      return {
+        manga_id: id,
+        // A weekly show is the usual case when history is too short to tell.
+        interval_days: estimate?.interval_days ?? 7,
+        next_expected_at: new Date(airing.airingAt * 1000),
+        last_chapter_at:
+          estimate?.last_chapter_at ??
+          new Date(Math.max(...dated.map((row) => row.date.getTime()))),
+      };
+    }),
+  );
+  return estimates.filter((estimate) => estimate !== null);
 };
 
 const updateLibraryState = async (

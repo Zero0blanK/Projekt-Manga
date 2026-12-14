@@ -55,9 +55,10 @@ export function BackLink({ href, children }: { href: string; children: ReactNode
   return (
     <Link
       href={href}
-      className="inline-flex w-fit items-center gap-1.5 rounded-full border border-border/60 bg-surface/40 px-3 py-1.5 text-xs text-muted-foreground transition hover:text-foreground"
+      className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-border/60 bg-surface/40 px-3 py-1.5 text-xs text-muted-foreground transition hover:text-foreground"
     >
-      <ArrowLeft className="h-3.5 w-3.5" /> {children}
+      <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 truncate">{children}</span>
     </Link>
   );
 }

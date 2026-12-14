@@ -31,6 +31,9 @@ type CoverCounts = {
   downloads: number;
   /** Chapters the title has; null when that count is turned off. */
   total: number | null;
+  /** "chapter" or "episode", and "unread" or "unwatched", for the words beside the counts. */
+  unit: string;
+  unreadWord: string;
 };
 
 /** The counts a cover shows, as Settings > Appearance has them. */
@@ -50,6 +53,8 @@ function useCoverCounts(manga: Manga, downloadCount: number, enabled = true): Co
     unread: enabled && unreadEnabled && manga.inLibrary ? unread : 0,
     downloads: enabled && downloadsEnabled ? downloadCount : 0,
     total: enabled && totalEnabled ? manga.chapters : null,
+    unit: metaOf(manga).unit.toLowerCase(),
+    unreadWord: metaOf(manga).unreadLabel.toLowerCase(),
   };
 }
 
@@ -58,9 +63,9 @@ const hasCounts = (counts: CoverCounts) =>
 
 function countsLabel(counts: CoverCounts): string {
   return [
-    counts.unread > 0 && `${plural(counts.unread, 'unread chapter')}`,
-    counts.downloads > 0 && `${plural(counts.downloads, 'downloaded chapter')}`,
-    counts.total !== null && `${plural(counts.total, 'chapter')} in all`,
+    counts.unread > 0 && `${plural(counts.unread, `${counts.unreadWord} ${counts.unit}`)}`,
+    counts.downloads > 0 && `${plural(counts.downloads, `downloaded ${counts.unit}`)}`,
+    counts.total !== null && `${plural(counts.total, counts.unit)} in all`,
   ]
     .filter(Boolean)
     .join(', ');
@@ -103,7 +108,7 @@ function CoverBadges({ counts }: { counts: CoverCounts }) {
             aria-hidden
             className={`whitespace-nowrap rounded-full bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground shadow-glow ${others ? 'hidden @[14rem]:block' : ''}`}
           >
-            {counts.total} ch
+            {counts.total} {counts.unit === 'episode' ? 'ep' : 'ch'}
           </span>
         )}
       </div>
@@ -132,7 +137,7 @@ function CoverBadges({ counts }: { counts: CoverCounts }) {
           aria-hidden
           className={`${segment} bg-black/65 font-semibold text-white backdrop-blur ${others ? 'hidden @[10rem]:block' : ''}`}
         >
-          {counts.total} ch
+          {counts.total} {counts.unit === 'episode' ? 'ep' : 'ch'}
         </span>
       )}
     </div>
@@ -153,7 +158,11 @@ function CoverCountsLine({ counts, onCover }: { counts: CoverCounts; onCover: bo
         <Download size={10} aria-hidden /> {counts.downloads}
       </span>
     ),
-    counts.total !== null && <span key="total">{counts.total} ch</span>,
+    counts.total !== null && (
+      <span key="total">
+        {counts.total} {counts.unit === 'episode' ? 'ep' : 'ch'}
+      </span>
+    ),
   ].filter(Boolean);
   const label = countsLabel(counts);
   return (
@@ -224,8 +233,8 @@ export function MangaCover({
         <div
           role="img"
           className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/60 text-white backdrop-blur ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
-          title="Has downloaded chapters"
-          aria-label="Has downloaded chapters"
+          title={`Has downloaded ${metaOf(manga).units.toLowerCase()}`}
+          aria-label={`Has downloaded ${metaOf(manga).units.toLowerCase()}`}
         >
           <Download size={13} aria-hidden="true" />
         </div>
@@ -302,7 +311,7 @@ export function MangaCard({
       coverSrc={manga.thumbnailUrl}
       sourceId={manga.source}
       compact={compact}
-      subtitle={!compact ? authorLine(manga) : undefined}
+      subtitle={!compact && meta.showMangaCredits && manga.authors ? authorLine(manga) : undefined}
       belowTitle={countsBelow ? <CoverCountsLine counts={counts} onCover={compact} /> : undefined}
       className={onSelect ? 'select-none touch-pan-y' : undefined}
       onClick={(event) => {
@@ -338,8 +347,8 @@ export function MangaCard({
             <div
               role="img"
               className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/60 text-white backdrop-blur ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
-              title="Has downloaded chapters"
-              aria-label="Has downloaded chapters"
+              title={`Has downloaded ${meta.units.toLowerCase()}`}
+              aria-label={`Has downloaded ${meta.units.toLowerCase()}`}
             >
               <Download size={13} aria-hidden="true" />
             </div>

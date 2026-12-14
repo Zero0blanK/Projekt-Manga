@@ -50,6 +50,14 @@ describe('cover badges', () => {
     expect(screen.getByRole('img', { name: 'Has downloaded chapters' })).toBeTruthy();
   });
 
+  it('counts episodes on an anime cover', () => {
+    render(<MangaCard manga={{ ...manga, kind: 'anime' }} downloaded downloadCount={3} />);
+    const badges = screen.getByRole('img', { name: '6 unwatched episodes, 10 episodes in all' });
+    expect(badges.textContent).toBe('610 ep');
+    expect(screen.getByRole('img', { name: 'Has downloaded episodes' })).toBeTruthy();
+    expect(screen.queryByText(/author/i)).toBeNull();
+  });
+
   it('adds the download count when turned on, in place of the offline icon', () => {
     settings.values = { showDownloadBadge: true };
     render(<MangaCard manga={manga} downloaded downloadCount={3} />);

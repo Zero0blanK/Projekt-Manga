@@ -2481,6 +2481,16 @@ paths:
         default:
           $ref: '#/components/responses/Error'
 
+  /downloads/at-once:
+    patch:
+      tags: [Downloads]
+      summary: 'Set how many downloads run side by side (1 to 5)'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
   /source/capabilities:
     get:
       tags: [Sources]

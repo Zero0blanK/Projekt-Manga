@@ -8,6 +8,10 @@ vi.mock('@/components/notifications/update-log', () => ({
   UpdateLog: () => <div>Update log content</div>,
 }));
 
+vi.mock('@/components/library/update-library-button', () => ({
+  UpdateLibraryButton: () => null,
+}));
+
 const { NotificationsPageClient } = await import('@/app/notifications/client');
 
 describe('notification tabs', () => {

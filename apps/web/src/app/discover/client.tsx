@@ -49,6 +49,7 @@ import { NoSourcesEmptyState } from '@/components/discover/no-sources-empty-stat
 import { LoadError } from '@/components/load-error';
 import { engineAuthor, useSuwayomiExtensions } from '@/lib/engine-extensions';
 import { InstalledSourceCard } from '@/components/discover/installed-source-card';
+import { SourceOptionsDialog } from '@/components/discover/source-options-dialog';
 import { DiscoverFilterBar } from '@/components/discover/discover-filter-bar';
 import {
   DiscoverKindShell,
@@ -313,14 +314,25 @@ function InstalledSourcesBrowse({
     healthBySourceId,
     resolvedEngineRepo,
   ]);
-  const pinnedSources = useMemo(
-    () => pins.flatMap((id) => sources.filter((source) => source.id === id)),
-    [pins, sources],
+  // A multilingual extension is pinned whichever of its languages the pin was saved under, so
+  // choosing another language doesn't drop it.
+  const idsOf = useCallback(
+    (source: DisplaySource) =>
+      folded.languagesOf.get(source.id)?.map((member) => member.id) ?? [source.id],
+    [folded],
   );
-  const unpinned = useMemo(() => {
-    const pinSet = new Set(pins);
-    return sources.filter((source) => !pinSet.has(source.id));
-  }, [pins, sources]);
+  const pinOf = useCallback(
+    (source: DisplaySource) => {
+      const ids = idsOf(source);
+      return pins.find((id) => ids.includes(id));
+    },
+    [pins, idsOf],
+  );
+  const pinnedSources = useMemo(
+    () => pins.flatMap((id) => sources.filter((source) => pinOf(source) === id)),
+    [pins, sources, pinOf],
+  );
+  const unpinned = useMemo(() => sources.filter((source) => !pinOf(source)), [sources, pinOf]);
   const languageGroups = useMemo(
     () =>
       [
@@ -373,7 +385,7 @@ function InstalledSourcesBrowse({
   const filtered = Boolean(
     name.trim() || filters.language || filters.origin || filters.rating || filters.health,
   );
-  const shownPins = pinnedSources.map((source) => source.id);
+  const shownPins = pinnedSources.map((source) => pinOf(source)!);
   const reorder = (id: string, direction: number) =>
     setPins((current) => {
       const position = shownPins.indexOf(id);
@@ -385,10 +397,27 @@ function InstalledSourcesBrowse({
       [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
-  const toggle = (list: string[], id: string) =>
-    list.includes(id) ? list.filter((item) => item !== id) : [...list, id];
+  const togglePin = (source: DisplaySource) =>
+    setPins((current) =>
+      pinOf(source) ? current.filter((id) => !idsOf(source).includes(id)) : [...current, source.id],
+    );
+  // Every language of the extension, so switching to another one stays private.
+  const toggleIncognito = (source: DisplaySource) =>
+    setIncognito((current) => {
+      const others = current.filter((id) => !idsOf(source).includes(id));
+      return current.includes(source.id) ? others : [...others, ...idsOf(source)];
+    });
 
-  const card = (source: DisplaySource) => {
+  // Open by extension rather than by source: choosing a language changes which source the card
+  // stands for, and pinning moves the card, and neither should close the dialog.
+  const [optionsFor, setOptionsFor] = useState<string | null>(null);
+  const optionsKey = (source: DisplaySource) =>
+    folded.languagesOf.has(source.id) ? `group:${engineGroupKey(source)}` : source.id;
+  const optionsSource = optionsFor
+    ? folded.sources.find((source) => optionsKey(source) === optionsFor)
+    : undefined;
+
+  const listingIconOf = (source: DisplaySource) => {
     const catalogueIconUrl = catalogueEntries.find(
       (item) =>
         item.entry.source_key === source.id &&
@@ -398,51 +427,58 @@ function InstalledSourcesBrowse({
       !source.icon_url && source.provider === 'anime-engine'
         ? animeFallbackOf(source)?.icon_url
         : undefined;
-    return (
-      <InstalledSourceCard
-        key={source.id}
-        source={source}
-        kind={kind}
-        record={installedByKey.get(source.id)}
-        author={authorOf(source)}
-        listingIconUrl={catalogueIconUrl ?? animeFallbackIconUrl}
-        editionEntries={sourceLanguageEditions(
-          source.id,
-          installedByKey.get(source.id)?.repository_id,
-          catalogueEntries,
-        ).filter(
-          (item) =>
-            !privacy.hideAdult || !isAdultSource(item.entry.content_rating, item.entry.isNSFW),
-        )}
-        languageEditions={folded.languagesOf.get(source.id)}
-        selectedEditions={folded.selectedOf.get(source.id) ?? []}
-        onChooseEdition={(id) =>
-          setEngineLanguages((current) =>
-            toggleEngineLanguageChoice(current, engineGroupKey(source), id),
-          )
-        }
-        onToggleEdition={(id) =>
-          setEngineLanguages((current) =>
-            toggleEngineLanguageChoice(current, engineGroupKey(source), id),
-          )
-        }
-        onResetEditions={() =>
-          setEngineLanguages((current) =>
-            clearEngineLanguageChoice(current, engineGroupKey(source)),
-          )
-        }
-        pinned={pins.includes(source.id)}
-        privateReading={incognito.includes(source.id)}
-        onTogglePin={() => setPins((current) => toggle(current, source.id))}
-        onToggleIncognito={() => setIncognito((current) => toggle(current, source.id))}
-        canMoveUp={shownPins.indexOf(source.id) > 0}
-        canMoveDown={
-          shownPins.indexOf(source.id) >= 0 && shownPins.indexOf(source.id) < shownPins.length - 1
-        }
-        onMovePin={(direction) => reorder(source.id, direction)}
-      />
-    );
+    return catalogueIconUrl ?? animeFallbackIconUrl;
   };
+  const card = (source: DisplaySource) => (
+    <InstalledSourceCard
+      key={source.id}
+      source={source}
+      kind={kind}
+      record={installedByKey.get(source.id)}
+      author={authorOf(source)}
+      listingIconUrl={listingIconOf(source)}
+      languageEditions={folded.languagesOf.get(source.id)}
+      selectedEditions={folded.selectedOf.get(source.id) ?? []}
+      pinned={Boolean(pinOf(source))}
+      privateReading={incognito.includes(source.id)}
+      onTogglePin={() => togglePin(source)}
+      onOpenOptions={() => setOptionsFor(optionsKey(source))}
+    />
+  );
+  const optionsDialog = (source: DisplaySource, position: number) => (
+    <SourceOptionsDialog
+      source={source}
+      record={installedByKey.get(source.id)}
+      author={authorOf(source)}
+      listingIconUrl={listingIconOf(source)}
+      editionEntries={sourceLanguageEditions(
+        source.id,
+        installedByKey.get(source.id)?.repository_id,
+        catalogueEntries,
+      ).filter(
+        (item) =>
+          !privacy.hideAdult || !isAdultSource(item.entry.content_rating, item.entry.isNSFW),
+      )}
+      languageEditions={folded.languagesOf.get(source.id)}
+      selectedEditions={folded.selectedOf.get(source.id) ?? []}
+      onToggleEdition={(id) =>
+        setEngineLanguages((current) =>
+          toggleEngineLanguageChoice(current, engineGroupKey(source), id),
+        )
+      }
+      onResetEditions={() =>
+        setEngineLanguages((current) => clearEngineLanguageChoice(current, engineGroupKey(source)))
+      }
+      pinned={Boolean(pinOf(source))}
+      privateReading={incognito.includes(source.id)}
+      onTogglePin={() => togglePin(source)}
+      onToggleIncognito={() => toggleIncognito(source)}
+      canMoveUp={position > 0}
+      canMoveDown={position >= 0 && position < shownPins.length - 1}
+      onMovePin={(direction) => reorder(shownPins[position], direction)}
+      onClose={() => setOptionsFor(null)}
+    />
+  );
 
   const section = (key: string, label: string, list: DisplaySource[], icon?: ReactNode) => (
     <section key={key} aria-label={`${label} installed sources`}>
@@ -459,6 +495,7 @@ function InstalledSourcesBrowse({
 
   return (
     <>
+      {optionsSource && optionsDialog(optionsSource, pinnedSources.indexOf(optionsSource))}
       <DiscoverFilterBar
         label="Installed source filters"
         value={filters}

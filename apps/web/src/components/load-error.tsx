@@ -37,7 +37,8 @@ export function LoadError({
   return (
     <div
       role="alert"
-      className="rounded-2xl border border-dashed border-destructive/40 p-10 text-center"
+      // Same box as ErrorState: a failure reads the same wherever it happens.
+      className="rounded-2xl border border-destructive/40 bg-destructive/5 px-6 py-10 text-center"
     >
       <AlertTriangle className="mx-auto mb-2 h-7 w-7 text-destructive" aria-hidden />
       <div className="text-sm font-medium text-foreground">{children}</div>
@@ -47,7 +48,7 @@ export function LoadError({
           type="button"
           onClick={retry}
           disabled={retrying}
-          className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-60"
+          className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-full border border-border/60 px-4 text-sm font-medium text-foreground transition hover:bg-accent disabled:opacity-60"
         >
           {retrying ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />

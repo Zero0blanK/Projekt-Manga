@@ -3,6 +3,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { getChapterFetchDate, type RecentChapter } from '@projekt-manga/api-client';
 import { isContentKind, type ContentKind } from '@projekt-manga/types';
+import { KIND_META } from '@/lib/content-kinds';
 
 /**
  * Newly fetched chapters, kept current without a page reload.
@@ -204,4 +205,27 @@ export function groupUpdatesByDay(updates: MangaUpdate[]): UpdateDay[] {
   }
   // `updates` arrives newest-first, so insertion order is already correct.
   return [...days.values()];
+}
+
+/** Where to go on from: the first of the new chapters not read yet, else the newest. */
+export function nextUnit(update: MangaUpdate): RecentChapter {
+  return [...update.chapters].reverse().find((c) => !c.is_read) ?? update.chapters[0];
+}
+
+export function newUnitHref(update: MangaUpdate, chapter: RecentChapter): string {
+  return KIND_META[update.kind].openUnit(update.mangaId, {
+    id: chapter.id,
+    number: chapter.chapter_number,
+    read: chapter.is_read,
+    lastPage: chapter.last_page_read,
+  });
+}
+
+/** "Chapter 12", or "3 new chapters". */
+export function newUnitsLabel(update: MangaUpdate): string {
+  const { unit, units } = KIND_META[update.kind];
+  const count = update.chapters.length;
+  return count === 1
+    ? `${unit} ${update.chapters[0].chapter_number}`
+    : `${count} new ${units.toLowerCase()}`;
 }

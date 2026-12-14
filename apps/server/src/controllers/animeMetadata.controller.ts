@@ -8,34 +8,11 @@ import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import {
   getTitleMetadata,
   getTitleRelations,
+  resolveEntry,
   searchTitleMetadata,
-  type TitleMetadataLookup,
 } from '../services/animeMetadata.service.js';
-import mangaOverrideRepository from '../repositories/mangaOverride.repository.js';
-import trackerLinkRepository from '../repositories/trackerLink.repository.js';
 
-const positiveId = (value: string | null | undefined) => {
-  const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
-};
-
-/**
- * Which AniList entry a library title is, for this identity: the one they picked in the
- * edit dialog, else their AniList or MyAnimeList tracker link, else none (search by title).
- */
-export const resolveEntry = async (
-  manga_id: string,
-  user_id: string | null,
-): Promise<Pick<TitleMetadataLookup, 'anilistId' | 'malId'>> => {
-  const override = await mangaOverrideRepository.find(manga_id, user_id);
-  if (override?.anilist_id != null) return { anilistId: override.anilist_id };
-  if (!user_id) return {};
-  const links = await trackerLinkRepository.getForUserAndManga(user_id, manga_id);
-  const anilist = positiveId(links.find((link) => link.tracker === 'ANILIST')?.tracker_media_id);
-  if (anilist) return { anilistId: anilist };
-  const mal = positiveId(links.find((link) => link.tracker === 'MYANIMELIST')?.tracker_media_id);
-  return mal ? { malId: mal } : {};
-};
+export { resolveEntry };
 
 export const getAnimeMetadata = async (req: Request, res: Response) => {
   const { title, kind, manga_id, anilist_id } = req.validated as AnimeMetadataQuery;

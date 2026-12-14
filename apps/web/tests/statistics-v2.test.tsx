@@ -4,7 +4,12 @@ const mocks = vi.hoisted(() => ({
   getHistory: vi.fn(),
   getDownloadStats: vi.fn(),
   session: { user: null as { id: string } | null, loading: false },
+  rows: {
+    completed: [] as { kind: string; status: string }[],
+    active: [] as { kind: string; status: string }[],
+  },
 }));
+vi.mock('@/components/downloads/row-data', () => ({ useDownloadRows: () => mocks.rows }));
 vi.mock('@projekt-manga/api-client', () => ({
   getHistory: mocks.getHistory,
   getDownloadStats: mocks.getDownloadStats,
@@ -20,6 +25,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.session = { user: null, loading: false };
   mocks.getHistory.mockResolvedValue([]);
+  mocks.rows = { completed: [], active: [] };
   mocks.getDownloadStats.mockResolvedValue({
     completed: 0,
     totalSize: 0,
@@ -27,6 +33,37 @@ beforeEach(() => {
     failed: 0,
   });
 });
+describe('Downloaded counts', () => {
+  it('counts only the downloads of the kind on show', async () => {
+    mocks.getDownloadStats.mockResolvedValue({
+      completed: 3,
+      totalSize: 3 * 1024 ** 3,
+      sizeByKind: { manga: 2 * 1024 ** 3, anime: 1024 ** 3 },
+      inProgress: 1,
+      failed: 0,
+    });
+    mocks.rows = {
+      completed: [
+        { kind: 'manga', status: 'done' },
+        { kind: 'manga', status: 'done' },
+        { kind: 'anime', status: 'done' },
+      ],
+      active: [{ kind: 'manga', status: 'downloading' }],
+    };
+    render(<StatisticsPanel />);
+    const card = (await screen.findAllByText('Downloaded'))[0].parentElement!.parentElement!;
+    expect(within(card).getByText('2')).toBeInTheDocument();
+    expect(within(card).getByText('2.00 GB on disk')).toBeInTheDocument();
+    expect(screen.getByText('1 in progress · 0 failed')).toBeInTheDocument();
+    expect(screen.getByText(/Local CBZ comics/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /Anime/ }));
+    expect(await screen.findByText('Watch duration')).toBeInTheDocument();
+    expect(screen.getByText('0 in progress · 0 failed')).toBeInTheDocument();
+    expect(screen.getByText('1.00 GB on disk')).toBeInTheDocument();
+    expect(screen.queryByText(/Local CBZ comics/)).toBeNull();
+  });
+});
+
 describe('Reading activity uses actual latest chapter records', () => {
   it('provides a 7/30-day accessible table with exact cumulative pages, read records and distinct source titles', async () => {
     const today = new Date();

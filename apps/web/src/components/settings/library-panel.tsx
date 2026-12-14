@@ -400,7 +400,7 @@ export function LibraryPanel() {
       >
         <Group label="Automatic updates" />
         <Field
-          label="Check for new chapters automatically"
+          label="Check for new chapters and episodes automatically"
           hint="Checks for new chapters and episodes while the app is open or in the tray"
         >
           <Toggle settingKey="automaticLibraryUpdates" defaultOn />

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState, type ReactNode } from 'react';
+import { useDownloadRows } from '@/components/downloads/row-data';
 import { getDownloadStats, type HistoryEntry, type DownloadStats } from '@projekt-manga/api-client';
 import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { KIND_META, kindOf, sourceKindOf, type KindMeta } from '@/lib/content-kinds';
@@ -134,6 +135,7 @@ export function StatisticsPanel() {
   );
   const allHistory: HistoryEntry[] = historyQuery.data ?? EMPTY_HISTORY;
   const downloads: DownloadStats | null = downloadsQuery.data ?? null;
+  const downloadRows = useDownloadRows();
   const statsError = historyQuery.isError || downloadsQuery.isError;
   const retry = () => {
     void historyQuery.refetch();
@@ -228,7 +230,19 @@ export function StatisticsPanel() {
   );
   const totalUnits = scopedLibrary.reduce((sum, m) => sum + m.chapters, 0);
   const pctCompleted = totalUnits ? Math.round((unitsCompleted / totalUnits) * 100) : 0;
-  const chaptersDownloaded = downloads?.completed ?? 0;
+  // The server totals cover both kinds; the rows say which kind each download is.
+  const kindRows = [...downloadRows.completed, ...downloadRows.active].filter(
+    (row) => row.kind === kind,
+  );
+  const chaptersDownloaded = kindRows.filter((row) => row.status === 'done').length;
+  const downloadsInProgress = kindRows.filter((row) =>
+    ['queued', 'downloading', 'paused'].includes(row.status),
+  ).length;
+  const downloadsFailed = kindRows.filter((row) => row.status === 'failed').length;
+  // An older server reports only the total: that is this kind's when every download is.
+  const kindBytes =
+    downloads?.sizeByKind?.[kind] ??
+    (downloads && downloads.completed === chaptersDownloaded ? downloads.totalSize : 0);
 
   const shelfOf = (m: (typeof scopedLibrary)[number]) => resolveShelf(m, shelf);
   const shelfCounts = SHELF_OPTIONS.map((o) => ({
@@ -238,7 +252,8 @@ export function StatisticsPanel() {
   }));
   const completedCount = shelfCounts.find((o) => o.value === 'completed')?.count ?? 0;
   const inGlobalUpdate = entriesInGlobalUpdate(scopedLibrary, shelf, updateRules).length;
-  const startedCount = scopedLibrary.filter(isStarted).length;
+  const openedIds = new Set(history.map((entry) => entry.manga_id));
+  const startedCount = scopedLibrary.filter((m) => isStarted(m, openedIds.has(m.id))).length;
   // Local CBZ files live in their own device collection, outside this source library.
   const localCount = 0;
 
@@ -292,8 +307,8 @@ export function StatisticsPanel() {
               label="Downloaded"
               value={chaptersDownloaded}
               detail={
-                downloads && downloads.totalSize > 0
-                  ? `${(downloads.totalSize / 1024 ** 3).toFixed(2)} GB on disk`
+                kindBytes > 0
+                  ? `${(kindBytes / 1024 ** 3).toFixed(2)} GB on disk`
                   : chaptersDownloaded === 1
                     ? unitLower
                     : unitsLower
@@ -343,7 +358,7 @@ export function StatisticsPanel() {
             note={`On the ${meta.shelfLabels.completed} shelf`}
           />
           <StatRow label="Bookmarked" value={scopedBookmarks.length} />
-          {meta.supportsChapterDownloads && (
+          {meta.progressMode === 'pages' && (
             <StatRow
               label="Local"
               value={localCount}
@@ -363,7 +378,7 @@ export function StatisticsPanel() {
               value={chaptersDownloaded}
               note={
                 downloads
-                  ? `${downloads.inProgress} in progress · ${downloads.failed} failed`
+                  ? `${downloadsInProgress} in progress · ${downloadsFailed} failed`
                   : undefined
               }
             />

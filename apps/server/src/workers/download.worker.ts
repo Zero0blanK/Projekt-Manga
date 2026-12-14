@@ -179,6 +179,7 @@ export class DownloadWorker extends EventEmitter {
 
   /** Re-queues interrupted `IN_PROGRESS`/`PENDING` downloads and restores `PAUSED` state at startup. */
   async recoverInterruptedDownloads(): Promise<number> {
+    this.maxConcurrent = downloadService.getDownloadsAtOnce();
     try {
       const paused = await downloadRepository.getDownloadsByStatus('PAUSED');
       for (const download of paused) this.pausedDownloads.add(download.id);
@@ -212,6 +213,12 @@ export class DownloadWorker extends EventEmitter {
       });
       return 0;
     }
+  }
+
+  /** How many downloads run side by side. Lowering it lets the running ones finish. */
+  setMaxConcurrent(count: number): void {
+    this.maxConcurrent = count;
+    this.processQueue();
   }
 
   isPaused(downloadId: string): boolean {
@@ -275,7 +282,10 @@ export class DownloadWorker extends EventEmitter {
     if (this.pausedDownloads.has(downloadId)) return;
     if (this.downloadThreads.has(downloadId)) return;
 
-    const promise = this.executeDownload(downloadId);
+    // Takes its slot now: a batch queued together must count before any of them gets going.
+    const abortController = new AbortController();
+    this.activeDownloads.set(downloadId, abortController);
+    const promise = this.executeDownload(downloadId, abortController);
     this.downloadThreads.set(downloadId, promise);
 
     this.armStallTimer(downloadId);
@@ -301,6 +311,7 @@ export class DownloadWorker extends EventEmitter {
       .finally(() => {
         this.clearStallTimer(downloadId);
         this.stalledDownloads.delete(downloadId);
+        this.activeDownloads.delete(downloadId);
         this.downloadThreads.delete(downloadId);
         this.lastProgressWrite.delete(downloadId);
         this.processQueue();
@@ -349,7 +360,10 @@ export class DownloadWorker extends EventEmitter {
     this.stallTimers.set(downloadId, timer);
   }
 
-  private async executeDownload(downloadId: string): Promise<void> {
+  private async executeDownload(
+    downloadId: string,
+    abortController: AbortController,
+  ): Promise<void> {
     const download = await downloadRepository.getDownloadById(downloadId);
     if (!download) throw new NotFoundError('Download record not found');
     if (download.status === 'COMPLETED') return;
@@ -376,12 +390,14 @@ export class DownloadWorker extends EventEmitter {
             download,
             chapter as DownloadRecord['chapter'] & { manga: manga },
             source,
+            abortController,
           )
         : this.downloadChapterPages(
             downloadId,
             download,
             chapter as DownloadRecord['chapter'] & { manga: manga },
             source,
+            abortController,
           );
     if (download.request_id) await withRequestId(download.request_id, run);
     else await run();
@@ -470,12 +486,13 @@ export class DownloadWorker extends EventEmitter {
     download: DownloadRecord,
     chapter: Chapter & { manga: manga },
     source: SourceInfo,
+    abortController: AbortController,
   ): Promise<void> {
     await this.assertDiskSpaceAvailable();
+    // Paused or cancelled while it was still getting ready.
+    if (abortController.signal.aborted) return;
     await downloadRepository.updateDownloadStatus(downloadId, 'IN_PROGRESS');
 
-    const abortController = new AbortController();
-    this.activeDownloads.set(downloadId, abortController);
     const jobDownloadRoot = path.resolve(downloadService.getDownloadDir());
     let validatedDownloadPath: string | null = null;
 
@@ -655,8 +672,6 @@ export class DownloadWorker extends EventEmitter {
           });
         });
       }
-    } finally {
-      this.activeDownloads.delete(downloadId);
     }
   }
 
@@ -665,13 +680,14 @@ export class DownloadWorker extends EventEmitter {
     download: DownloadRecord,
     chapter: Chapter & { manga: manga },
     source: SourceInfo,
+    abortController: AbortController,
   ): Promise<void> {
     await this.assertDiskSpaceAvailable();
+    // Paused or cancelled while it was still getting ready.
+    if (abortController.signal.aborted) return;
 
     await downloadRepository.updateDownloadStatus(downloadId, 'IN_PROGRESS');
 
-    const abortController = new AbortController();
-    this.activeDownloads.set(downloadId, abortController);
     const jobDownloadRoot = path.resolve(downloadService.getDownloadDir());
     let validatedDownloadPath: string | null = null;
 
@@ -877,8 +893,6 @@ export class DownloadWorker extends EventEmitter {
           });
         });
       }
-    } finally {
-      this.activeDownloads.delete(downloadId);
     }
   }
 

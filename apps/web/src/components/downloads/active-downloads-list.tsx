@@ -6,12 +6,53 @@ import {
 } from '@/components/downloads/actions';
 import { IconButton } from '@/components/downloads/icon-button';
 import { DownloadCover } from '@/components/downloads/download-cover';
-import { StatusPill } from '@/components/downloads/status-pill';
-import { Pause, Play, Trash2 } from 'lucide-react';
+import { PageSection } from '@/components/page-shell';
+import { metaOf } from '@/lib/content-kinds';
+import { Pause, Play, RotateCw, X } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { cancelDownload } from '@projekt-manga/api-client';
 import { useCurrentUser } from '@/lib/session-resource';
 import { useConfirm } from '@/hooks/use-confirm';
+import { cn } from '@/lib/utils';
+
+const TOOL =
+  'h-9 rounded-lg px-3 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-40 pointer-coarse:h-11';
+
+/** Downloads shown before the rest of a long batch goes behind a button. */
+const VISIBLE_ROWS = 6;
+
+/** What's moving first, then what needs a decision, then what is only waiting. */
+const ORDER: DownloadRow['status'][] = ['downloading', 'paused', 'failed', 'queued'];
+
+/** "5 / 12 pages", or where a download stands when it has no pages to count. */
+function statusText(row: DownloadRow): string {
+  if (row.missingFiles) return row.pages;
+  if (row.status === 'failed') return 'Failed';
+  if (row.status === 'queued') return 'Waiting';
+  const amount = row.pages || `${Math.round(row.progress * 100)}%`;
+  return row.status === 'paused' ? `Paused, ${amount}` : amount;
+}
+
+/** The cover starts grey and takes on its colour from the bottom up as the pages arrive. */
+function FillingCover({ row }: { row: DownloadRow }) {
+  return (
+    <div className="relative h-24 w-16 shrink-0">
+      <div className="opacity-45 grayscale">
+        <DownloadCover row={row} className="h-24 w-16" />
+      </div>
+      {row.progress > 0 && row.status !== 'failed' && (
+        <div
+          aria-hidden
+          className="absolute inset-0 transition-[clip-path] duration-700 motion-reduce:transition-none"
+          style={{ clipPath: `inset(${100 - Math.round(row.progress * 100)}% 0 0 0)` }}
+        >
+          <DownloadCover row={row} className="h-24 w-16" />
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function ActiveDownloadsList({
   rows,
@@ -23,6 +64,8 @@ export function ActiveDownloadsList({
   const { confirm, dialog } = useConfirm();
   const [cleaning, setCleaning] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const [selecting, setSelecting] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
   const [cancelMessage, setCancelMessage] = useState('');
   const mounted = useRef(true);
@@ -79,118 +122,162 @@ export function ActiveDownloadsList({
     }
   };
   const failedRows = rows.filter((row) => row.status === 'failed');
+  if (rows.length === 0 && !cancelMessage) return null;
+
+  const ordered = [...rows].sort((a, b) => ORDER.indexOf(a.status) - ORDER.indexOf(b.status));
+  const shown = showAll || selecting ? ordered : ordered.slice(0, VISIBLE_ROWS);
+  const hidden = ordered.length - shown.length;
+
   return (
-    <section>
-      {dialog}
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-muted-foreground">
-          Active ({rows.length})
-        </h2>
-        {failedRows.length > 0 && (
-          <button
-            type="button"
-            disabled={cleaning}
-            onClick={() => {
-              setCleaning(true);
-              void removeFailedDownloads(failedRows, confirm, onChange).finally(() =>
-                setCleaning(false),
-              );
-            }}
-            className="rounded-md border border-border/60 px-3 py-1.5 text-xs text-foreground hover:bg-accent disabled:opacity-50"
-          >
-            {cleaning ? 'Cleaning failed…' : `Clean up ${failedRows.length} failed`}
-          </button>
-        )}
-      </div>
-      {rows.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-4 text-xs text-primary">
-          <button
-            type="button"
-            disabled={cancelBusy}
-            onClick={() => setSelected(rows.map((row) => row.id))}
-          >
-            Select all active
-          </button>
-          <button type="button" disabled={cancelBusy} onClick={() => setSelected([])}>
-            Clear selection
-          </button>
-          <button
-            type="button"
-            disabled={cancelBusy || sessionLoading || selectedRows.length === 0}
-            onClick={() => void cancelSelected()}
-          >
-            {cancelBusy ? 'Cancelling…' : `Cancel selected (${selectedRows.length})`}
-          </button>
+    <PageSection
+      title="On the way"
+      action={
+        <div className="flex flex-wrap items-center gap-1">
+          {failedRows.length > 0 && !selecting && (
+            <button
+              type="button"
+              disabled={cleaning}
+              onClick={() => {
+                setCleaning(true);
+                void removeFailedDownloads(failedRows, confirm, onChange).finally(() =>
+                  setCleaning(false),
+                );
+              }}
+              className={TOOL}
+            >
+              {cleaning ? 'Removing failed…' : `Remove ${failedRows.length} failed`}
+            </button>
+          )}
+          {selecting ? (
+            <>
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => setSelected(rows.map((row) => row.id))}
+                className={TOOL}
+              >
+                Select all
+              </button>
+              <button
+                type="button"
+                disabled={cancelBusy || sessionLoading || selectedRows.length === 0}
+                onClick={() => void cancelSelected()}
+                className={TOOL}
+              >
+                {cancelBusy ? 'Cancelling…' : `Cancel selected (${selectedRows.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={cancelBusy}
+                onClick={() => {
+                  setSelecting(false);
+                  setSelected([]);
+                }}
+                className={TOOL}
+              >
+                Done
+              </button>
+            </>
+          ) : (
+            rows.length > 1 && (
+              <button type="button" onClick={() => setSelecting(true)} className={TOOL}>
+                Select
+              </button>
+            )
+          )}
         </div>
-      )}
+      }
+    >
+      {dialog}
       {cancelMessage && (
-        <p role="status" className="mt-2 text-xs">
+        <p role="status" className="mb-3 text-xs">
           {cancelMessage}
         </p>
       )}
-      <ul className="mt-3 space-y-2">
-        {rows.map((r) => (
-          <li
-            key={r.id}
-            className="flex items-center gap-4 rounded-2xl border border-border/60 bg-surface/40 p-4"
-          >
-            <input
-              type="checkbox"
-              disabled={cancelBusy}
-              aria-label={`Select ${r.title} ${r.chapters} download`}
-              checked={selected.includes(r.id)}
-              onChange={() =>
-                setSelected((current) =>
-                  current.includes(r.id) ? current.filter((id) => id !== r.id) : [...current, r.id],
-                )
-              }
-            />
-            <DownloadCover row={r} className="h-14 w-10" />
+      <ul className="grid gap-x-8 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(18rem,1fr))]">
+        {shown.map((r) => (
+          <li key={r.id} className="flex min-w-0 items-center gap-4">
+            {selecting && (
+              <input
+                type="checkbox"
+                disabled={cancelBusy}
+                aria-label={`Select ${r.title} ${r.chapters} download`}
+                checked={selected.includes(r.id)}
+                onChange={() =>
+                  setSelected((current) =>
+                    current.includes(r.id)
+                      ? current.filter((id) => id !== r.id)
+                      : [...current, r.id],
+                  )
+                }
+                className="h-4 w-4 shrink-0 accent-primary pointer-coarse:h-6 pointer-coarse:w-6"
+              />
+            )}
+            <FillingCover row={r} />
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-3">
-                <div className="truncate text-sm font-semibold text-foreground">{r.title}</div>
-                <div className="shrink-0 text-xs text-muted-foreground">
-                  {r.chapters} · {r.pages}
-                </div>
-              </div>
-              <div className="mt-2 flex items-center gap-3">
-                <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-gradient-primary"
-                    style={{ width: `${r.progress * 100}%` }}
-                  />
-                </div>
-                <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
-                  {Math.round(r.progress * 100)}%
-                </span>
-                <StatusPill status={r.status} />
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1">
-              {r.status !== 'failed' && (
-                <IconButton
-                  label={r.status === 'paused' ? 'Resume' : 'Pause'}
-                  onClick={() => togglePauseDownload(r, onChange)}
-                >
-                  {r.status === 'paused' ? (
-                    <Play className="h-3.5 w-3.5" />
-                  ) : (
-                    <Pause className="h-3.5 w-3.5" />
+              <Link
+                href={metaOf(r).detailHref(r.mangaId)}
+                className="line-clamp-2 text-sm font-semibold leading-snug text-foreground hover:text-primary"
+              >
+                {r.title}
+              </Link>
+              <p className="mt-1 text-xs text-muted-foreground">{r.chapters}</p>
+              <div className="mt-0.5 flex min-h-8 items-center gap-1">
+                <span
+                  className={cn(
+                    'mr-1 text-xs tabular-nums',
+                    r.status === 'failed'
+                      ? 'text-destructive'
+                      : r.status === 'downloading'
+                        ? 'text-primary'
+                        : 'text-muted-foreground',
                   )}
+                >
+                  {statusText(r)}
+                </span>
+                {/* Nothing to fetch again when the record finished and its files went away. */}
+                {!r.missingFiles && (
+                  <IconButton
+                    plain
+                    label={
+                      r.status === 'failed'
+                        ? 'Try again'
+                        : r.status === 'paused'
+                          ? 'Resume'
+                          : 'Pause'
+                    }
+                    onClick={() => togglePauseDownload(r, onChange)}
+                  >
+                    {r.status === 'failed' ? (
+                      <RotateCw className="h-3.5 w-3.5" />
+                    ) : r.status === 'paused' ? (
+                      <Play className="h-3.5 w-3.5" />
+                    ) : (
+                      <Pause className="h-3.5 w-3.5" />
+                    )}
+                  </IconButton>
+                )}
+                <IconButton
+                  plain
+                  label={r.status === 'failed' ? 'Remove' : 'Cancel'}
+                  onClick={() => removeDownload(r, onChange)}
+                >
+                  <X className="h-3.5 w-3.5" />
                 </IconButton>
-              )}
-              <IconButton label="Cancel" onClick={() => removeDownload(r, onChange)}>
-                <Trash2 className="h-3.5 w-3.5" />
-              </IconButton>
+              </div>
             </div>
           </li>
         ))}
-        {rows.length === 0 && (
-          <li className="rounded-2xl border border-dashed border-border/60 p-8 text-center text-sm text-muted-foreground">
-            Nothing downloading right now.
-          </li>
-        )}
       </ul>
-    </section>
+      {!selecting && rows.length > VISIBLE_ROWS && (
+        <button
+          type="button"
+          onClick={() => setShowAll((open) => !open)}
+          className={cn(TOOL, '-ml-3 mt-4 text-primary')}
+        >
+          {hidden > 0 ? `Show ${hidden} more` : 'Show fewer'}
+        </button>
+      )}
+    </PageSection>
   );
 }

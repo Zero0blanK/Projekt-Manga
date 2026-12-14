@@ -30,6 +30,12 @@ describe('resumePosition', () => {
     });
   });
 
+  it('resumes an episode played part of the way', () => {
+    expect(resumePosition([chapter(1), chapter(2, { last_position_sec: 20 })])).toMatchObject({
+      currentChapter: 2,
+    });
+  });
+
   it('moves on to the next chapter once one is read', () => {
     expect(
       resumePosition([chapter(1, { is_read: true, last_page_read: 10 }), chapter(2)]),

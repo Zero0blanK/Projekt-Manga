@@ -23,6 +23,7 @@ import type {
   ScanDownloadsQuery,
   UpdateDownloadDirectoryBody,
   UpdateDownloadStorageLimitBody,
+  UpdateDownloadsAtOnceBody,
 } from '@projekt-manga/schemas';
 
 const initiateDownload = async (req: Request, res: Response, next: NextFunction) => {
@@ -56,7 +57,10 @@ const getDownloadStatus = async (req: Request, res: Response, next: NextFunction
 
 const getAllDownloads = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const downloads = await downloadService.getAllDownloads(req.validated as ListPageQuery);
+    const downloads = await downloadService.getAllDownloads(
+      req.validated as ListPageQuery,
+      req.user?.id,
+    );
     return HTTPSuccessResponse(res, 200, 'Downloads retrieved successfully', downloads);
   } catch (error) {
     next(error);
@@ -124,6 +128,16 @@ const resumeDownload = async (req: Request, res: Response, next: NextFunction) =
 
     await downloadService.resumeDownload(downloadId);
     return HTTPSuccessResponse(res, 200, 'Download resumed successfully', { id: downloadId });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updateDownloadsAtOnce = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { atOnce } = req.validated as UpdateDownloadsAtOnceBody;
+    await downloadService.setDownloadsAtOnce(atOnce);
+    return HTTPSuccessResponse(res, 200, 'Downloads at once updated', { atOnce });
   } catch (error) {
     next(error);
   }
@@ -474,6 +488,7 @@ const downloadController = {
   getDownloadDirectory,
   updateDownloadDirectory,
   updateDownloadStorageLimit,
+  updateDownloadsAtOnce,
   getDownloadStatus,
   getAllDownloads,
   cancelDownload,

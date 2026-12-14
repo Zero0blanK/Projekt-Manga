@@ -1,8 +1,14 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import app from '../../src/app.js';
 import prisma from '../../src/configs/prisma.config.js';
 import libraryService from '../../src/services/library.service.js';
+
+const { peekTitleMetadata } = vi.hoisted(() => ({ peekTitleMetadata: vi.fn(() => null) }));
+vi.mock('../../src/services/animeMetadata.service.js', async (original) => ({
+  ...(await original<object>()),
+  peekTitleMetadata,
+}));
 
 const DAY = 24 * 60 * 60 * 1000;
 /** Midnight UTC a few days back, so the newest chapter is recent and never "stalled". */
@@ -10,7 +16,7 @@ const recent = Math.floor(Date.now() / DAY) * DAY - 3 * DAY;
 
 async function seedTitle(
   slug: string,
-  options: { inLibrary?: boolean; releaseDays: number[]; groups?: number },
+  options: { inLibrary?: boolean; releaseDays: number[]; groups?: number; kind?: 'anime' },
 ) {
   const manga = await prisma.manga.create({
     data: {
@@ -20,6 +26,7 @@ async function seedTitle(
       source: 'source-a',
       thumbnail_url: 'https://example.com/thumb.jpg',
       in_library: options.inLibrary ?? false,
+      ...(options.kind ? { kind: options.kind } : {}),
     },
   });
   // releaseDays are days before `recent`, oldest first; chapter n is the nth of them.
@@ -92,5 +99,30 @@ describe('GET /api/library/release-estimates (real DB)', () => {
     const estimates = await libraryService.getReleaseEstimates(reader.id);
 
     expect(estimates.map((e) => e.manga_id)).toEqual([own.id]);
+  });
+
+  it("dates an anime's next episode by the airing time AniList announced", async () => {
+    const show = await seedTitle('airing-show', {
+      inLibrary: true,
+      kind: 'anime',
+      releaseDays: cadence(2, 7),
+    });
+    const airingAt = Math.floor((Date.now() + 2 * DAY) / 1000);
+    peekTitleMetadata.mockImplementation(((lookup: { title: string }) =>
+      lookup.title === 'airing-show'
+        ? { nextAiringEpisode: { episode: 3, airingAt } }
+        : null) as never);
+
+    const estimates = await libraryService.getReleaseEstimates();
+
+    expect(estimates).toEqual([
+      {
+        manga_id: show.id,
+        interval_days: 7,
+        last_chapter_at: new Date(recent),
+        next_expected_at: new Date(airingAt * 1000),
+      },
+    ]);
+    peekTitleMetadata.mockReturnValue(null);
   });
 });

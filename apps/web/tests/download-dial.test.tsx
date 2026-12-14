@@ -3,7 +3,7 @@ import { render, screen } from '@testing-library/react';
 
 const { summary } = vi.hoisted(() => ({
   summary: {
-    value: null as { fraction: number; remaining: number; title: string } | null,
+    value: null as { fraction: number; remaining: number; units: string; title: string } | null,
   },
 }));
 
@@ -24,9 +24,14 @@ describe('download dial', () => {
   });
 
   it('reports the queue and can shrink to its ring', () => {
-    summary.value = { fraction: 0.5, remaining: 3, title: 'One Piece' };
+    summary.value = {
+      fraction: 0.5,
+      remaining: 4,
+      units: '3 chapters and 1 episode',
+      title: 'One Piece',
+    };
     render(<DownloadDial />);
-    expect(screen.getByRole('status')).toHaveTextContent('Downloading 3 chapters');
+    expect(screen.getByRole('status')).toHaveTextContent('Downloading 3 chapters and 1 episode');
     expect(screen.getByText('One Piece')).toBeInTheDocument();
     expect(screen.getByText('50%')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Minimize downloads' })).toBeInTheDocument();

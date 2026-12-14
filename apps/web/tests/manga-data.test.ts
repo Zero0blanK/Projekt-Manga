@@ -40,6 +40,15 @@ function listItem(patch: Partial<MangaListItem> = {}): MangaListItem {
 }
 
 describe('fromMangaListItem', () => {
+  it('treats a source placeholder such as "Updating" as no author', () => {
+    for (const author of ['Updating', 'n/a', 'Unknown', ' ']) {
+      expect(fromMangaListItem(listItem({ author })).authors).toBeNull();
+    }
+    expect(fromMangaListItem(listItem({ author: 'Kentarou Yabuki' })).authors).toEqual([
+      'Kentarou Yabuki',
+    ]);
+  });
+
   it('reads the status pill out of manga_detail', () => {
     expect(fromMangaListItem(listItem()).status).toBe('Ongoing');
     expect(

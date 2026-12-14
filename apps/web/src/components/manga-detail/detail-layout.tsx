@@ -92,16 +92,22 @@ export function MangaDetailLayout({
         <MangaDetailBackLink fallbackHref={backHref} fallbackLabel={backLabel} />
 
         <div className="mt-6 grid items-start gap-6 md:grid-cols-[260px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
-          <aside className="mx-auto w-full max-w-[20rem] space-y-3 md:max-w-none">
-            <div className="rounded-2xl border border-border/50 bg-card/60 p-2">
+          {/* On phones both columns dissolve into one ordered stack, so the title and its
+              Continue button come right after the cover instead of below the details. */}
+          <aside className="w-full space-y-3 max-md:contents">
+            <div className="mx-auto w-full max-w-[14rem] rounded-2xl border border-border/50 bg-card/60 p-2 max-md:order-1 md:max-w-none">
               <MangaCoverDialog manga={sourceManga} />
             </div>
-            <MangaStatTiles manga={manga} />
-            <TitleSidePanel manga={manga} metadata={metadata} />
+            <div className="max-md:order-3">
+              <MangaStatTiles manga={manga} />
+            </div>
+            <div className="max-md:order-4">
+              <TitleSidePanel manga={manga} metadata={metadata} />
+            </div>
           </aside>
 
-          <div className="min-w-0 space-y-6">
-            <section className="overflow-hidden rounded-2xl border border-border/50 bg-card/60">
+          <div className="min-w-0 space-y-6 max-md:contents">
+            <section className="overflow-hidden rounded-2xl border border-border/50 bg-card/60 max-md:order-2">
               <div className="p-5 sm:p-6">
                 <h1 className="text-display text-2xl leading-[1.05] text-foreground sm:text-4xl">
                   {manga.title}
@@ -134,7 +140,7 @@ export function MangaDetailLayout({
               </div>
             </section>
 
-            {children}
+            <div className="min-w-0 space-y-6 max-md:order-5">{children}</div>
           </div>
         </div>
       </div>

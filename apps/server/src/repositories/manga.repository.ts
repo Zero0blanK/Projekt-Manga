@@ -806,6 +806,8 @@ const listLibraryChapterDates = async (user_id: string | null) => {
       : { in_library: true },
     select: {
       id: true,
+      title: true,
+      kind: true,
       chapter: {
         select: { chapter_number: true, release_date: true, created_at: true },
         orderBy: { chapter_number: 'desc' },

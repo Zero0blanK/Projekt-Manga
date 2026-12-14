@@ -7,6 +7,8 @@ import type {
   TitleRelations,
 } from '@projekt-manga/types';
 import { searchFallback } from './titleMetadataFallback.service.js';
+import mangaOverrideRepository from '../repositories/mangaOverride.repository.js';
+import trackerLinkRepository from '../repositories/trackerLink.repository.js';
 
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const ANILIST_TIMEOUT_MS = 4_500;
@@ -511,28 +513,67 @@ export type TitleMetadataLookup = {
   malId?: number | null;
 };
 
+const positiveId = (value: string | null | undefined) => {
+  const id = Number(value);
+  return Number.isInteger(id) && id > 0 ? id : null;
+};
+
+/**
+ * Which AniList entry a library title is, for this identity: the one they picked in the
+ * edit dialog, else their AniList or MyAnimeList tracker link, else none (search by title).
+ */
+export const resolveEntry = async (
+  manga_id: string,
+  user_id: string | null,
+): Promise<Pick<TitleMetadataLookup, 'anilistId' | 'malId'>> => {
+  const override = await mangaOverrideRepository.find(manga_id, user_id);
+  if (override?.anilist_id != null) return { anilistId: override.anilist_id };
+  if (!user_id) return {};
+  const links = await trackerLinkRepository.getForUserAndManga(user_id, manga_id);
+  const anilist = positiveId(links.find((link) => link.tracker === 'ANILIST')?.tracker_media_id);
+  if (anilist) return { anilistId: anilist };
+  const mal = positiveId(links.find((link) => link.tracker === 'MYANIMELIST')?.tracker_media_id);
+  return mal ? { malId: mal } : {};
+};
+
+/** The cache key a lookup is stored under, or null when it never reaches AniList. */
+function cacheKeyOf(lookup: TitleMetadataLookup): string | null {
+  const type = mediaTypeOf(lookup.kind);
+  if (lookup.anilistId === 0) return null;
+  if (lookup.anilistId) return `${type}:id:${lookup.anilistId}`;
+  if (lookup.malId) return `${type}:mal:${lookup.malId}`;
+  const cleaned = cleanAnimeSearchTitle(lookup.title);
+  return cleaned ? `${type}:q:${cleaned.toLowerCase()}` : null;
+}
+
+/** What an earlier lookup already found, without asking AniList again. */
+export function peekTitleMetadata(lookup: TitleMetadataLookup): AnimeMetadata | null {
+  const key = cacheKeyOf(lookup);
+  return key ? (readCache(key).value as AnimeMetadata | null) : null;
+}
+
 /** Fetches AniList metadata by ID, MAL ID, or confident title match (with LRU cache). */
 export async function getTitleMetadata(lookup: TitleMetadataLookup): Promise<AnimeMetadata | null> {
   const type = mediaTypeOf(lookup.kind);
-  if (lookup.anilistId === 0) return null;
+  const key = cacheKeyOf(lookup);
+  if (!key) return null;
   if (lookup.anilistId) {
     const id = lookup.anilistId;
-    return cached(`${type}:id:${id}`, async () => {
+    return cached(key, async () => {
       const media = await fetchAniListEntry({ id }, type);
       return media ? mapMedia(media, type) : null;
     });
   }
   if (lookup.malId) {
     const idMal = lookup.malId;
-    return cached(`${type}:mal:${idMal}`, async () => {
+    return cached(key, async () => {
       const media = await fetchAniListEntry({ idMal }, type);
       return media ? mapMedia(media, type) : null;
     });
   }
 
   const cleaned = cleanAnimeSearchTitle(lookup.title);
-  if (!cleaned) return null;
-  return cached(`${type}:q:${cleaned.toLowerCase()}`, async () => {
+  return cached(key, async () => {
     let match = pickConfidentMatch(cleaned, await searchAniList(cleaned, type), type);
     if (!match) {
       const fallback = stripSeasonFallback(cleaned);

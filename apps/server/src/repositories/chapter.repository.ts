@@ -530,26 +530,33 @@ const listChaptersWithState = async () => {
   });
 };
 
-const getChapterFetchDate = async () => {
+/** Newly fetched chapters of the titles in this account's library (the shared one when
+ * nobody is signed in). */
+const getChapterFetchDate = async (user_id?: string) => {
+  // Enough for a few days of updates: one title can bring in ten chapters on its own.
   return await prisma.chapter.findMany({
     where: {
-      fetched_at: {
-        not: null,
-      },
-      manga_id: {
-        not: null,
-      },
-      manga: {
-        in_library: true,
-      },
+      fetched_at: { not: null },
+      manga_id: { not: null },
+      manga: user_id
+        ? { user_library: { some: { user_id, deleted_at: null } } }
+        : { in_library: true },
     },
-    orderBy: {
-      fetched_at: 'desc',
-    },
+    orderBy: { fetched_at: 'desc' },
+    // Polled every 30 seconds: only what the list shows of each title.
     include: {
-      manga: true,
+      manga: {
+        select: {
+          id: true,
+          slug: true,
+          title: true,
+          thumbnail_url: true,
+          source: true,
+          kind: true,
+        },
+      },
     },
-    take: 10,
+    take: 100,
   });
 };
 

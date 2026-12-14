@@ -359,9 +359,7 @@ describe('Automatic library updates', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'New chapters available' }),
-    );
+    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ title: 'New in your library' }));
     view.unmount();
   });
 });

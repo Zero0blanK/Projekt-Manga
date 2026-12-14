@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import request from 'supertest';
+import { updateLogQuerySchema } from '@projekt-manga/schemas';
 import app from '../src/app.js';
 import { prismaMock } from './mocks/prismaMock.js';
+import chapterService from '../src/services/chapter.service.js';
 
 describe('GET /api/chapter/:manga_slug', () => {
   it('404s (not 500) when the manga does not exist', async () => {
@@ -206,5 +208,42 @@ describe('GET /api/chapter/recent', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data).toHaveLength(1);
+  });
+
+  it("lists the signed-in account's own library, not the shared one", async () => {
+    prismaMock.chapter.findMany.mockResolvedValueOnce([]);
+    prismaMock.user_chapter_state.findMany.mockResolvedValueOnce([]);
+    await chapterService.getChapterFetchDate('user-1');
+    expect(prismaMock.chapter.findMany.mock.calls.at(-1)?.[0]?.where?.manga).toEqual({
+      user_library: { some: { user_id: 'user-1', deleted_at: null } },
+    });
+
+    prismaMock.chapter.findMany.mockResolvedValueOnce([]);
+    await chapterService.getChapterFetchDate();
+    expect(prismaMock.chapter.findMany.mock.calls.at(-1)?.[0]?.where?.manga).toEqual({
+      in_library: true,
+    });
+  });
+
+  it("carries the signed-in account's own read state", async () => {
+    prismaMock.chapter.findMany.mockResolvedValueOnce([
+      { id: 'ch-1', is_read: true },
+      { id: 'ch-2', is_read: false },
+    ]);
+    prismaMock.user_chapter_state.findMany.mockResolvedValueOnce([
+      { chapter_id: 'ch-2', is_read: true, last_page_read: 7 },
+    ]);
+
+    expect(await chapterService.getChapterFetchDate('user-1')).toMatchObject([
+      { id: 'ch-1', is_read: false },
+      { id: 'ch-2', is_read: true, last_page_read: 7 },
+    ]);
+  });
+});
+
+describe('GET /api/update-log', () => {
+  it('allows the 500 entries the log page asks for, and no more', () => {
+    expect(updateLogQuerySchema.parse({ limit: '500' })).toEqual({ limit: 500 });
+    expect(updateLogQuerySchema.safeParse({ limit: '501' }).success).toBe(false);
   });
 });

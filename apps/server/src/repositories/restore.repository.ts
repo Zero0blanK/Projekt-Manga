@@ -13,16 +13,23 @@ import { foldReadingProgress } from '../utils/readingProgress.js';
 
 const LOOKUP_CHUNK_SIZE = 200;
 const INSERT_CHUNK_SIZE = 50;
-// 17 bound values per row, well under SQLite's 32766 parameter limit.
+// 18 bound values per row, well under SQLite's 32766 parameter limit.
 const CHAPTER_INSERT_CHUNK_SIZE = 500;
 
 type ExistingRestoreChapter = {
   id: string;
   manga_id: string | null;
   last_page_read: number;
+  last_position_sec: number;
   is_read: boolean;
   is_bookmark: boolean;
 };
+
+/** Where an episode was left off: the furthest of two records, like the page is. */
+const furthestPosition = (
+  a: { last_position_sec?: number | null } | null | undefined,
+  b: { last_position_sec?: number | null } | null | undefined,
+) => Math.max(a?.last_position_sec ?? 0, b?.last_position_sec ?? 0);
 
 function chunks<T>(items: T[], size: number): T[][] {
   const result: T[][] = [];
@@ -46,12 +53,12 @@ async function insertChapters(tx: Prisma.TransactionClient, rows: RestoredChapte
         Prisma.sql`(${row.id}, ${row.source}, ${row.manga_slug}, ${row.source_chapter_key},
           ${row.manga_id ?? null}, ${row.url}, ${row.name ?? null}, ${row.scanlator ?? null},
           ${row.is_read ?? false}, ${row.is_bookmark ?? false}, ${row.chapter_number},
-          ${row.last_page_read ?? 0}, ${row.page_count ?? null}, ${null}, ${row.release_date},
-          ${now}, ${now})`,
+          ${row.last_page_read ?? 0}, ${row.last_position_sec ?? 0}, ${row.page_count ?? null},
+          ${null}, ${row.release_date}, ${now}, ${now})`,
     );
     await tx.$executeRaw`INSERT INTO "chapters" ("id", "source", "manga_slug",
       "source_chapter_key", "manga_id", "url", "name", "scanlator", "is_read", "is_bookmark",
-      "chapter_number", "last_page_read", "page_count", "fetched_at", "release_date",
+      "chapter_number", "last_page_read", "last_position_sec", "page_count", "fetched_at", "release_date",
       "created_at", "updated_at") VALUES ${Prisma.join(values)}`;
   }
 }
@@ -119,6 +126,7 @@ async function findChaptersByKey(
           id: true,
           manga_id: true,
           last_page_read: true,
+          last_position_sec: true,
           is_read: true,
           is_bookmark: true,
           source_chapter_key: true,
@@ -610,11 +618,15 @@ export async function replaceBackup(
           const existing = existingChapterByKey.get(key);
           const mergedState =
             !replacing && existing
-              ? foldReadingProgress(existing, chapter)
+              ? {
+                  ...foldReadingProgress(existing, chapter),
+                  last_position_sec: furthestPosition(existing, chapter),
+                }
               : {
                   is_read: chapter.is_read,
                   is_bookmark: chapter.is_bookmark,
                   last_page_read: chapter.last_page_read,
+                  last_position_sec: chapter.last_position_sec ?? 0,
                 };
           const restoredState = !userId ? mergedState : {};
           const id = existing?.id ?? createId();
@@ -650,10 +662,17 @@ export async function replaceBackup(
             id,
             manga_id: manga.id,
             last_page_read: userId ? (existing?.last_page_read ?? 0) : mergedState.last_page_read,
+            last_position_sec: userId
+              ? (existing?.last_position_sec ?? 0)
+              : mergedState.last_position_sec,
             is_read: userId ? (existing?.is_read ?? false) : mergedState.is_read,
             is_bookmark: userId ? (existing?.is_bookmark ?? false) : mergedState.is_bookmark,
           });
-          if (userId && (chapter.is_read || chapter.is_bookmark || chapter.last_page_read > 0)) {
+          const position = chapter.last_position_sec ?? 0;
+          if (
+            userId &&
+            (chapter.is_read || chapter.is_bookmark || chapter.last_page_read > 0 || position > 0)
+          ) {
             const priorQueued = userChapterStateByChapterId.get(id);
             const nextState = priorQueued
               ? {
@@ -663,6 +682,7 @@ export async function replaceBackup(
                     is_bookmark: chapter.is_bookmark,
                     last_page_read: chapter.last_page_read,
                   }),
+                  last_position_sec: furthestPosition(priorQueued, chapter),
                 }
               : {
                   user_id: userId,
@@ -670,10 +690,11 @@ export async function replaceBackup(
                   is_read: chapter.is_read,
                   is_bookmark: chapter.is_bookmark,
                   last_page_read: chapter.last_page_read,
+                  last_position_sec: position,
                 };
             userChapterStateByChapterId.set(id, nextState);
           }
-          if (chapter.last_page_read > 0) savedPositionIds.add(id);
+          if (chapter.last_page_read > 0 || position > 0) savedPositionIds.add(id);
           restoredChapterCount += 1;
         }
         reportProgress('Restoring titles');
@@ -682,14 +703,25 @@ export async function replaceBackup(
       await insertChapters(tx, chapterCreateRows);
       const existingUserChapterState = new Map<
         string,
-        { is_read: boolean; is_bookmark: boolean; last_page_read: number }
+        {
+          is_read: boolean;
+          is_bookmark: boolean;
+          last_page_read: number;
+          last_position_sec: number;
+        }
       >();
       if (userId && !replacing) {
         const chapterIds = userChapterStateRows.map((row) => row.chapter_id);
         for (const group of chunks(chapterIds, LOOKUP_CHUNK_SIZE)) {
           const rows = await tx.user_chapter_state.findMany({
             where: { user_id: userId, chapter_id: { in: group } },
-            select: { chapter_id: true, is_read: true, is_bookmark: true, last_page_read: true },
+            select: {
+              chapter_id: true,
+              is_read: true,
+              is_bookmark: true,
+              last_page_read: true,
+              last_position_sec: true,
+            },
           });
           for (const { chapter_id, ...state } of rows) {
             existingUserChapterState.set(chapter_id, state);
@@ -701,7 +733,10 @@ export async function replaceBackup(
         if (!current) continue;
         await tx.user_chapter_state.update({
           where: { user_id_chapter_id: { user_id: row.user_id, chapter_id: row.chapter_id } },
-          data: foldReadingProgress(current, row),
+          data: {
+            ...foldReadingProgress(current, row),
+            last_position_sec: furthestPosition(current, row),
+          },
         });
       }
       const newUserChapterState = userChapterStateRows.filter(
@@ -952,6 +987,7 @@ export async function replaceBackup(
               id: chapterId,
               manga_id: mangaId,
               last_page_read: 0,
+              last_position_sec: 0,
               is_read: false,
               is_bookmark: false,
             };

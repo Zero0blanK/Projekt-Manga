@@ -201,6 +201,19 @@ describe('Launch auto-update waits for full library', () => {
     view.unmount();
   });
 
+  it('checks only the library it sits in', async () => {
+    libraryState.manga = makeTitles(3).map((entry, index) =>
+      index === 0 ? { ...entry, kind: 'anime' as const } : entry,
+    );
+    render(<UpdateLibraryButton kind="anime" />);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Update library' }));
+    });
+    expect(runLibraryUpdate.mock.calls[0][0].map((entry: LibraryEntry) => entry.id)).toEqual([
+      libraryState.manga[0].id,
+    ]);
+  });
+
   it('disables UpdateLibraryButton with a loading title while filling is true', async () => {
     libraryState.manga = makeTitles(60);
     libraryState.filling = true;

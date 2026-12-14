@@ -491,6 +491,41 @@ describe('transactional replace backup (real SQLite)', () => {
     expect(await prisma.history.count({ where: { user_id: user.id } })).toBe(1);
   });
 
+  it('keeps where each episode was left off, for the shared profile and for an account', async () => {
+    const episode = (id: string, slug: string) => {
+      const entry = manga(id, slug, `${slug}-ep`);
+      entry.chapters[0] = { ...entry.chapters[0], last_page_read: 0, last_position_sec: 700 };
+      return entry;
+    };
+    await replaceBackup(
+      replaceBackupBodySchema.parse({ ...empty, manga: [episode('pos-shared', 'pos-shared')] }),
+    );
+    expect(
+      await prisma.chapter.findUniqueOrThrow({ where: keyed('pos-shared', 'pos-shared-ep') }),
+    ).toMatchObject({ last_position_sec: 700 });
+
+    const user = await prisma.user.create({
+      data: { email: 'restore-position@example.test', password_hash: 'fixture' },
+    });
+    await replaceBackup(
+      replaceBackupBodySchema.parse({
+        ...empty,
+        jobId: '1a4c2a40-5b7e-4f0e-9d4e-2f3a9b1c7d11',
+        expectedUserId: user.id,
+        manga: [episode('pos-account', 'pos-account')],
+      }),
+      user.id,
+    );
+    const chapter = await prisma.chapter.findUniqueOrThrow({
+      where: keyed('pos-account', 'pos-account-ep'),
+    });
+    expect(
+      await prisma.user_chapter_state.findUnique({
+        where: { user_id_chapter_id: { user_id: user.id, chapter_id: chapter.id } },
+      }),
+    ).toMatchObject({ last_position_sec: 700 });
+  });
+
   it('continues a queued HTTP restore after the start response returns', async () => {
     const old = await prisma.manga.create({
       data: {
