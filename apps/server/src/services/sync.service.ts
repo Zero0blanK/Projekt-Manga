@@ -250,6 +250,7 @@ const push = async (user_id: string, body: SyncPushBody) =>
         ),
     );
 
+    const readChaptersByManga = new Map<string, Set<number>>();
     const chapter_state = await applyEach(
       body.chapter_state ?? [],
       (row) => ('chapter_id' in row ? row.chapter_id : row.source_chapter_key),
@@ -273,11 +274,20 @@ const push = async (user_id: string, body: SyncPushBody) =>
             : {}),
           updated_at: clampClientTime(row.updated_at),
         });
-        // Propagate reads across linked sources; never propagate unread.
-        if (row.is_read)
-          await shareReadState(chapter.manga_id, [chapter.chapter_number], true, user_id);
+        // Collect read chapters per manga to batch linked-source propagation once per title.
+        if (row.is_read && chapter.manga_id && chapter.chapter_number !== null) {
+          let nums = readChaptersByManga.get(chapter.manga_id);
+          if (!nums) {
+            nums = new Set<number>();
+            readChaptersByManga.set(chapter.manga_id, nums);
+          }
+          nums.add(chapter.chapter_number);
+        }
       },
     );
+    for (const [mangaId, chapterNumbers] of readChaptersByManga) {
+      await shareReadState(mangaId, [...chapterNumbers], true, user_id);
+    }
 
     const manga_category = await applyEach(
       body.manga_category ?? [],

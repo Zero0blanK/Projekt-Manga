@@ -205,11 +205,11 @@ export function RestoreDownloads({ onRestored }: { onRestored: () => void }) {
           <div className="flex min-w-0 items-start gap-3">
             <History className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
             <div>
-              <h3 id="restore-downloads-heading" className="text-sm font-medium text-foreground">
+              <h2 id="restore-downloads-heading" className="text-sm font-medium text-foreground">
                 {knownReady > 0
                   ? `Found ${plural(knownReady, 'downloaded title')} (${plural(known!.restorableChapters, 'chapter')}) to restore`
                   : `Found ${plural(knownListed.length, 'downloaded title')} that can't be restored yet`}
-              </h3>
+              </h2>
               <p className="mt-1 text-xs text-muted-foreground">
                 They're on disk from an earlier install, but not on this page. Restoring adds them
                 back without moving any files.

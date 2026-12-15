@@ -132,7 +132,7 @@ export function AutomaticEngineUpdates() {
       showWindowNotification({
         title,
         body: description,
-        tag: 'engine-update',
+        tag: 'anime-engine-update',
         destination: '/settings#extensions',
       });
     }
@@ -167,7 +167,7 @@ export function AutomaticEngineUpdates() {
       showWindowNotification({
         title,
         body: description,
-        tag: 'engine-update',
+        tag: 'manga-engine-update',
         destination: '/settings#extensions',
       });
     }

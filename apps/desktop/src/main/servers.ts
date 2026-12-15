@@ -17,6 +17,8 @@ export interface RunningServers {
 
 const READY_TIMEOUT_MS = 90_000;
 const READY_POLL_MS = 500;
+const IMMEDIATE_EXIT_CHECK_MS = 400;
+const MAX_START_ATTEMPTS = 2;
 const BIND_HOST = '127.0.0.1';
 
 let apiProcess: ChildProcess | null = null;
@@ -171,6 +173,11 @@ export function resolveServerPaths(
   return resolved;
 }
 
+interface SpawnedServer {
+  child: ChildProcess;
+  hadAddrInUse: () => boolean;
+}
+
 function spawnNode(
   entry: string,
   args: string[],
@@ -178,8 +185,11 @@ function spawnNode(
   env: NodeJS.ProcessEnv,
   channel: 'api' | 'web',
   nodeBinary: string | null,
-): ChildProcess {
+): SpawnedServer {
   const useBundled = nodeBinary !== null;
+  // On POSIX, put each server in its own process group so stopServers() can tear down
+  // spawned child workers (e.g. extension sandboxes) without orphaning them.
+  const detached = process.platform !== 'win32';
   const child = spawn(useBundled ? nodeBinary : process.execPath, [entry, ...args], {
     cwd,
     // Only set ELECTRON_RUN_AS_NODE on the fallback path so sandboxed children don't inherit it.
@@ -187,6 +197,7 @@ function spawnNode(
       ? { ...process.env, ...env, ELECTRON_RUN_AS_NODE: undefined }
       : { ...process.env, ...env, ELECTRON_RUN_AS_NODE: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached,
   });
 
   processStatus[channel] = {
@@ -196,8 +207,14 @@ function spawnNode(
     usingBundledNode: useBundled,
     startedAt: Date.now(),
   };
-  child.stdout?.on('data', (data: Buffer) => appendLog(channel, data.toString()));
-  child.stderr?.on('data', (data: Buffer) => appendLog(channel, data.toString()));
+  let addrInUse = false;
+  const onOutput = (data: Buffer) => {
+    const text = data.toString();
+    if (/EADDRINUSE/i.test(text)) addrInUse = true;
+    appendLog(channel, text);
+  };
+  child.stdout?.on('data', onOutput);
+  child.stderr?.on('data', onOutput);
   child.on('error', (error) => {
     appendLog(channel, `[supervisor] could not start: ${error.message}`);
   });
@@ -206,7 +223,31 @@ function spawnNode(
     appendLog(channel, `[supervisor] process exited (code=${code}, signal=${signal})`);
   });
 
-  return child;
+  return { child, hadAddrInUse: () => addrInUse };
+}
+
+function detectImmediateExit(
+  api: SpawnedServer,
+  web: SpawnedServer,
+  timeoutMs: number,
+): Promise<'running' | 'eaddrinuse' | 'exited'> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (result: 'running' | 'eaddrinuse' | 'exited') => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      api.child.off('close', onClose);
+      web.child.off('close', onClose);
+      resolve(result);
+    };
+    const onClose = () => {
+      finish(api.hadAddrInUse() || web.hadAddrInUse() ? 'eaddrinuse' : 'exited');
+    };
+    const timer = setTimeout(() => finish('running'), timeoutMs);
+    api.child.once('close', onClose);
+    web.child.once('close', onClose);
+  });
 }
 
 async function waitForPort(
@@ -247,75 +288,98 @@ export async function startServers(
   extensionBundlesDir: string,
   apiSecrets: { tokenEncryptionKey?: string; trackerKeysFile?: string } = {},
 ): Promise<RunningServers> {
-  const webPort = await findFreePort(PREFERRED_WEB_PORT);
-  let apiPort = await findFreePort();
-  if (apiPort === webPort) apiPort = await findFreePort();
   // The window reaches the API through the web server, and the API refuses host-only actions
   // (download folder, engines) to proxied requests without this. New on every launch.
   const adminToken = process.env.ADMIN_TOKEN?.trim() || randomBytes(32).toString('hex');
 
-  apiProcess = spawnNode(
-    paths.apiEntry,
-    [],
-    path.dirname(path.dirname(paths.apiEntry)),
-    {
-      SERVER_PORT: String(apiPort),
-      SERVER_HOST: BIND_HOST,
-      NODE_ENV: 'production',
-      ADMIN_TOKEN: adminToken,
-      DATABASE_URL: `file:${databaseFile}`,
-      EXTENSION_BUNDLES_DIR: extensionBundlesDir,
-      PROJEKT_MANGA_AUTO_MIGRATE: '1',
-      TRANSLATE_ALLOW_PRIVATE_HOSTS: 'true',
-      TRANSLATION_MODELS_DIR: path.join(path.dirname(extensionBundlesDir), 'translation-models'),
-      CLIENT_URL: buildLocalWebUrl(webPort),
-      ...readTrackerEnv(apiSecrets.trackerKeysFile, buildLocalWebUrl(webPort)),
-      ...(apiSecrets.tokenEncryptionKey
-        ? { TOKEN_ENCRYPTION_KEY: apiSecrets.tokenEncryptionKey }
-        : {}),
-    },
-    'api',
-    paths.nodeBinary,
-  );
+  for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
+    const webPort = await findFreePort(attempt === 0 ? PREFERRED_WEB_PORT : undefined);
+    let apiPort = await findFreePort();
+    while (apiPort === webPort) {
+      apiPort = await findFreePort();
+    }
 
-  webProcess = spawnNode(
-    paths.webEntry,
-    paths.webStandalone ? [] : ['start', '--hostname', BIND_HOST, '--port', String(webPort)],
-    paths.webDir,
-    {
-      PROJEKT_MANGA_API_PORT: String(apiPort),
-      PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN: adminToken,
-      // next start re-evaluates next.config.ts at boot, so NEXT_PUBLIC_API_URL must be set at runtime.
-      NEXT_PUBLIC_API_URL: LOCAL_API_BASE_URL,
-      NODE_ENV: 'production',
-      ...(paths.webStandalone ? { PORT: String(webPort), HOSTNAME: BIND_HOST } : {}),
-    },
-    'web',
-    paths.nodeBinary,
-  );
-
-  const track = (channel: 'api' | 'web', wait: Promise<void>) =>
-    wait.then(
-      () => {
-        processStatus[channel].ready = true;
+    const apiSpawned = spawnNode(
+      paths.apiEntry,
+      [],
+      path.dirname(path.dirname(paths.apiEntry)),
+      {
+        SERVER_PORT: String(apiPort),
+        SERVER_HOST: BIND_HOST,
+        NODE_ENV: 'production',
+        ADMIN_TOKEN: adminToken,
+        DATABASE_URL: `file:${databaseFile}`,
+        EXTENSION_BUNDLES_DIR: extensionBundlesDir,
+        PROJEKT_MANGA_AUTO_MIGRATE: '1',
+        TRANSLATE_ALLOW_PRIVATE_HOSTS: 'true',
+        TRANSLATION_MODELS_DIR: path.join(path.dirname(extensionBundlesDir), 'translation-models'),
+        CLIENT_URL: buildLocalWebUrl(webPort),
+        ...readTrackerEnv(apiSecrets.trackerKeysFile, buildLocalWebUrl(webPort)),
+        ...(apiSecrets.tokenEncryptionKey
+          ? { TOKEN_ENCRYPTION_KEY: apiSecrets.tokenEncryptionKey }
+          : {}),
       },
-      (error: unknown) => {
-        processStatus[channel].readyError = error instanceof Error ? error.message : String(error);
-        throw error;
-      },
+      'api',
+      paths.nodeBinary,
     );
-  const apiReady = track('api', waitForPort(apiPort, 'API server', apiProcess));
-  const ready = Promise.all([
-    apiReady,
-    track('web', waitForPort(webPort, 'Web server', webProcess)),
-  ]).then(() => undefined);
-  // Prevent unhandledRejection when callers only await `ready`.
-  apiReady.catch(() => {});
 
-  return { apiPort, webPort, ready, apiReady };
+    const webSpawned = spawnNode(
+      paths.webEntry,
+      paths.webStandalone ? [] : ['start', '--hostname', BIND_HOST, '--port', String(webPort)],
+      paths.webDir,
+      {
+        PROJEKT_MANGA_API_PORT: String(apiPort),
+        PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN: adminToken,
+        // next start re-evaluates next.config.ts at boot, so NEXT_PUBLIC_API_URL must be set at runtime.
+        NEXT_PUBLIC_API_URL: LOCAL_API_BASE_URL,
+        NODE_ENV: 'production',
+        ...(paths.webStandalone ? { PORT: String(webPort), HOSTNAME: BIND_HOST } : {}),
+      },
+      'web',
+      paths.nodeBinary,
+    );
+
+    apiProcess = apiSpawned.child;
+    webProcess = webSpawned.child;
+
+    if (attempt + 1 < MAX_START_ATTEMPTS) {
+      const outcome = await detectImmediateExit(apiSpawned, webSpawned, IMMEDIATE_EXIT_CHECK_MS);
+      if (outcome === 'eaddrinuse') {
+        appendLog(
+          'main',
+          '[supervisor] Port became busy during startup (EADDRINUSE); retrying with fresh ports',
+        );
+        stopServers();
+        continue;
+      }
+    }
+
+    const track = (channel: 'api' | 'web', wait: Promise<void>) =>
+      wait.then(
+        () => {
+          processStatus[channel].ready = true;
+        },
+        (error: unknown) => {
+          processStatus[channel].readyError =
+            error instanceof Error ? error.message : String(error);
+          throw error;
+        },
+      );
+    const apiReady = track('api', waitForPort(apiPort, 'API server', apiProcess));
+    const ready = Promise.all([
+      apiReady,
+      track('web', waitForPort(webPort, 'Web server', webProcess)),
+    ]).then(() => undefined);
+    // Prevent unhandledRejection when callers only await `ready`.
+    apiReady.catch(() => {});
+
+    return { apiPort, webPort, ready, apiReady };
+  }
+
+  throw new Error('Could not start managed servers after port conflict retry');
 }
 
-/** Synchronously kills both server processes (and on Windows, their sandboxed descendants via taskkill /T). */
+/** Synchronously kills both server processes (taskkill /T on Windows, process group on POSIX). */
 export function stopServers(): void {
   for (const child of [webProcess, apiProcess]) {
     if (!child || child.exitCode !== null || child.killed || child.pid === undefined) continue;
@@ -326,7 +390,15 @@ export function stopServers(): void {
       });
       if (result.error) child.kill();
     } else {
-      child.kill();
+      try {
+        process.kill(-child.pid, 'SIGTERM');
+      } catch {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          // Process already exited.
+        }
+      }
     }
   }
   webProcess = null;

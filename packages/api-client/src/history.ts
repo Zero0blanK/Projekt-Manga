@@ -46,3 +46,17 @@ export const deleteHistory = async (id: string) => {
   if (await usesLocalFirstData()) await localInvoke('history', 'delete', { id });
   return result;
 };
+
+export const deleteHistoryBulk = async (ids: string[]) => {
+  if (ids.length === 0) return { deleted: 0 };
+  const result = await request<{ deleted: number }>('/history/delete-many', {
+    method: 'POST',
+    body: { ids },
+  });
+  if (await usesLocalFirstData()) {
+    for (const id of ids) {
+      await localInvoke('history', 'delete', { id });
+    }
+  }
+  return result;
+};

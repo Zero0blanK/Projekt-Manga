@@ -49,19 +49,31 @@ export function encryptToken(plaintext: string): string {
 
 export function decryptToken(stored: string): string {
   const key = getKey();
-  const [ivB64, authTagB64, ciphertextB64] = stored.split(':');
-  if (!ivB64 || !authTagB64 || !ciphertextB64) {
+  const parts = stored.split(':');
+  if (parts.length !== 3) {
     throw new ServiceUnavailableError(
       'Stored token value is not in the expected iv:authTag:ciphertext shape',
     );
   }
-  const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(ivB64, 'base64'));
-  decipher.setAuthTag(Buffer.from(authTagB64, 'base64'));
-  const plaintext = Buffer.concat([
-    decipher.update(Buffer.from(ciphertextB64, 'base64')),
-    decipher.final(),
-  ]);
-  return plaintext.toString('utf-8');
+  const [ivB64, authTagB64, ciphertextB64] = parts;
+  if (!ivB64 || !authTagB64) {
+    throw new ServiceUnavailableError(
+      'Stored token value is not in the expected iv:authTag:ciphertext shape',
+    );
+  }
+  try {
+    const decipher = crypto.createDecipheriv(ALGORITHM, key, Buffer.from(ivB64, 'base64'));
+    decipher.setAuthTag(Buffer.from(authTagB64, 'base64'));
+    const plaintext = Buffer.concat([
+      decipher.update(Buffer.from(ciphertextB64, 'base64')),
+      decipher.final(),
+    ]);
+    return plaintext.toString('utf-8');
+  } catch {
+    throw new ServiceUnavailableError(
+      'Failed to decrypt stored credential — verify TOKEN_ENCRYPTION_KEY',
+    );
+  }
 }
 
 /** For generating a real TOKEN_ENCRYPTION_KEY value — not used at runtime, just a

@@ -5,7 +5,7 @@ import userMangaStateRepository from '../repositories/userMangaState.repository.
 import trackerService from './tracker.service.js';
 import { MangaNotFoundError } from '../utils/customErrors.js';
 import { estimateRelease } from '../utils/releaseEstimate.js';
-import { peekTitleMetadata, resolveEntry } from './animeMetadata.service.js';
+import { peekTitleMetadata, resolveEntries } from './animeMetadata.service.js';
 import type { UpdateLibraryStateBody } from '@projekt-manga/schemas';
 
 const getLibraryState = async (user_id?: string) => {
@@ -24,32 +24,32 @@ const getLibraryState = async (user_id?: string) => {
 const getReleaseEstimates = async (user_id?: string) => {
   const titles = await mangaRepository.listLibraryChapterDates(user_id ?? null);
   const now = Date.now();
-  const estimates = await Promise.all(
-    titles.map(async ({ id, title, kind, chapter }) => {
-      const dated = chapter.map((row) => ({
-        chapter_number: row.chapter_number,
-        date: row.release_date ?? row.created_at,
-      }));
-      const estimate = estimateRelease(dated, now);
-      if (kind !== 'anime' || dated.length === 0) return estimate && { manga_id: id, ...estimate };
-      const airing = peekTitleMetadata({
-        title,
-        kind,
-        ...(await resolveEntry(id, user_id ?? null)),
-      })?.nextAiringEpisode;
-      if (!airing || airing.airingAt * 1000 <= now)
-        return estimate && { manga_id: id, ...estimate };
-      return {
-        manga_id: id,
-        // A weekly show is the usual case when history is too short to tell.
-        interval_days: estimate?.interval_days ?? 7,
-        next_expected_at: new Date(airing.airingAt * 1000),
-        last_chapter_at:
-          estimate?.last_chapter_at ??
-          new Date(Math.max(...dated.map((row) => row.date.getTime()))),
-      };
-    }),
-  );
+  const animeIds = titles
+    .filter((t) => t.kind === 'anime' && t.chapter.length > 0)
+    .map((t) => t.id);
+  const entriesByManga = await resolveEntries(animeIds, user_id ?? null);
+  const estimates = titles.map(({ id, title, kind, chapter }) => {
+    const dated = chapter.map((row) => ({
+      chapter_number: row.chapter_number,
+      date: row.release_date ?? row.created_at,
+    }));
+    const estimate = estimateRelease(dated, now);
+    if (kind !== 'anime' || dated.length === 0) return estimate && { manga_id: id, ...estimate };
+    const airing = peekTitleMetadata({
+      title,
+      kind,
+      ...(entriesByManga.get(id) ?? {}),
+    })?.nextAiringEpisode;
+    if (!airing || airing.airingAt * 1000 <= now) return estimate && { manga_id: id, ...estimate };
+    return {
+      manga_id: id,
+      // A weekly show is the usual case when history is too short to tell.
+      interval_days: estimate?.interval_days ?? 7,
+      next_expected_at: new Date(airing.airingAt * 1000),
+      last_chapter_at:
+        estimate?.last_chapter_at ?? new Date(Math.max(...dated.map((row) => row.date.getTime()))),
+    };
+  });
   return estimates.filter((estimate) => estimate !== null);
 };
 
@@ -64,19 +64,25 @@ const updateLibraryState = async (
   }
   if (user_id) {
     const result = await userMangaStateRepository.upsert(user_id, manga.id, patch);
-    if (patch.shelf_status !== undefined) {
-      trackerService
-        .pushStatusIfLinked(user_id, manga.id, patch.shelf_status)
-        .catch((error) =>
-          console.error(`[tracker] Status push failed for manga ${manga.id}:`, error),
-        );
-    }
-    if (patch.score !== undefined) {
-      trackerService
-        .pushScoreIfLinked(user_id, manga.id, patch.score)
-        .catch((error) =>
-          console.error(`[tracker] Score push failed for manga ${manga.id}:`, error),
-        );
+    // Sequence status + score pushes so trackers using check-then-create (Kitsu, Shikimori,
+    // MangaUpdates) never race two concurrent POST creates for a newly linked title.
+    if (patch.shelf_status !== undefined || patch.score !== undefined) {
+      void (async () => {
+        if (patch.shelf_status !== undefined) {
+          await trackerService
+            .pushStatusIfLinked(user_id, manga.id, patch.shelf_status)
+            .catch((error) =>
+              console.error(`[tracker] Status push failed for manga ${manga.id}:`, error),
+            );
+        }
+        if (patch.score !== undefined) {
+          await trackerService
+            .pushScoreIfLinked(user_id, manga.id, patch.score)
+            .catch((error) =>
+              console.error(`[tracker] Score push failed for manga ${manga.id}:`, error),
+            );
+        }
+      })();
     }
     return result;
   }

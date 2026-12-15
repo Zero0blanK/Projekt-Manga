@@ -1080,3 +1080,172 @@ test('window permission policy allows fullscreen on the app origin and denies it
   assert.equal(ask('geolocation', WEB_URL), false);
   assert.equal(checkHandler(null, 'geolocation', WEB_URL), false);
 });
+
+test('window hardening routes will-redirect tracker OAuth to popup, registers session policies once, and tightens packaged CSP', () => {
+  function runScenario({ isPackaged }) {
+    const createdWindows = [];
+    let headersHandler = null;
+    let headersRegistrations = 0;
+    let permReqRegistrations = 0;
+    let permCheckRegistrations = 0;
+
+    class FakeBrowserWindow {
+      constructor(opts) {
+        this.opts = opts;
+        this.listeners = new Map();
+        this.loadedUrls = [];
+        this.webContents = {
+          on: (event, fn) => {
+            const list = this.listeners.get(event) ?? [];
+            list.push(fn);
+            this.listeners.set(event, list);
+          },
+          setWindowOpenHandler() {},
+          getURL: () => WEB_URL,
+          reload() {},
+        };
+        createdWindows.push(this);
+      }
+      setContentProtection() {}
+      once() {}
+      on() {}
+      close() {}
+      isDestroyed() {
+        return false;
+      }
+      loadURL(url) {
+        this.loadedUrls.push(url);
+        return Promise.resolve();
+      }
+    }
+    FakeBrowserWindow.getAllWindows = () => createdWindows;
+    FakeBrowserWindow.getFocusedWindow = () => null;
+
+    const electron = {
+      app: { isPackaged },
+      BrowserWindow: FakeBrowserWindow,
+      net: { fetch: async () => ({ body: { cancel: async () => {} } }) },
+      session: {
+        defaultSession: {
+          webRequest: {
+            onHeadersReceived(_filter, fn) {
+              headersRegistrations += 1;
+              headersHandler = fn;
+            },
+          },
+          setPermissionRequestHandler() {
+            permReqRegistrations += 1;
+          },
+          setPermissionCheckHandler() {
+            permCheckRegistrations += 1;
+          },
+        },
+      },
+      shell: { openExternal: async () => {} },
+    };
+    const stubs = {
+      electron,
+      '../shared/config': {
+        resolveWebUrl: () => WEB_URL,
+        resolveApiUrl: () => 'http://127.0.0.1:4000/api',
+      },
+      './window-state': {
+        savedMainWindowBounds: () => null,
+        trackMainWindowState() {},
+      },
+      './app-lock': {
+        isAppLocked: () => false,
+        whenUnlocked() {},
+      },
+      './desktop-preferences': {
+        getDesktopPreferences: () => ({ hideFromCapture: false }),
+        setDesktopPreferences() {},
+      },
+    };
+    const originalLoad = Module._load;
+    Module._load = function (request, parent, isMain) {
+      if (parent?.filename.endsWith(path.join('main', 'window.js')) && request in stubs) {
+        return stubs[request];
+      }
+      return originalLoad.call(this, request, parent, isMain);
+    };
+    const windowPath = require.resolve('../dist/main/window.js');
+    delete require.cache[windowPath];
+    try {
+      const { createMainWindow } = require(windowPath);
+      const mainWin = createMainWindow({ startHidden: true });
+      // Creating a second main window must not re-register defaultSession policies.
+      createMainWindow({ startHidden: true });
+      return {
+        mainWin,
+        createdWindows,
+        headersHandler,
+        headersRegistrations,
+        permReqRegistrations,
+        permCheckRegistrations,
+      };
+    } finally {
+      Module._load = originalLoad;
+      delete require.cache[windowPath];
+    }
+  }
+
+  const packaged = runScenario({ isPackaged: true });
+  assert.equal(packaged.headersRegistrations, 1);
+  assert.equal(packaged.permReqRegistrations, 1);
+  assert.equal(packaged.permCheckRegistrations, 1);
+
+  // Server-side redirect to a tracker OAuth authorize URL must open the isolated popup window.
+  const trackerUrl = 'https://anilist.co/api/v2/oauth/authorize?client_id=123&response_type=code';
+  let prevented = false;
+  for (const listener of packaged.mainWin.listeners.get('will-redirect') ?? []) {
+    listener({ preventDefault: () => (prevented = true) }, trackerUrl);
+  }
+  assert.equal(prevented, true);
+  const popup = packaged.createdWindows.find((w) => w.opts?.title === 'Connect a tracker');
+  assert.ok(popup, 'will-redirect to tracker OAuth must open the isolated tracker popup');
+  assert.deepEqual(popup.loadedUrls, [trackerUrl]);
+
+  // Verify packaged CSP removes unsafe-eval, keeps wasm-unsafe-eval, and removes wildcard connect-src.
+  const extractCsp = (handler) => {
+    let value = '';
+    handler({ responseHeaders: {} }, ({ responseHeaders }) => {
+      const header = responseHeaders['Content-Security-Policy'];
+      value = Array.isArray(header) ? header.join('; ') : String(header ?? '');
+    });
+    return value;
+  };
+  const packagedCsp = extractCsp(packaged.headersHandler);
+  assert.doesNotMatch(packagedCsp, /'unsafe-eval'/);
+  assert.match(packagedCsp, /script-src[^;]*'wasm-unsafe-eval'/);
+  const packagedConnect = packagedCsp.match(/connect-src[^;]*/)?.[0] ?? '';
+  assert.doesNotMatch(packagedConnect, /(?:^|\s)https?:(?:\s|$)/);
+  assert.doesNotMatch(packagedConnect, /(?:^|\s)wss?:(?:\s|$)/);
+  assert.match(packagedConnect, /http:\/\/127\.0\.0\.1:4000/);
+
+  // Verify unpackaged/dev CSP allows unsafe-eval and dev HMR websocket on app origin.
+  const dev = runScenario({ isPackaged: false });
+  const devCsp = extractCsp(dev.headersHandler);
+  assert.match(devCsp, /script-src[^;]*'unsafe-eval'/);
+  assert.match(devCsp, /connect-src[^;]*ws:\/\/localhost:3000/);
+});
+
+test('log-buffer truncates oversized individual lines so memory and IPC stay bounded', () => {
+  const { appendLog, clearLogs, readLog, MAX_LINE_LENGTH } = require('../dist/main/log-buffer.js');
+  clearLogs();
+  try {
+    const oversized = 'A'.repeat(MAX_LINE_LENGTH + 2500);
+    appendLog('main', `normal line\n${oversized}\nanother line`);
+    const lines = readLog('main');
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], 'normal line');
+    assert.ok(
+      lines[1].length <= MAX_LINE_LENGTH,
+      'oversized line must be capped at MAX_LINE_LENGTH',
+    );
+    assert.match(lines[1], /\[truncated\]$/);
+    assert.equal(lines[2], 'another line');
+  } finally {
+    clearLogs();
+  }
+});

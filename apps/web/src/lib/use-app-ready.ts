@@ -114,14 +114,19 @@ export function useDesktopInitReady(onSeedComplete?: () => void): boolean {
       if (cancelled) return;
       try {
         const { data } = await bridge.getState();
-        if (cancelled || !data) return;
+        if (cancelled) return;
+        if (!data) {
+          setReady(true);
+          return;
+        }
 
         // Nothing to wait for: the library is already on disk, so hold only until the seed
         // *starts* reporting, then let the app render and refresh underneath.
         if (data.hadLocalData) {
           setReady(true);
           if (data.seedStatus === 'done') onSeedComplete?.();
-          else timer = setTimeout(() => void poll(), INIT_POLL_MS);
+          else if (data.seedStatus !== 'failed')
+            timer = setTimeout(() => void poll(), INIT_POLL_MS);
           return;
         }
 

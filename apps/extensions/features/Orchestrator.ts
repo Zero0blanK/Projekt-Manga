@@ -165,7 +165,9 @@ export class AntiDetectionOrchestrator {
     this.logger.logBanDetection('Orchestrator', 'unknown', banType);
 
     if (this.config.rotation.rotateOnFailure) {
-      this.emergencyRotate(context);
+      void this.emergencyRotate(context).catch((error) => {
+        this.logger.error('[Orchestrator] Emergency rotation failed', error as Error);
+      });
     }
   }
 
@@ -178,13 +180,13 @@ export class AntiDetectionOrchestrator {
       },
     });
 
-    const newProxy = this.proxyManager.rotateOnDetection();
-
-    const newFingerprint = this.fingerprintManager.rotateFingerprint();
-
-    const newSession = this.sessionManager.rotateSession(newProxy?.url || null);
+    const newProxy = this.proxyManager.rotateOnDetection(context.proxy?.url);
 
     const newProfile = this.userAgentManager.rotateProfile();
+
+    const newFingerprint = this.fingerprintManager.generateFingerprint(newProfile);
+
+    const newSession = this.sessionManager.rotateSession(newProxy?.url || null, newFingerprint);
 
     return {
       proxy: newProxy,

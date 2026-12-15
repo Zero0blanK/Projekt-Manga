@@ -52,3 +52,12 @@ export function requireAccountOrHost(req: Request, _res: Response, next: NextFun
   if (req.user || isHostRequest(req)) return next();
   return next(new ForbiddenError('Sign in to change downloads on this server'));
 }
+
+/** Guards mutations to library/history/category/chapter state: allows signed-in accounts,
+ * direct host loopback/admin callers, or explicit `ALLOW_ANONYMOUS_REMOTE=true` deployments. */
+export function requireWriteIdentity(req: Request, _res: Response, next: NextFunction) {
+  if (req.user || isHostRequest(req) || process.env.ALLOW_ANONYMOUS_REMOTE === 'true') {
+    return next();
+  }
+  return next(new ForbiddenError('Sign in to modify data on this server'));
+}

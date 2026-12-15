@@ -15,6 +15,7 @@ import {
 } from '@projekt-manga/api-client';
 import type { TranslateTarget, TranslationModelId } from '@projekt-manga/schemas';
 import { isAppIncognito } from '@/lib/incognito';
+import { onQueryClientClear } from '@/lib/query-client';
 import {
   readPageText,
   readPageTextOnServer,
@@ -69,6 +70,20 @@ const saved = new Map<string, SavedPageTranslation>();
 const sources = new Map<string, string[]>();
 const hydrated = new Map<string, Promise<void>>();
 const pageKey = (ref: PageRef) => `${ref.scope}|${ref.page}`;
+const REFS_LIMIT = 500;
+const SAVED_LIMIT = 500;
+const SOURCES_LIMIT = 500;
+const HYDRATED_LIMIT = 100;
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > limit) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 /** Loads a chapter's saved translations for `target`, once. Nothing is kept in incognito. */
 function hydrate(scope: string, target: TranslateTarget): Promise<void> {
@@ -80,15 +95,15 @@ function hydrate(scope: string, target: TranslateTarget): Promise<void> {
       .then(({ pages: found }) => {
         for (const entry of found) {
           const ref = { scope, page: Number(entry.page.slice(1)) };
-          saved.set(`${pageKey(ref)}|${target}`, entry);
-          sources.set(pageKey(ref), entry.sourceTexts);
+          setBounded(saved, `${pageKey(ref)}|${target}`, entry, SAVED_LIMIT);
+          setBounded(sources, pageKey(ref), entry.sourceTexts, SOURCES_LIMIT);
         }
       })
       .catch(() => {
         // An older server, or offline: translated afresh this time, tried again next time.
         hydrated.delete(key);
       });
-    hydrated.set(key, loading);
+    setBounded(hydrated, key, loading, HYDRATED_LIMIT);
   }
   return loading;
 }
@@ -115,7 +130,7 @@ function applySaved(url: string, target: TranslateTarget): void {
  * themselves.
  */
 export function bindPage(url: string, ref: PageRef, target: TranslateTarget): Promise<void> {
-  refs.set(url, ref);
+  setBounded(refs, url, ref, REFS_LIMIT);
   return hydrate(ref.scope, target).then(() => applySaved(url, target));
 }
 
@@ -157,7 +172,7 @@ function persist(
     shown: value.shown,
     updatedAt: new Date().toISOString(),
   };
-  saved.set(`${pageKey(ref)}|${value.target}`, entry);
+  setBounded(saved, `${pageKey(ref)}|${value.target}`, entry, SAVED_LIMIT);
   void savePageTranslation({
     scope: ref.scope,
     page: entry.page,
@@ -185,9 +200,8 @@ const listeners = new Set<() => void>();
 const CACHE_LIMIT = 100;
 
 function set(url: string, value: PageTranslation | null) {
-  if (value) pages.set(url, value);
+  if (value) setBounded(pages, url, value, CACHE_LIMIT);
   else pages.delete(url);
-  if (pages.size > CACHE_LIMIT) pages.delete(pages.keys().next().value!);
   listeners.forEach((listener) => listener());
 }
 
@@ -251,7 +265,15 @@ function subscribePrompt(listener: () => void) {
   promptHosts += 1;
   return () => {
     promptListeners.delete(listener);
-    promptHosts -= 1;
+    promptHosts = Math.max(0, promptHosts - 1);
+    if (promptHosts === 0 && answerPrompt) {
+      const resolve = answerPrompt;
+      modelPrompt = null;
+      answerPrompt = null;
+      pendingAnswer = null;
+      resolve(false);
+      announcePrompt();
+    }
   };
 }
 
@@ -366,7 +388,7 @@ export async function translatePage(
       return;
     }
     const texts = regions.map((region) => region.text.slice(0, 2000));
-    if (ref) sources.set(pageKey(ref), texts);
+    if (ref) setBounded(sources, pageKey(ref), texts, SOURCES_LIMIT);
     const before = ref && sources.get(pageKey({ scope: ref.scope, page: ref.page - 1 }));
     const context = before?.filter((line) => line.trim()).slice(-4);
     const [{ translations }, model] = await Promise.all([
@@ -428,7 +450,8 @@ export async function translateAll(
   let translated = 0;
   let failed = 0;
   setAll({ status: 'running', done: 0, total });
-  if (scope) urls.forEach((url, index) => refs.set(url, { scope, page: index + 1 }));
+  if (scope)
+    urls.forEach((url, index) => setBounded(refs, url, { scope, page: index + 1 }, REFS_LIMIT));
   for (const [index, url] of urls.entries()) {
     if (run !== allRun) return;
     await translatePage(url, target, { force });
@@ -462,6 +485,20 @@ export function fitFontSize(text: string, w: number, h: number, aspect: number):
   const size = Math.sqrt(area / (characters * 0.62 * 1.2));
   return Math.max(0.008, Math.min(size, w * 0.5, h * aspect * 0.5));
 }
+
+export function clearPageTranslationCache() {
+  if (answerPrompt) {
+    const resolve = answerPrompt;
+    modelPrompt = null;
+    answerPrompt = null;
+    pendingAnswer = null;
+    resolve(false);
+    announcePrompt();
+  }
+  resetPageTranslations();
+}
+
+onQueryClientClear(clearPageTranslationCache);
 
 export function resetPageTranslations() {
   autoQueued.clear();

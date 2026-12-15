@@ -74,9 +74,10 @@ export async function applyLastWriteWins(params: {
     return { applied: true };
   } catch (error) {
     if (isUniqueViolation(error)) {
-      // The row exists and the update didn't match it, so the stored copy is newer.
-      // Skipping is the correct last-write-wins outcome, not a failure.
-      return { applied: false };
+      // A concurrent insert raced past our initial updateIfOlder; re-try updateIfOlder once
+      // so a newer write is never silently dropped if an older write won the INSERT race.
+      const retry = await params.updateIfOlder();
+      return { applied: retry.count > 0 };
     }
     throw error;
   }

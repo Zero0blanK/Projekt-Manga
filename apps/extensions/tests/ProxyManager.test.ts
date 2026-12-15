@@ -48,6 +48,45 @@ describe('ProxyManager fastest', () => {
 
     expect(pm.getNextProxy()?.url).toBe('http://proxy2.test:8080');
   });
+
+  it('gives unmeasured newly added proxies priority so they do not starve', () => {
+    const pm = new ProxyManager(proxies, { rotationStrategy: 'fastest' });
+    pm.reportSuccess('http://proxy1.test:8080', 100);
+    pm.reportSuccess('http://proxy2.test:8080', 50);
+    pm.reportSuccess('http://proxy3.test:8080', 200);
+
+    pm.addProxy({ url: 'http://proxy4.test:8080', type: 'http' });
+    expect(pm.getNextProxy()?.url).toBe('http://proxy4.test:8080');
+
+    // Once measured as slower, falls back to fastest measured proxy.
+    pm.reportSuccess('http://proxy4.test:8080', 400);
+    expect(pm.getNextProxy()?.url).toBe('http://proxy2.test:8080');
+  });
+});
+
+describe('ProxyManager rotateOnDetection', () => {
+  it('cools down the last selected proxy under non-round-robin strategies', () => {
+    const pm = new ProxyManager(proxies, { rotationStrategy: 'fastest', cooldownMs: 10000 });
+    pm.reportSuccess('http://proxy1.test:8080', 500);
+    pm.reportSuccess('http://proxy2.test:8080', 50);
+    pm.reportSuccess('http://proxy3.test:8080', 300);
+
+    expect(pm.getNextProxy()?.url).toBe('http://proxy2.test:8080');
+    const rotated = pm.rotateOnDetection();
+    expect(rotated?.url).toBe('http://proxy3.test:8080');
+    expect(pm.getHealthyProxies().map((p) => p.url)).not.toContain('http://proxy2.test:8080');
+  });
+
+  it('cools down the explicitly provided failedProxyUrl even after other proxies are selected', () => {
+    const pm = new ProxyManager(proxies, { rotationStrategy: 'round-robin', cooldownMs: 10000 });
+    expect(pm.getNextProxy()?.url).toBe('http://proxy1.test:8080');
+    expect(pm.getNextProxy()?.url).toBe('http://proxy2.test:8080');
+
+    pm.rotateOnDetection('http://proxy1.test:8080');
+    const healthy = pm.getHealthyProxies().map((p) => p.url);
+    expect(healthy).not.toContain('http://proxy1.test:8080');
+    expect(healthy).toContain('http://proxy2.test:8080');
+  });
 });
 
 describe('ProxyManager cooldown', () => {

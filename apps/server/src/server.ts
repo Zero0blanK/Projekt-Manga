@@ -13,10 +13,11 @@ import { backfillLibraryCovers } from './workers/thumbnailSync.js';
 
 const COVER_BACKFILL_DELAY_MS = 60_000;
 import { applySqlitePragmas } from './configs/prisma.config.js';
+import prisma from './configs/prisma.config.js';
 import { migrateWithBackup } from './configs/migrate.js';
 import { resolveDatabaseConfig } from './configs/env.js';
 import { recoverRestoreJobs } from './services/restore.service.js';
-import { startBackupScheduler } from './services/backup.service.js';
+import { startBackupScheduler, stopBackupScheduler } from './services/backup.service.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -207,15 +208,18 @@ function shutdown(signal: string) {
   forceExit.unref();
 
   const finish = () => {
-    // Dispose child processes only after HTTP requests finish draining.
+    // Stop background schedulers/workers and dispose child processes after HTTP drains.
+    stopBackupScheduler();
     disposeAllSandboxedSources();
     void Promise.all([
       shutdownBuiltInEngine().catch(() => killBuiltInEngineNow()),
       stopAnimeEngine().catch(() => killAnimeEngineNow()),
-    ]).finally(() => {
-      clearTimeout(forceExit);
-      process.exit(0);
-    });
+    ])
+      .then(() => prisma.$disconnect().catch(() => undefined))
+      .finally(() => {
+        clearTimeout(forceExit);
+        process.exit(0);
+      });
   };
 
   if (!httpServer) {

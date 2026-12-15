@@ -32,16 +32,17 @@ export default {
       },
     ];
   },
-  async fetchEpisodeStreams(episodeId, slug) {
+  async fetchEpisodeStreams(episodeId, slug, options) {
+    const streams = [
+      {
+        url: `https://cdn.anime.invalid/${slug}/${episodeId}/master.m3u8`,
+        type: 'hls',
+        quality: options?.firstOnly ? 'first-only' : 'auto',
+        headers: { Referer: 'https://anime.invalid/' },
+      },
+    ];
     return {
-      streams: [
-        {
-          url: `https://cdn.anime.invalid/${slug}/${episodeId}/master.m3u8`,
-          type: 'hls',
-          quality: 'auto',
-          headers: { Referer: 'https://anime.invalid/' },
-        },
-      ],
+      streams,
       subtitles: [
         { url: `https://cdn.anime.invalid/${slug}/${episodeId}/en.vtt`, lang: 'en', format: 'vtt' },
       ],

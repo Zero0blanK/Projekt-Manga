@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { BACKUP_FILE_NAME_PATTERN } from '@projekt-manga/schemas';
@@ -68,7 +69,15 @@ export const readBackupConfig = async (): Promise<BackupConfig> => {
 
 export const writeBackupConfig = async (config: BackupConfig): Promise<void> => {
   await fs.mkdir(backupRoot(), { recursive: true });
-  await fs.writeFile(configFile(), JSON.stringify(config, null, 2));
+  const target = configFile();
+  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, JSON.stringify(config, null, 2), { flag: 'w' });
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
 };
 
 /** `2026-10-28T12:30:00.000Z` → `2026-10-28T12-30-00-000Z`: sortable and legal on Windows. */
@@ -122,9 +131,14 @@ export const writeBackup = async (
   await fs.mkdir(dir, { recursive: true });
   const name = `projektmanga-${stamp(now)}.json`;
   const target = fileFor(owner, name);
-  const temp = `${target}.tmp`;
-  await fs.writeFile(temp, contents, { flag: 'w' });
-  await fs.rename(temp, target);
+  const temp = `${target}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, contents, { flag: 'w' });
+    await fs.rename(temp, target);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => undefined);
+    throw error;
+  }
   return { name, createdAt: now.toISOString(), size: Buffer.byteLength(contents) };
 };
 

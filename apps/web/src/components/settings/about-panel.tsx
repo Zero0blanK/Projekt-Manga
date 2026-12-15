@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
 import { getHealth, getApiBaseUrl } from '@projekt-manga/api-client';
 import { Panel, Field, Group } from '@/components/settings/field-controls';
@@ -52,20 +52,35 @@ type Health = { state: 'checking' | 'ok' | 'down'; checkedAt?: string };
 function ServerStatus() {
   const [health, setHealth] = useState<Health>({ state: 'checking' });
   const [baseUrl, setBaseUrl] = useState('');
+  const controllerRef = useRef<AbortController | null>(null);
 
-  const check = () => {
-    setHealth({ state: 'checking' });
-    getHealth()
-      .then(() => setHealth({ state: 'ok', checkedAt: new Date().toISOString() }))
-      .catch(() => setHealth({ state: 'down', checkedAt: new Date().toISOString() }));
-  };
+  const check = useCallback(() => {
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    setHealth((prev) => ({ state: 'checking', checkedAt: prev.checkedAt }));
+    getHealth(controller.signal)
+      .then(() => {
+        if (!controller.signal.aborted) {
+          setHealth({ state: 'ok', checkedAt: new Date().toISOString() });
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setHealth({ state: 'down', checkedAt: new Date().toISOString() });
+        }
+      });
+  }, []);
 
   // getApiBaseUrl() reads process.env at call time; running it in an effect keeps the
   // server render and the first client render identical.
   useEffect(() => {
     setBaseUrl(getApiBaseUrl());
     check();
-  }, []);
+    return () => {
+      controllerRef.current?.abort();
+    };
+  }, [check]);
 
   const label =
     health.state === 'checking' ? 'Checking…' : health.state === 'ok' ? 'Connected' : 'Unreachable';
@@ -92,7 +107,8 @@ function ServerStatus() {
           <button
             type="button"
             onClick={check}
-            className="rounded-lg border border-border/60 px-2.5 py-1 text-[11px] text-muted-foreground transition hover:bg-accent hover:text-foreground"
+            disabled={health.state === 'checking'}
+            className="rounded-lg border border-border/60 px-2.5 py-1 text-[11px] text-muted-foreground transition hover:bg-accent hover:text-foreground disabled:opacity-50"
           >
             Re-check
           </button>
@@ -158,10 +174,11 @@ export function AboutPanel() {
               href={href}
               target="_blank"
               rel="noreferrer noopener"
+              aria-label={`Open ${label} (opens in new tab)`}
               className="inline-flex items-center gap-1.5 rounded-full border border-border/60 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface/60"
             >
               Open
-              <ExternalLink className="h-3 w-3" />
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
             </a>
           </Field>
         ))}

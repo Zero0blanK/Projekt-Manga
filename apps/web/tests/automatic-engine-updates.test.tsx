@@ -112,7 +112,7 @@ describe('AutomaticEngineUpdates & EnginesPanel update notifications', () => {
     expect(showNotificationMock).toHaveBeenCalledWith({
       title: 'Anime engine v0.3.1 available',
       body: '489 KB quick update ready in Settings.',
-      tag: 'engine-update',
+      tag: 'anime-engine-update',
       destination: '/settings#extensions',
     });
 

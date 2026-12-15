@@ -34,20 +34,21 @@ const launchesInFlight = new Map<string, Promise<Browser>>();
 
 function buildLaunchArgs(proxy?: ProxyConfig | null): string[] {
   const args = [
-    '--no-sandbox',
-    '--disable-setuid-sandbox',
     '--disable-dev-shm-usage',
-    '--disable-features=IsolateOrigins,site-per-process',
     '--disable-blink-features=AutomationControlled',
     '--disable-infobars',
     '--window-size=1920,1080',
   ];
 
+  if (process.env.PUPPETEER_NO_SANDBOX === '1') {
+    args.unshift('--no-sandbox', '--disable-setuid-sandbox');
+  }
+
   if (proxy) {
     try {
       const proxyUrl = new URL(proxy.url);
       args.push(`--proxy-server=${proxyUrl.protocol}//${proxyUrl.host}`);
-    } catch (e) {
+    } catch {
       getLogger().warn('[Puppeteer] Invalid proxy URL', { url: proxy.url });
     }
   }
@@ -192,9 +193,26 @@ export async function fetchHtmlWithPuppeteer(
     requestedFingerprint,
     await br.version(),
   );
-  const page = await br.newPage();
+  const ctx = await br.createBrowserContext();
+  let page: Page | null = null;
 
   try {
+    page = await ctx.newPage();
+
+    if (proxy?.url) {
+      try {
+        const parsedProxy = new URL(proxy.url);
+        if (parsedProxy.username || parsedProxy.password) {
+          await page.authenticate({
+            username: decodeURIComponent(parsedProxy.username),
+            password: decodeURIComponent(parsedProxy.password),
+          });
+        }
+      } catch {
+        // Invalid proxy URL was already logged when building launch args.
+      }
+    }
+
     const clearanceCookies = getCloudflareCookiesForBrowser(url, proxyUrl).map((cookie) => ({
       name: cookie.name,
       value: cookie.value,
@@ -206,7 +224,7 @@ export async function fetchHtmlWithPuppeteer(
     }));
 
     if (clearanceCookies.length > 0) {
-      await page.setCookie(...clearanceCookies);
+      await ctx.setCookie(...clearanceCookies);
     }
 
     await applyFingerprint(page, effectiveFingerprint);
@@ -224,7 +242,7 @@ export async function fetchHtmlWithPuppeteer(
         secure: c.secure,
         sameSite: c.sameSite as 'Strict' | 'Lax' | 'None' | undefined,
       }));
-      await br.setCookie(...puppeteerCookies);
+      await ctx.setCookie(...puppeteerCookies);
     }
 
     if (blockImages) {
@@ -316,7 +334,18 @@ export async function fetchHtmlWithPuppeteer(
 
     return { html, cookies, solved };
   } finally {
-    await page.close();
+    if (page) {
+      try {
+        await page.close();
+      } catch {
+        // Already closed or crashed; nothing left to close.
+      }
+    }
+    try {
+      await ctx.close();
+    } catch {
+      // Already closed or crashed; nothing left to close.
+    }
   }
 }
 

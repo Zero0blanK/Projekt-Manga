@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 import express from 'express';
 import { load } from 'js-yaml';
 import swaggerUi from 'swagger-ui-express';
+import { requireAdmin } from '../middleware/admin.middleware.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +28,14 @@ function loadSpec(): Record<string, unknown> | null {
 
 const router = express.Router();
 const spec = loadSpec();
+
+// In production, restrict API docs to host/admin callers unless explicitly enabled.
+router.use((req, res, next) => {
+  if (process.env.NODE_ENV === 'production' && process.env.ENABLE_API_DOCS !== 'true') {
+    return requireAdmin(req, res, next);
+  }
+  return next();
+});
 
 if (spec) {
   router.get('/openapi.json', (_req, res) => res.json(spec));

@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import { prismaMock } from './mocks/prismaMock.js';
 import userChapterStateRepository from '../src/repositories/userChapterState.repository.js';
 import userLibraryRepository from '../src/repositories/userLibrary.repository.js';
-import userMangaStateRepository from '../src/repositories/userMangaState.repository.js';
 import historyRepository from '../src/repositories/history.repository.js';
 import categoryRepository from '../src/repositories/category.repository.js';
 import { clampClientTime, MAX_CLOCK_SKEW_MS } from '../src/utils/syncMerge.js';
@@ -45,6 +44,7 @@ describe('chapter_state merge: monotonic union (never regress reading progress)'
         is_read: true, // OR union — already true server-side, stays true
         last_page_read: 50, // max() — the older push's 20 never overwrites the server's 50
         is_bookmark: false, // server is newer, so is_bookmark follows last-write-wins
+        edited_at: serverUpdatedAt,
       },
     });
   });
@@ -77,6 +77,7 @@ describe('chapter_state merge: monotonic union (never regress reading progress)'
         is_read: true,
         last_page_read: 24,
         is_bookmark: true, // incoming is newer, so is_bookmark follows it
+        edited_at: newerIncomingUpdatedAt,
       },
     });
   });

@@ -40,11 +40,24 @@ const deleteHistory = async (id: string, user_id?: string) => {
   }
 };
 
+const deleteHistoryBulk = async (ids: string[], user_id?: string): Promise<number> => {
+  try {
+    if (ids.length === 0) return 0;
+    const result = user_id
+      ? await historyRepository.softDeleteHistoryMany(ids, user_id)
+      : await historyRepository.deleteHistoryMany(ids);
+    return result.count;
+  } catch (error) {
+    rethrowKnownOrWrap(error, new PrismaError('Failed to delete history entries'));
+  }
+};
+
 const historyService = {
   getHistory,
   addHistory,
   getHistoryByMangaSlug,
   deleteHistory,
+  deleteHistoryBulk,
 };
 
 export default historyService;

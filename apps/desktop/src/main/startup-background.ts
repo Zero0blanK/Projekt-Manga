@@ -72,10 +72,8 @@ export async function setStartupBackground(
   );
   const state = getStartupBackgroundState();
   if (state.enabled !== enabledAtLogin) {
-    if (!state.enabled) {
-      tray?.destroy();
-      tray = null;
-    }
+    enabled = state.enabled;
+    if (!enabled) dropTrayIfUnused();
     throw new Error('The operating system did not apply the startup setting');
   }
   enabled = state.enabled;

@@ -118,6 +118,18 @@ export function Toaster() {
       setHeights((current) => (current[id] === height ? current : { ...current, [id]: height })),
     [],
   );
+  useEffect(() => {
+    const activeIds = new Set(toasts.map((item) => item.id));
+    setHeights((current) => {
+      const keys = Object.keys(current);
+      if (keys.every((key) => activeIds.has(key))) return current;
+      const next: Record<string, number> = {};
+      for (const key of keys) {
+        if (activeIds.has(key)) next[key] = current[key]!;
+      }
+      return next;
+    });
+  }, [toasts]);
   const open = toasts.filter((toast) => toast.open);
   const hasOpenToasts = toasts.some((toast) => toast.open);
 

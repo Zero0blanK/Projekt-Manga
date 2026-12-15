@@ -14,7 +14,7 @@ import {
   type RuntimeManifest,
 } from './app-patch';
 import { stopServers } from './servers';
-import { showBackgroundWindow } from './startup-background';
+import { markQuitting, showBackgroundWindow } from './startup-background';
 
 export type UpdateStatus =
   | 'unsupported'
@@ -485,12 +485,15 @@ export function installNow(): void {
     installWhenDownloaded = false;
     activateStagedPatch(app.getPath('userData'), record);
     log(`restarting to apply incremental update ${record.version}`);
+    markQuitting();
     stopServers();
     app.relaunch();
-    app.exit(0);
+    app.quit();
     return;
   }
   log('restarting to install');
+  markQuitting();
+  stopServers();
   autoUpdater.quitAndInstall(true, true);
 }
 

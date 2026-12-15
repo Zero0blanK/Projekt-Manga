@@ -18,7 +18,6 @@ import { getExtensionEngine } from '@projekt-manga/api-client';
 import { useQuery } from '@tanstack/react-query';
 import { queryClient } from '@/lib/query-client';
 import { SourceHealthPanel } from '@/components/settings/source-health-panel';
-import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { toast } from '@/hooks/use-toast';
 import { websiteUrl } from '@/lib/source-url';
@@ -63,7 +62,10 @@ export function ExtensionsPanel() {
       await extensionActions.refreshRepository(id);
       toast({ description: `${label} refreshed.` });
     } catch (error) {
-      toast({ description: errorMessage(error, "Couldn't refresh that repository.") });
+      toast({
+        variant: 'destructive',
+        description: errorMessage(error, "Couldn't refresh that repository."),
+      });
     } finally {
       setBusy(id, false);
     }
@@ -75,7 +77,10 @@ export function ExtensionsPanel() {
       await extensionActions.removeRepository(id);
       toast({ description: `${label} removed.` });
     } catch (error) {
-      toast({ description: errorMessage(error, "Couldn't remove that repository.") });
+      toast({
+        variant: 'destructive',
+        description: errorMessage(error, "Couldn't remove that repository."),
+      });
     } finally {
       setBusy(id, false);
     }
@@ -176,7 +181,7 @@ export function ExtensionsPanel() {
                       </a>
                     )}
                     {repo.format === 'mihon' || repo.format === 'aniyomi' ? (
-                      <ApkRepositoryNote format={repo.format} repositoryId={repo.id} />
+                      <ApkRepositoryNote format={repo.format} />
                     ) : repo.fetchError ? (
                       <div className="mt-1 text-xs text-destructive">
                         Couldn&apos;t fetch listing: {repo.fetchError}
@@ -207,7 +212,8 @@ export function ExtensionsPanel() {
                       <AlertDialogTrigger asChild>
                         <button
                           type="button"
-                          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive transition hover:bg-destructive/20"
+                          disabled={busy}
+                          className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive transition hover:bg-destructive/20 disabled:opacity-50"
                         >
                           Remove
                         </button>
@@ -256,13 +262,7 @@ export function ExtensionsPanel() {
  * the extension engine and installed from Discover once it runs; Aniyomi (anime) ones list
  * their extensions here, installed into the anime engine.
  */
-function ApkRepositoryNote({
-  format,
-  repositoryId,
-}: {
-  format: 'mihon' | 'aniyomi';
-  repositoryId: string;
-}) {
+function ApkRepositoryNote({ format }: { format: 'mihon' | 'aniyomi' }) {
   const engine = useQuery(
     {
       // Shared with Settings › Extension engine, which keeps it current.

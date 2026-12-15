@@ -160,7 +160,7 @@ export const migrateManga = (
   });
 
 export const deleteManga = (mangaId: string) =>
-  request<boolean>(`/manga/${encodeURIComponent(mangaId)}/delete`, { method: 'DELETE' });
+  request<null>(`/manga/${encodeURIComponent(mangaId)}/delete`, { method: 'DELETE' });
 
 export const getMangaByCategoryId = (
   categoryId: string,

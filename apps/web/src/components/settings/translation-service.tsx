@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import {
   clearSavedTranslations,
   configureLocalTranslation,
@@ -53,6 +53,30 @@ const ACCELERATORS = [
   { value: 'gpu', label: 'GPU' },
   { value: 'cpu', label: 'CPU' },
 ] as const;
+
+function moveRadioSelection<T>(
+  event: KeyboardEvent<HTMLButtonElement>,
+  items: readonly T[],
+  index: number,
+  onSelect: (item: T) => void,
+) {
+  let nextIndex: number | null = null;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    nextIndex = (index + 1) % items.length;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    nextIndex = (index - 1 + items.length) % items.length;
+  } else if (event.key === 'Home') {
+    nextIndex = 0;
+  } else if (event.key === 'End') {
+    nextIndex = items.length - 1;
+  }
+  if (nextIndex === null) return;
+  event.preventDefault();
+  onSelect(items[nextIndex]!);
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  radios?.[nextIndex]?.focus();
+}
 
 type ReadyLocal = Extract<LocalTranslationStatus, { enabled: true }>;
 type LocalModel = NonNullable<ReadyLocal['models']>[number];
@@ -167,7 +191,9 @@ function LocalTranslation({ active }: { active: boolean }) {
             (next.state === 'downloading' || next.models?.some((model) => model.downloading));
           if (downloading) timer = setTimeout(poll, 1500);
         })
-        .catch(() => !stopped && setLocal(null));
+        .catch(() => {
+          if (!stopped) setLocal((prev) => (prev === undefined ? null : prev));
+        });
     void poll();
     return () => {
       stopped = true;
@@ -231,7 +257,7 @@ function LocalTranslation({ active }: { active: boolean }) {
           </p>
         </div>
         {models.length === 0 && (local.state === 'missing' || local.state === 'error') && (
-          <ActionButton onClick={() => void download()}>
+          <ActionButton onClick={() => void download()} disabled={busy}>
             Download ({megabytes(local.size)})
           </ActionButton>
         )}
@@ -276,13 +302,26 @@ function LocalTranslation({ active }: { active: boolean }) {
             aria-label="Run PLaMo and Hunyuan-MT on"
           >
             <span className="text-xs text-foreground">Run PLaMo and Hunyuan-MT on</span>
-            {ACCELERATORS.map((option) => (
+            {ACCELERATORS.map((option, index) => (
               <button
                 key={option.value}
                 type="button"
                 role="radio"
                 aria-checked={local.accelerator === option.value}
+                tabIndex={local.accelerator === option.value ? 0 : -1}
                 disabled={busy}
+                onKeyDown={(event) =>
+                  moveRadioSelection(
+                    event,
+                    ACCELERATORS,
+                    index,
+                    (next) =>
+                      void act(
+                        () => configureLocalTranslation({ accelerator: next.value }),
+                        "Couldn't change where the model runs.",
+                      ),
+                  )
+                }
                 onClick={() =>
                   void act(
                     () => configureLocalTranslation({ accelerator: option.value }),
@@ -321,7 +360,9 @@ function LocalTranslation({ active }: { active: boolean }) {
           <div className="h-1.5 overflow-hidden rounded-full bg-muted">
             <div
               className="h-full bg-primary transition-[width]"
-              style={{ width: `${Math.round((local.downloaded / local.total) * 100)}%` }}
+              style={{
+                width: `${local.total > 0 ? Math.round((local.downloaded / local.total) * 100) : 0}%`,
+              }}
             />
           </div>
           <p className="text-xs text-muted-foreground">
@@ -349,6 +390,7 @@ function LocalTranslation({ active }: { active: boolean }) {
 function SavedTranslations() {
   const [count, setCount] = useState<number | null>(null);
   const [failed, setFailed] = useState('');
+  const [busy, setBusy] = useState(false);
   const { confirm, dialog } = useConfirm();
   useEffect(() => {
     countSavedTranslations()
@@ -358,6 +400,7 @@ function SavedTranslations() {
   // A server from before saved translations, or nothing saved yet.
   if (!count) return null;
   const clear = async () => {
+    if (busy) return;
     const yes = await confirm({
       title: 'Clear saved translations?',
       description: `The translations of ${count} pages are deleted. Pages are translated again when you ask.`,
@@ -365,25 +408,27 @@ function SavedTranslations() {
     });
     if (!yes) return;
     setFailed('');
+    setBusy(true);
     try {
       await clearSavedTranslations();
       resetPageTranslations();
       setCount(0);
     } catch (error) {
       setFailed(errorText(error, "Couldn't clear the saved translations."));
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <section
-      aria-label="Saved translations"
-      className="flex items-center justify-between gap-3 border-t border-border/50 pt-4"
-    >
-      <p className="text-xs text-muted-foreground">
-        Translated pages are saved and shown again the next time you read them.
-      </p>
-      <ActionButton variant="destructive" onClick={() => void clear()}>
-        Clear saved translations ({count} {count === 1 ? 'page' : 'pages'})
-      </ActionButton>
+    <section aria-label="Saved translations" className="space-y-2 border-t border-border/50 pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-xs text-muted-foreground">
+          Translated pages are saved and shown again the next time you read them.
+        </p>
+        <ActionButton variant="destructive" disabled={busy} onClick={() => void clear()}>
+          Clear saved translations ({count} {count === 1 ? 'page' : 'pages'})
+        </ActionButton>
+      </div>
       {dialog}
       {failed && (
         <p role="alert" className="text-xs text-destructive">
@@ -516,13 +561,23 @@ export function TranslationService() {
         }}
       >
         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Service">
-          {PROVIDERS.map((option) => (
+          {PROVIDERS.map((option, index) => (
             <button
               key={option.provider}
               type="button"
               role="radio"
               aria-checked={provider === option.provider}
-              onClick={() => setProvider(option.provider)}
+              tabIndex={provider === option.provider ? 0 : -1}
+              onKeyDown={(event) =>
+                moveRadioSelection(event, PROVIDERS, index, (next) => {
+                  setProvider(next.provider);
+                  setUrl(saved?.provider === next.provider ? (saved.url ?? '') : '');
+                })
+              }
+              onClick={() => {
+                setProvider(option.provider);
+                setUrl(saved?.provider === option.provider ? (saved.url ?? '') : '');
+              }}
               className={`rounded-full border px-3 py-1 text-xs ${
                 provider === option.provider
                   ? 'border-primary/60 bg-primary/10 text-primary'

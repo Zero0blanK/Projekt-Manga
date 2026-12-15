@@ -105,3 +105,13 @@ export function installProgressOutbox(): () => void {
 
 /** Whether progress read offline is still waiting to reach the server. */
 export const hasPendingProgress = () => pendingProgressWrites().length > 0;
+
+/** Clears any queued offline progress writes (e.g. when the signed-in account changes). */
+export function clearProgressOutbox(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(STORAGE_KEY);
+  } catch {
+    // Storage unavailable.
+  }
+}

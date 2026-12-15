@@ -204,6 +204,7 @@ export function FloatingNav() {
 
   return (
     <nav
+      aria-label="Primary"
       className="pointer-events-none fixed inset-x-0 top-3 z-50 mx-auto w-full max-w-4xl px-3 sm:px-4 nav-bottom-phone:top-auto nav-bottom-phone:bottom-3"
       data-tucked={tucked || undefined}
       onMouseEnter={autoHide ? () => setRevealed(true) : undefined}

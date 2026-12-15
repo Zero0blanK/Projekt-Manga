@@ -125,6 +125,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
   const desktopSyncEnabled = useSetting('desktopSyncEnabled', true) === true;
 
   useEffect(() => {
+    if (show !== 'downloads') return;
     const controller = new AbortController();
     getDownloadStats(controller.signal)
       .then((value) => {
@@ -140,7 +141,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
         if (!isAborted(error)) reportError(error, "Couldn't load the download folder.");
       });
     return () => controller.abort();
-  }, []);
+  }, [show]);
 
   const limitBytes = Math.round(Number(limitGb) * 1024 ** 3);
   const validLimit =
@@ -174,7 +175,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
   };
 
   useEffect(() => {
-    if (!isDesktop) return;
+    if (!isDesktop || show !== 'sync') return;
     const updateConnectivity = () => setOnline(navigator.onLine);
     updateConnectivity();
     window.addEventListener('online', updateConnectivity);
@@ -202,7 +203,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
       window.removeEventListener('online', updateConnectivity);
       window.removeEventListener('offline', updateConnectivity);
     };
-  }, [isDesktop]);
+  }, [isDesktop, show]);
 
   return (
     <div className="space-y-6">

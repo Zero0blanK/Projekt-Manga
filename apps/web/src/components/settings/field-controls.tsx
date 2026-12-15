@@ -144,6 +144,7 @@ export function Field({
         disabled ? 'pointer-events-none opacity-45' : ''
       }`}
       aria-disabled={disabled || undefined}
+      inert={disabled || undefined}
     >
       <div className="min-w-0 sm:max-w-sm">
         <div
@@ -250,12 +251,14 @@ export function Select({
   defaultValue?: string;
 }) {
   const [value, setValue] = useFieldSetting(settingKey, defaultValue ?? options[0]);
+  const fieldLabelId = useFieldLabelId();
   return (
     <SelectMenu
       value={value}
       options={options.map((option) => ({ value: option, label: option }))}
       onChange={setValue}
       placeholder={value}
+      ariaLabelledBy={fieldLabelId}
     />
   );
 }
@@ -273,7 +276,15 @@ export function OptionSelect({
 }) {
   const [raw, setValue] = useFieldSetting<unknown>(settingKey, defaultValue);
   const current = options.find((o) => o.value === String(raw)) ?? options[0];
-  return <SelectMenu value={current.value} options={options} onChange={setValue} />;
+  const fieldLabelId = useFieldLabelId();
+  return (
+    <SelectMenu
+      value={current.value}
+      options={options}
+      onChange={setValue}
+      ariaLabelledBy={fieldLabelId}
+    />
+  );
 }
 
 /** A numeric single-choice setting — stored as a number so consumers don't re-parse. */
@@ -289,12 +300,14 @@ export function NumberSelect({
   format?: (n: number) => string;
 }) {
   const [value, setValue] = useNumberField(settingKey, defaultValue);
+  const fieldLabelId = useFieldLabelId();
   return (
     <SelectMenu
       value={String(value)}
       options={options.map((option) => ({ value: String(option), label: format(option) }))}
       onChange={(next) => setValue(Number(next))}
       placeholder={format(value)}
+      ariaLabelledBy={fieldLabelId}
     />
   );
 }
@@ -316,6 +329,7 @@ export function Range({
   format?: (n: number) => string;
 }) {
   const [value, setValue] = useNumberField(settingKey, defaultValue);
+  const fieldLabelId = useFieldLabelId();
   return (
     <div className="flex items-center gap-3">
       <input
@@ -325,7 +339,8 @@ export function Range({
         step={step}
         value={value}
         onChange={(e) => setValue(Number(e.target.value))}
-        aria-label={settingKey}
+        aria-labelledby={fieldLabelId}
+        aria-label={fieldLabelId ? undefined : settingKey}
         className="h-1.5 w-40 cursor-pointer appearance-none rounded-full bg-muted ring-1 ring-border/60 accent-primary"
       />
       <span className="w-12 text-right text-xs tabular-nums text-muted-foreground">
@@ -350,11 +365,13 @@ export function TextInput({
   className?: string;
 }) {
   const [value, setValue] = useFieldSetting(settingKey, defaultValue);
+  const fieldLabelId = useFieldLabelId();
   return (
     <input
       value={value}
       placeholder={placeholder}
       aria-label={ariaLabel}
+      aria-labelledby={ariaLabel ? undefined : fieldLabelId}
       onChange={(e) => setValue(e.target.value)}
       className={`${className} rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60`}
     />

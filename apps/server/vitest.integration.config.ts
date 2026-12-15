@@ -7,7 +7,7 @@ import { defineConfig } from 'vitest/config';
 // migrations already applied; tests/integration/setup.ts enforces that, because these tests
 // truncate every table. Use a disposable SQLite database for integration tests.
 export default defineConfig({
-  envFile: false,
+  envDir: false,
   test: {
     environment: 'node',
     globals: false,

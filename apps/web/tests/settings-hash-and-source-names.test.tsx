@@ -83,7 +83,9 @@ describe('Per-source reading direction', () => {
     // Nothing chosen yet, so the menu shows the first source — by name.
     await userEvent.click(screen.getByRole('button', { name: /Asura Scans/ }));
 
-    const options = screen.getAllByRole('menuitem').map((option) => option.textContent?.trim());
+    const options = screen
+      .getAllByRole('menuitemradio')
+      .map((option) => option.textContent?.trim());
     expect(options).toEqual(['Asura Scans', 'MangaGeko', 'removed-source']);
     expect(options).not.toContain('mangageko');
   });

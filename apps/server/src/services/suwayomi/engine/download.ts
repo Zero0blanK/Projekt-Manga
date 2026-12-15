@@ -56,7 +56,9 @@ export function setEngineDownloadsForTests(
  * a token, shared by every check (both engines, every app start); when it refuses one for
  * that, the last answer stands in.
  */
-const jsonCache = new Map<string, unknown>();
+const MAX_JSON_CACHE_ENTRIES = 32;
+const JSON_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const jsonCache = new Map<string, { value: unknown; storedAt: number }>();
 
 /** GitHub's "rate limit used up" answer, told apart from a real refusal. */
 function rateLimitMessage(response: Response): string | null {
@@ -127,11 +129,22 @@ export async function fetchJson<T>(url: URL, signal?: AbortSignal): Promise<T> {
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     const value = (await response.json()) as T;
-    jsonCache.set(key, value);
+    if (jsonCache.size >= MAX_JSON_CACHE_ENTRIES && !jsonCache.has(key)) {
+      const oldest = jsonCache.keys().next().value;
+      if (oldest !== undefined) jsonCache.delete(oldest);
+    }
+    jsonCache.set(key, { value, storedAt: Date.now() });
     return value;
   } catch (error) {
     // Rate-limited: an older answer beats none (a newer release shows up on a later check).
-    if (error instanceof RateLimitedError && jsonCache.has(key)) return jsonCache.get(key) as T;
+    const cached = jsonCache.get(key);
+    if (
+      error instanceof RateLimitedError &&
+      cached &&
+      Date.now() - cached.storedAt < JSON_CACHE_TTL_MS
+    ) {
+      return cached.value as T;
+    }
     throw error;
   }
 }

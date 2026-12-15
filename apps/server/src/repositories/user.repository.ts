@@ -56,6 +56,10 @@ const setPasswordHash = async (id: string, password_hash: string) => {
   return await prisma.user.update({ where: { id }, data: { password_hash } });
 };
 
+const setDisplayName = async (id: string, display_name: string | null) => {
+  return await prisma.user.update({ where: { id }, data: { display_name } });
+};
+
 /** The account's restore counter; a device that pushes an older one must reset first. */
 const getSyncGeneration = async (id: string): Promise<number> => {
   const account = await prisma.user.findUniqueOrThrow({
@@ -71,6 +75,7 @@ const userRepository = {
   listIds,
   create,
   setPasswordHash,
+  setDisplayName,
   getSyncGeneration,
   deleteById,
   createAndCheckFirstAccount,

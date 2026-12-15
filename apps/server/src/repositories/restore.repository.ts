@@ -886,6 +886,7 @@ export async function replaceBackup(
                 title: link.title,
                 author: link.author,
                 thumbnail_url: link.thumbnail_url,
+                kind: entryKindOf(entry),
                 in_library: false,
               },
               select: { id: true },

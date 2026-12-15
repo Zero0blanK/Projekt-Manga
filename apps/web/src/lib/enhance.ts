@@ -77,24 +77,51 @@ function compile(gl: WebGL2RenderingContext, type: number, source: string) {
   return shader;
 }
 
-/** Renders the enhanced page to a blob, or null when WebGL2 can't. */
-async function render(img: HTMLImageElement): Promise<Blob | null> {
-  const width = img.naturalWidth * 2;
-  const height = img.naturalHeight * 2;
+interface SharedWebGLPipeline {
+  canvas: HTMLCanvasElement;
+  gl: WebGL2RenderingContext;
+  program: WebGLProgram;
+  texture: WebGLTexture;
+  imageLoc: WebGLUniformLocation | null;
+  stepLoc: WebGLUniformLocation | null;
+  sharpnessLoc: WebGLUniformLocation | null;
+}
+
+let sharedPipeline: SharedWebGLPipeline | null = null;
+let renderQueue: Promise<void> = Promise.resolve();
+
+function getSharedPipeline(): SharedWebGLPipeline | null {
+  if (sharedPipeline && !sharedPipeline.gl.isContextLost()) {
+    return sharedPipeline;
+  }
+  sharedPipeline = null;
+  if (typeof document === 'undefined') return null;
+
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.addEventListener(
+    'webglcontextlost',
+    (event) => {
+      event.preventDefault();
+      if (sharedPipeline?.canvas === canvas) sharedPipeline = null;
+    },
+    false,
+  );
   const gl = canvas.getContext('webgl2', {
     preserveDrawingBuffer: true,
     premultipliedAlpha: false,
   });
   if (!gl) return null;
+
   try {
     const program = gl.createProgram();
     if (!program) return null;
-    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX));
-    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT));
+    const vs = compile(gl, gl.VERTEX_SHADER, VERTEX);
+    const fs = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT);
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
     gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return null;
     gl.useProgram(program);
 
@@ -106,32 +133,100 @@ async function render(img: HTMLImageElement): Promise<Blob | null> {
     gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
 
     const texture = gl.createTexture();
+    if (!texture) return null;
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    // Throws for a cross-origin image the server didn't allow: the page stays as it is.
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
 
-    gl.uniform1i(gl.getUniformLocation(program, 'image'), 0);
-    // One output pixel, in the source's texture coordinates.
-    gl.uniform2f(gl.getUniformLocation(program, 'step'), 1 / width, 1 / height);
-    gl.uniform1f(gl.getUniformLocation(program, 'sharpness'), 0.6);
-    gl.viewport(0, 0, width, height);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    if (gl.getError() !== gl.NO_ERROR) return null;
-    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.95));
-  } finally {
-    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    sharedPipeline = {
+      canvas,
+      gl,
+      program,
+      texture,
+      imageLoc: gl.getUniformLocation(program, 'image'),
+      stepLoc: gl.getUniformLocation(program, 'step'),
+      sharpnessLoc: gl.getUniformLocation(program, 'sharpness'),
+    };
+    return sharedPipeline;
+  } catch {
+    sharedPipeline = null;
+    return null;
   }
 }
 
+/** Renders the enhanced page to a blob using a shared serialized WebGL2 context, or null when unavailable. */
+function render(img: HTMLImageElement): Promise<Blob | null> {
+  const width = img.naturalWidth * 2;
+  const height = img.naturalHeight * 2;
+  const run = async (): Promise<Blob | null> => {
+    const pipeline = getSharedPipeline();
+    if (!pipeline) return null;
+    const { canvas, gl, program, texture, imageLoc, stepLoc, sharpnessLoc } = pipeline;
+    canvas.width = width;
+    canvas.height = height;
+    gl.useProgram(program);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    // Throws for a cross-origin image the server didn't allow: the page stays as it is.
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+    gl.uniform1i(imageLoc, 0);
+    // One output pixel, in the source's texture coordinates.
+    gl.uniform2f(stepLoc, 1 / width, 1 / height);
+    gl.uniform1f(sharpnessLoc, 0.6);
+    gl.viewport(0, 0, width, height);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    if (gl.getError() !== gl.NO_ERROR || gl.isContextLost()) {
+      if (gl.isContextLost()) sharedPipeline = null;
+      return null;
+    }
+    return await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.95));
+  };
+
+  const result = renderQueue.then(run, run);
+  renderQueue = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
 const cache = new Map<string, Promise<string | null>>();
+const activeLeases = new Map<string, number>();
+const pendingRevoke = new Set<string>();
+
+function revokeIfUnused(url: string): void {
+  if ((activeLeases.get(url) ?? 0) > 0) {
+    pendingRevoke.add(url);
+    return;
+  }
+  pendingRevoke.delete(url);
+  URL.revokeObjectURL(url);
+}
+
+/** Marks an enhanced blob URL as actively displayed by a mounted component so eviction won't revoke it. */
+export function retainEnhancedPageUrl(url: string): void {
+  activeLeases.set(url, (activeLeases.get(url) ?? 0) + 1);
+}
+
+/** Releases a display lease on an enhanced blob URL, revoking it if it was already evicted from cache. */
+export function releaseEnhancedPageUrl(url: string): void {
+  const next = (activeLeases.get(url) ?? 0) - 1;
+  if (next > 0) {
+    activeLeases.set(url, next);
+    return;
+  }
+  activeLeases.delete(url);
+  if (pendingRevoke.has(url)) {
+    pendingRevoke.delete(url);
+    URL.revokeObjectURL(url);
+  }
+}
 
 /**
  * An object URL of the enhanced page, cached by the page's URL, or null to keep showing
- * the original. The oldest cached pages are released as new ones come in.
+ * the original. The oldest cached pages are released as new ones come in (deferring
+ * revocation while still leased by a mounted page). Failures are not cached.
  */
 export function enhancedPageUrl(img: HTMLImageElement): Promise<string | null> {
   const key = img.currentSrc || img.src;
@@ -139,12 +234,20 @@ export function enhancedPageUrl(img: HTMLImageElement): Promise<string | null> {
   if (cached) return cached;
   const job = render(img)
     .then((blob) => (blob ? URL.createObjectURL(blob) : null))
-    .catch(() => null);
+    .catch(() => null)
+    .then((url) => {
+      if (!url && cache.get(key) === job) {
+        cache.delete(key);
+      }
+      return url;
+    });
   cache.set(key, job);
   if (cache.size > CACHE_LIMIT) {
     const [oldestKey, oldest] = cache.entries().next().value!;
     cache.delete(oldestKey);
-    void oldest.then((url) => url && URL.revokeObjectURL(url));
+    void oldest.then((url) => {
+      if (url) revokeIfUnused(url);
+    });
   }
   return job;
 }

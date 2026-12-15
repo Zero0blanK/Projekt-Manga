@@ -10,6 +10,16 @@ import app from '../src/app.js';
 import { prismaMock } from './mocks/prismaMock.js';
 
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
+vi.mock('node:dns/promises', () => ({
+  default: {
+    lookup: vi.fn(async (hostname: string) => {
+      if (hostname === 'localhost' || hostname.endsWith('.localhost')) {
+        return [{ address: '127.0.0.1', family: 4 }];
+      }
+      return [{ address: '93.184.216.34', family: 4 }];
+    }),
+  },
+}));
 import axios from 'axios';
 
 /**

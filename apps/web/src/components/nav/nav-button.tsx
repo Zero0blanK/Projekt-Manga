@@ -57,9 +57,20 @@ export function NavButton({ item, active }: { item: NavItem; active: boolean }) 
       aria-label={item.label}
       aria-current={active ? 'page' : undefined}
       onClick={(event) => {
-        // Clicked again on its own page: back to the top rather than a reload of where you
-        // are. On a page under it (a title under Discover) it still goes to the item's page.
-        if (pathname !== item.to || event.metaKey || event.ctrlKey || event.shiftKey) return;
+        // Clicked again on its own page without query-string sub-state (e.g. ?view=extensions):
+        // back to the top rather than a reload. If query params are active on the page, let
+        // Link navigate cleanly to the base route so filters/tabs reset.
+        if (
+          pathname !== item.to ||
+          (typeof window !== 'undefined' &&
+            window.location.search !== '' &&
+            !item.to.includes('?')) ||
+          event.metaKey ||
+          event.ctrlKey ||
+          event.shiftKey
+        ) {
+          return;
+        }
         event.preventDefault();
         scrollToTop();
       }}

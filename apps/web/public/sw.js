@@ -15,7 +15,7 @@
 const VERSION = 'v2';
 const STATIC_CACHE = `pm-static-${VERSION}`;
 const PAGES_CACHE = `pm-pages-${VERSION}`;
-/** Keep in step with DATA_CACHES in src/lib/service-worker.ts, which clears them when the account changes. */
+/** Cleared by prefix in src/lib/service-worker.ts when the account changes. */
 const DATA_CACHE = `pm-data-${VERSION}`;
 const IMAGES_CACHE = `pm-images-${VERSION}`;
 /** Pages of downloaded chapters, kept apart so covers never push them out (or the reverse). */
@@ -102,9 +102,7 @@ self.addEventListener('message', (event) => {
       .then((cache) =>
         Promise.all(
           data.urls
-            .filter(
-              (url) => typeof url === 'string' && new URL(url).origin === self.location.origin,
-            )
+            .filter((url) => isSameOriginUrl(url))
             .map((url) =>
               cache.match(url).then((hit) => hit || cache.add(url).catch(() => undefined)),
             ),
@@ -112,6 +110,15 @@ self.addEventListener('message', (event) => {
       ),
   );
 });
+
+function isSameOriginUrl(url) {
+  if (typeof url !== 'string') return false;
+  try {
+    return new URL(url).origin === self.location.origin;
+  } catch {
+    return false;
+  }
+}
 
 self.addEventListener('fetch', (event) => {
   const request = event.request;
@@ -213,7 +220,7 @@ async function cacheCovers(urls) {
       try {
         if (await cache.match(url, { ignoreVary: true })) continue;
         const response = await fetch(url, { credentials: 'include', mode: 'cors' });
-        if (response.ok) await cache.put(url, response);
+        if (response.ok) await put(cache, IMAGES_CACHE, url, response);
       } catch {
         // Offline again, or one cover refused: the rest still get their turn.
       }

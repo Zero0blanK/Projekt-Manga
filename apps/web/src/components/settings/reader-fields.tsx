@@ -6,7 +6,7 @@
  * at one title.
  */
 
-import { useContext } from 'react';
+import { useContext, type KeyboardEvent } from 'react';
 import {
   CompactFieldsContext,
   Field,
@@ -107,13 +107,17 @@ export function LayoutFields({
 }: {
   withPageLayout?: boolean;
 }) {
-  const { pageLayout, longStrip } = useLayout();
+  const { direction, pageLayout, longStrip } = useLayout();
   return (
     <>
       {withPageLayout && (
         <Field
           label="Page layout"
-          hint={longStrip ? 'Vertical reading always uses the long strip' : undefined}
+          hint={
+            direction === 'Vertical (webtoon)'
+              ? 'Vertical reading always uses the long strip'
+              : undefined
+          }
         >
           <Select
             settingKey="pageLayout"
@@ -297,14 +301,34 @@ export function ClickZoneFields() {
   return (
     <div className="space-y-5">
       <div role="radiogroup" aria-label="Click zone layout" className="flex flex-wrap gap-2">
-        {ZONE_LAYOUTS.map((layout) => {
+        {ZONE_LAYOUTS.map((layout, index) => {
           const chosen = layout === zoneLayout;
+          const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+            let nextIndex: number | null = null;
+            if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+              nextIndex = (index + 1) % ZONE_LAYOUTS.length;
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+              nextIndex = (index - 1 + ZONE_LAYOUTS.length) % ZONE_LAYOUTS.length;
+            } else if (event.key === 'Home') {
+              nextIndex = 0;
+            } else if (event.key === 'End') {
+              nextIndex = ZONE_LAYOUTS.length - 1;
+            }
+            if (nextIndex === null) return;
+            event.preventDefault();
+            actions.setSetting(READER_ZONE_LAYOUT, ZONE_LAYOUTS[nextIndex]!);
+            const group = event.currentTarget.closest('[role="radiogroup"]');
+            const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+            radios?.[nextIndex]?.focus();
+          };
           return (
             <button
               key={layout}
               type="button"
               role="radio"
               aria-checked={chosen}
+              tabIndex={chosen ? 0 : -1}
+              onKeyDown={handleKeyDown}
               onClick={() => actions.setSetting(READER_ZONE_LAYOUT, layout)}
               className={cn(
                 'flex w-[4.75rem] flex-col items-center gap-1.5 rounded-lg border px-2 pt-2.5 pb-2 text-xs transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',

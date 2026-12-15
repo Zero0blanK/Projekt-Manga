@@ -3,21 +3,23 @@ import { fork, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type {
-  Source,
-  Mangas,
-  MangaDetails,
-  Chapters,
-  MangaFilter,
-  Page,
-  Pagination,
-  FilterValue,
-  ChapterPagesResult,
-  SourceCapabilities,
-  SourceCataloguePage,
-  SourcePageRequest,
-  ContentKind,
-  EpisodeStreams,
+import {
+  SOURCE_ERROR_CODES,
+  type Source,
+  type Mangas,
+  type MangaDetails,
+  type Chapters,
+  type MangaFilter,
+  type Page,
+  type Pagination,
+  type FilterValue,
+  type ChapterPagesResult,
+  type SourceCapabilities,
+  type SourceCataloguePage,
+  type SourcePageRequest,
+  type ContentKind,
+  type EpisodeStreams,
+  type EpisodeStreamFetchOptions,
 } from '@projekt-manga/types';
 import type {
   SourceCallRequest,
@@ -193,22 +195,13 @@ function isChildMessage(message: unknown): message is ChildMessage {
   );
 }
 
-const VALID_SOURCE_ERROR_CODES = new Set<string>([
-  'TIMEOUT',
-  'RATE_LIMITED',
-  'BLOCKED',
-  'NOT_FOUND',
-  'NETWORK_ERROR',
-  'PARSE_ERROR',
-  'UPSTREAM_ERROR',
-  'UNKNOWN',
-]);
+const VALID_SOURCE_ERROR_CODES: ReadonlySet<string> = new Set<string>(SOURCE_ERROR_CODES);
 
 const clampText = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value.slice(0, max) : undefined;
 
 // Force fallbackSourceId and clamp strings so a compromised child cannot spoof source IDs.
-function reviveCallError(payload: SerializedSourceError, fallbackSourceId: string): Error {
+export function reviveCallError(payload: SerializedSourceError, fallbackSourceId: string): Error {
   const message = clampText(payload.message, 500) ?? 'Source error';
   if (!payload.code || !VALID_SOURCE_ERROR_CODES.has(payload.code)) {
     return new Error(message);
@@ -279,6 +272,7 @@ export function spawnSandboxedSource(
   options: SandboxedSourceOptions,
 ): SandboxedSource {
   let child: ChildProcess | null = null;
+  const oneShotChildren = new Set<ChildProcess>();
   let nextRequestId = 0;
   const pending = new Map<number, PendingCall>();
   const inflightFetches = new Map<number, AbortController>();
@@ -299,16 +293,7 @@ export function spawnSandboxedSource(
   }
 
   // Escalate SIGTERM -> SIGKILL so a wedged tight loop in the child cannot hang forever.
-  function killChild(reason: string): void {
-    const dying = child;
-    child = null;
-
-    // Nothing is left to receive these replies, so stop downloading them.
-    for (const controller of inflightFetches.values()) {
-      controller.abort();
-    }
-    inflightFetches.clear();
-
+  function terminateProcess(dying: ChildProcess | null, reason: string): void {
     if (!dying || dying.killed) {
       return;
     }
@@ -328,6 +313,19 @@ export function spawnSandboxedSource(
       }
     }, SIGKILL_GRACE_MS);
     escalation.unref?.();
+  }
+
+  function killChild(reason: string): void {
+    const dying = child;
+    child = null;
+
+    // Nothing is left to receive these replies, so stop downloading them.
+    for (const controller of inflightFetches.values()) {
+      controller.abort();
+    }
+    inflightFetches.clear();
+
+    terminateProcess(dying, reason);
   }
 
   function rejectAllPending(reason: string): void {
@@ -352,6 +350,15 @@ export function spawnSandboxedSource(
       const { validateOutboundUrl, fetchImpl } = options;
       if (!validateOutboundUrl || !fetchImpl) {
         throw new Error('DNS over HTTPS needs outbound URL validation and a pinning fetch');
+      }
+      let parsedDohUrl: URL;
+      try {
+        parsedDohUrl = new URL(dohUrl);
+      } catch {
+        throw new Error('DNS over HTTPS resolver URL is not usable');
+      }
+      if (!(await validateOutboundUrl(parsedDohUrl))) {
+        throw new Error('DNS over HTTPS resolver URL was blocked by outbound URL validation');
       }
       const addresses = await resolveWithDoh(
         url.hostname,
@@ -381,21 +388,11 @@ export function spawnSandboxedSource(
   const MAX_REDIRECTS = 5;
   const MAX_CONCURRENT_FETCHES = 8;
   const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-  let activeNoNetCalls = 0;
 
   async function handleFetchProxyRequest(
     request: FetchProxyRequest,
     proc: ChildProcess,
   ): Promise<void> {
-    if (activeNoNetCalls > 0) {
-      sendToChild(proc, {
-        kind: 'fetch',
-        id: request.id,
-        ok: false,
-        error: 'Network access is disabled while parsing URLs',
-      });
-      return;
-    }
     if (pending.size === 0) {
       sendToChild(proc, {
         kind: 'fetch',
@@ -709,6 +706,116 @@ export function spawnSandboxedSource(
     });
   }
 
+  // Run keysFromUrls in a dedicated one-shot child with all network access disabled so concurrent
+  // normal calls are never disrupted and the child is guaranteed killed afterwards.
+  async function runKeysFromUrlsOneShot(request: UrlKeysRequest): Promise<UrlKeysResult> {
+    assertNodeSupportsNetworkPermission();
+
+    const bundleDir = path.dirname(options.bundlePath);
+    const execArgv = [
+      '--permission',
+      `--allow-fs-read=${bundleDir}/*`,
+      `--max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`,
+    ];
+
+    const proc = fork(RUNNER_PATH, [options.bundlePath], {
+      execArgv,
+      env: {},
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    });
+    oneShotChildren.add(proc);
+
+    const forward = limitedOutput(metadata.id);
+    proc.stdout?.on('data', (chunk: Buffer) => forward(console.log, chunk));
+    proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+
+    try {
+      return await new Promise<UrlKeysResult>((resolve, reject) => {
+        let settled = false;
+        const finishResolve = (value: UrlKeysResult) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(value);
+        };
+        const finishReject = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(error);
+        };
+
+        const timer = setTimeout(() => {
+          finishReject(
+            new SourceError(
+              'TIMEOUT',
+              `${metadata.name} took too long to respond. Try again.`,
+              metadata.id,
+              {
+                reason: `Timed out after ${timeoutMs}ms`,
+                detail: `Sandboxed source "${metadata.id}" call "keysFromUrls" timed out after ${timeoutMs}ms`,
+              },
+            ),
+          );
+        }, timeoutMs);
+
+        proc.on('message', (message: unknown) => {
+          if (!isChildMessage(message)) {
+            console.warn(`[sandbox] Source "${metadata.id}" sent a malformed message`);
+            return;
+          }
+          if (message.kind === 'fetch-abort') {
+            return;
+          }
+          if (message.kind === 'fetch') {
+            sendToChild(proc, {
+              kind: 'fetch',
+              id: message.id,
+              ok: false,
+              error: 'Network access is disabled while parsing URLs',
+            });
+            return;
+          }
+          if (message.id !== 0) {
+            return;
+          }
+          if (message.ok) {
+            finishResolve(message.result as UrlKeysResult);
+          } else {
+            finishReject(reviveCallError(message.error, metadata.id));
+          }
+        });
+
+        proc.on('error', (error) => {
+          finishReject(new Error(`Sandboxed source "${metadata.id}" failed: ${error.message}`));
+        });
+
+        proc.on('exit', (code) => {
+          finishReject(
+            new Error(
+              `Sandboxed source "${metadata.id}" exited unexpectedly (code ${code}) before responding`,
+            ),
+          );
+        });
+
+        const callRequest: SourceCallRequest = {
+          kind: 'source-call',
+          id: 0,
+          method: 'keysFromUrls',
+          args: [request],
+        };
+        if (!sendToChild(proc, callRequest)) {
+          finishReject(new Error(`Sandboxed source "${metadata.id}" is not running`));
+        }
+      });
+    } finally {
+      oneShotChildren.delete(proc);
+      terminateProcess(proc, 'post-keysFromUrls isolation');
+    }
+  }
+
   const common = {
     id: metadata.id,
     name: metadata.name,
@@ -751,22 +858,16 @@ export function spawnSandboxedSource(
     fetchMangaUpdates: (manga_slug: string) =>
       call('fetchMangaUpdates', [manga_slug]) as Promise<Chapters[]>,
 
-    keysFromUrls: async (request: UrlKeysRequest): Promise<UrlKeysResult> => {
-      activeNoNetCalls++;
-      try {
-        return (await call('keysFromUrls', [request])) as UrlKeysResult;
-      } finally {
-        activeNoNetCalls--;
-        // Recycle child after keysFromUrls so a bundle cannot stash backup URLs in memory.
-        if (activeNoNetCalls === 0 && pending.size === 0) {
-          killChild('post-keysFromUrls isolation');
-        }
-      }
-    },
+    keysFromUrls: (request: UrlKeysRequest): Promise<UrlKeysResult> =>
+      runKeysFromUrlsOneShot(request),
 
     dispose() {
       rejectAllPending(`Sandboxed source "${metadata.id}" was disposed`);
       killChild('disposed');
+      for (const proc of oneShotChildren) {
+        terminateProcess(proc, 'disposed');
+      }
+      oneShotChildren.clear();
     },
   };
 
@@ -774,8 +875,16 @@ export function spawnSandboxedSource(
     return {
       ...common,
       kind: 'anime',
-      fetchEpisodeStreams: (episode_id: string, manga_slug?: string) =>
-        call('fetchEpisodeStreams', [episode_id, manga_slug]) as Promise<EpisodeStreams>,
+      fetchEpisodeStreams: (
+        episode_id: string,
+        manga_slug?: string,
+        fetchOptions?: EpisodeStreamFetchOptions,
+      ) =>
+        call('fetchEpisodeStreams', [
+          episode_id,
+          manga_slug,
+          fetchOptions,
+        ]) as Promise<EpisodeStreams>,
     };
   }
   return {

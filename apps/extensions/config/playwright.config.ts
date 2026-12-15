@@ -53,7 +53,7 @@ async function getBrowserForProxy(
   proxy?: ProxyConfig | null,
   headless: boolean = true,
 ): Promise<Browser> {
-  const key = proxy?.url || 'direct';
+  const key = `${proxy?.url || 'direct'}:${headless ? 'headless' : 'headed'}`;
 
   const pooled = browserPool.get(key);
   if (pooled) {
@@ -194,13 +194,12 @@ export async function fetchHtmlWithPlaywright(
   );
   const ctx = await createContext(browserInstance, effectiveFingerprint);
 
-  if (session) {
-    await applySession(ctx, session, url);
-  }
-
-  const page = await ctx.newPage();
-
   try {
+    if (session) {
+      await applySession(ctx, session, url);
+    }
+
+    const page = await ctx.newPage();
     const clearanceCookies = getCloudflareCookiesForBrowser(url, proxyUrl).map((cookie) => ({
       name: cookie.name,
       value: cookie.value,

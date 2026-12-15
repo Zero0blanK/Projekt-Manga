@@ -32,6 +32,7 @@ export type RotationStrategy = 'round-robin' | 'random' | 'least-used' | 'fastes
 export class ProxyManager {
   private pool: Map<string, ProxyHealth> = new Map();
   private currentIndex: number = 0;
+  private lastSelectedProxyUrl: string | null = null;
   private rotationStrategy: RotationStrategy;
   private failureThreshold: number;
   private cooldownMs: number;
@@ -74,6 +75,9 @@ export class ProxyManager {
   }
 
   removeProxy(proxyUrl: string): boolean {
+    if (this.lastSelectedProxyUrl === proxyUrl) {
+      this.lastSelectedProxyUrl = null;
+    }
     return this.pool.delete(proxyUrl);
   }
 
@@ -82,6 +86,7 @@ export class ProxyManager {
 
     if (healthyProxies.length === 0) {
       // No healthy proxy: caller connects directly.
+      this.lastSelectedProxyUrl = null;
       return null;
     }
 
@@ -103,6 +108,8 @@ export class ProxyManager {
       default:
         selected = this.roundRobinSelect(healthyProxies);
     }
+
+    this.lastSelectedProxyUrl = selected.url;
 
     const health = this.pool.get(selected.url);
     if (health) {
@@ -140,18 +147,27 @@ export class ProxyManager {
   }
 
   private fastestSelect(proxies: ProxyConfig[]): ProxyConfig {
+    let unmeasured: ProxyConfig | null = null;
+    let unmeasuredLastUsed = Infinity;
     let fastest = proxies[0]!;
     let fastestTime = Infinity;
 
     for (const proxy of proxies) {
       const health = this.pool.get(proxy.url);
-      if (health && health.averageResponseTime > 0 && health.averageResponseTime < fastestTime) {
+      if (!health) continue;
+      if (health.averageResponseTime === 0) {
+        // Prioritize unmeasured proxies so newly added proxies get sampled instead of starving.
+        if (health.lastUsed < unmeasuredLastUsed) {
+          unmeasuredLastUsed = health.lastUsed;
+          unmeasured = proxy;
+        }
+      } else if (health.averageResponseTime < fastestTime) {
         fastestTime = health.averageResponseTime;
         fastest = proxy;
       }
     }
 
-    return fastest;
+    return unmeasured ?? fastest;
   }
 
   reportSuccess(proxyUrl: string, responseTime: number): void {
@@ -220,18 +236,19 @@ export class ProxyManager {
     return healthy;
   }
 
-  rotateOnDetection(): ProxyConfig | null {
-    const currentProxy = this.getCurrentProxy();
+  rotateOnDetection(failedProxyUrl?: string): ProxyConfig | null {
+    const targetUrl =
+      failedProxyUrl ?? this.lastSelectedProxyUrl ?? this.getCurrentProxy()?.url ?? null;
 
-    if (currentProxy) {
-      const health = this.pool.get(currentProxy.url);
+    if (targetUrl) {
+      const health = this.pool.get(targetUrl);
       if (health) {
         health.isCoolingDown = true;
         health.cooldownUntil = Date.now() + this.cooldownMs;
         health.consecutiveFailures = this.failureThreshold;
       }
 
-      getLogger().logProxyRotation(currentProxy.url, null, 'Ban detected - emergency rotation');
+      getLogger().logProxyRotation(targetUrl, null, 'Ban detected - emergency rotation');
     }
 
     return this.getNextProxy();
@@ -260,7 +277,7 @@ export class ProxyManager {
   async refreshPool(): Promise<void> {
     const checks: Promise<void>[] = [];
 
-    for (const [proxyUrl, health] of this.pool) {
+    for (const health of this.pool.values()) {
       checks.push(
         this.healthCheck(health.proxy).then((isHealthy) => {
           if (!isHealthy) {
@@ -334,6 +351,7 @@ export class ProxyManager {
   clearPool(): void {
     this.pool.clear();
     this.currentIndex = 0;
+    this.lastSelectedProxyUrl = null;
   }
 
   importFromUrls(urls: string[], type: ProxyConfig['type'] = 'http'): void {

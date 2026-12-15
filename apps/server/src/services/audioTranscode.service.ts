@@ -68,15 +68,54 @@ export function isAdtsAacBuffer(buf: Buffer): boolean {
 }
 
 const MAX_CONCURRENT_TRANSCODES = 4;
+const MAX_TRANSCODE_WAITERS = 16;
+const TRANSCODE_SLOT_WAIT_MS = 10_000;
 let activeTranscodes = 0;
 
-function tryAcquireTranscodeSlot(): boolean {
-  if (activeTranscodes >= MAX_CONCURRENT_TRANSCODES) return false;
-  activeTranscodes++;
-  return true;
+interface TranscodeWaiter {
+  grant: () => void;
+  cancel: () => void;
+}
+const transcodeWaiters: TranscodeWaiter[] = [];
+
+async function acquireTranscodeSlot(signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return false;
+  if (activeTranscodes < MAX_CONCURRENT_TRANSCODES) {
+    activeTranscodes++;
+    return true;
+  }
+  if (transcodeWaiters.length >= MAX_TRANSCODE_WAITERS) return false;
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (acquired: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      const idx = transcodeWaiters.indexOf(waiter);
+      if (idx !== -1) transcodeWaiters.splice(idx, 1);
+      resolve(acquired);
+    };
+    const waiter: TranscodeWaiter = {
+      grant: () => finish(true),
+      cancel: () => finish(false),
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(false), TRANSCODE_SLOT_WAIT_MS);
+    timer.unref?.();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    transcodeWaiters.push(waiter);
+  });
 }
 
 function releaseTranscodeSlot(): void {
+  const next = transcodeWaiters.shift();
+  if (next) {
+    // Hand the active slot directly to the waiting job; activeTranscodes stays unchanged.
+    next.grant();
+    return;
+  }
   activeTranscodes = Math.max(0, activeTranscodes - 1);
 }
 
@@ -98,7 +137,7 @@ export async function transcodeTsSegmentAudioToMp3(
   if (input.length === 0 || signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
-  if (!tryAcquireTranscodeSlot()) return null;
+  if (!(await acquireTranscodeSlot(signal))) return null;
 
   return new Promise<Buffer | null>((resolve) => {
     let settled = false;
@@ -213,7 +252,7 @@ export async function transcodeAudioSegmentToMp3(
   if (input.length === 0 || signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
-  if (!tryAcquireTranscodeSlot()) return null;
+  if (!(await acquireTranscodeSlot(signal))) return null;
 
   return new Promise<Buffer | null>((resolve) => {
     let settled = false;
@@ -319,7 +358,7 @@ export async function transcodeStreamAudioToMp4Opus(
   if (signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
-  if (!tryAcquireTranscodeSlot()) return null;
+  if (!(await acquireTranscodeSlot(signal))) return null;
 
   let child: ChildProcess;
   try {
@@ -414,7 +453,7 @@ export async function transcodeFileAudioToMp4Opus(
   if (signal?.aborted) return null;
   const ffmpeg = await detectFfmpeg();
   if (!ffmpeg || signal?.aborted) return null;
-  if (!tryAcquireTranscodeSlot()) return null;
+  if (!(await acquireTranscodeSlot(signal))) return null;
 
   let child: ChildProcess;
   try {

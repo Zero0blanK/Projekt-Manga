@@ -1,5 +1,4 @@
 import os from 'node:os';
-import path from 'node:path';
 import { app, BrowserWindow, clipboard, dialog, Menu } from 'electron';
 import { createMainWindow } from './window';
 import { rescueAnonymousLibrary } from './library-rescue';
@@ -10,7 +9,7 @@ import { resolveApiUrl } from '../shared/config';
 import { stopServers } from './servers';
 import { startManagedServers } from './managed-servers';
 import { resolveServerTokenKey } from './server-secrets';
-import { captureConsole } from './log-buffer';
+import { appendLog, captureConsole } from './log-buffer';
 import { recordStartupError } from './diagnostics';
 import {
   applyPendingPatchOnQuit,
@@ -45,12 +44,38 @@ captureConsole();
 // without an adapter. Its own ERROR lines go; the app's log (captureConsole) is separate.
 if (!app.commandLine.hasSwitch('log-level')) app.commandLine.appendSwitch('log-level', '3');
 
+let handlingFatalError = false;
+
+function handleFatalMainError(stage: string, error: unknown): void {
+  const detail = error instanceof Error ? (error.stack ?? error.message) : String(error);
+  console.error(`[main] Fatal ${stage}:`, error);
+  appendLog('main', `[main] Fatal ${stage}: ${detail}`);
+  recordStartupError(stage, error);
+  if (handlingFatalError) return;
+  handlingFatalError = true;
+  try {
+    markQuitting();
+    stopServers();
+  } catch {
+    // Best-effort cleanup before exiting.
+  }
+  if (app.isReady()) {
+    app.exit(1);
+  } else {
+    process.exitCode = 1;
+    app.quit();
+  }
+}
+
 process.on('uncaughtException', (error) => {
-  console.error('[main] Uncaught exception:', error);
+  handleFatalMainError('uncaught-exception', error);
 });
 
 process.on('unhandledRejection', (reason) => {
+  const detail = reason instanceof Error ? (reason.stack ?? reason.message) : String(reason);
   console.error('[main] Unhandled promise rejection:', reason);
+  appendLog('main', `[main] Unhandled promise rejection: ${detail}`);
+  recordStartupError('unhandled-rejection', reason);
 });
 
 app.on('child-process-gone', (_event, details) => {
@@ -122,76 +147,96 @@ if (!gotLock) {
     return response !== 2;
   }
 
-  app.whenReady().then(async () => {
-    if (process.platform === 'win32') app.setAppUserModelId('com.projektmanga.desktop');
-    Menu.setApplicationMenu(buildAppMenu());
+  app
+    .whenReady()
+    .then(async () => {
+      if (process.platform === 'win32') app.setAppUserModelId('com.projektmanga.desktop');
+      Menu.setApplicationMenu(buildAppMenu());
 
-    try {
-      getDb();
-    } catch (error) {
-      console.error('[main] Could not open the local cache:', error);
-      recordStartupError('local-cache', error);
-      if (!(await reportLocalCacheFailure(error))) {
-        app.quit();
-        return;
-      }
-    }
-
-    // Keep local servers stopped while App Lock is active so localhost isn't exposed before unlock.
-    initializeAppLock();
-    if (isAppLocked()) {
-      await new Promise<void>((resolve) => whenUnlocked(resolve));
-    }
-
-    const servers = await startManagedServers({
-      isPackaged: app.isPackaged,
-      appPath: app.getAppPath(),
-      resourcesPath: process.resourcesPath,
-      userDataDir: app.getPath('userData'),
-      resolveTokenKey: resolveServerTokenKey,
-      onApiStarting: markApiStarting,
-      onApiReady: markApiReady,
-      onApiFailed: markApiFailed,
-      recordStartupError,
-    });
-    const apiBaseUrl = servers.kind === 'managed' ? servers.apiBaseUrl : undefined;
-    if (servers.kind === 'managed') {
-      void servers.ready.then(() => rescueAnonymousLibrary(servers.apiUrl)).catch(() => undefined);
-    }
-
-    registerIpcHandlers({ managedServers: servers.kind !== 'unmanaged' });
-
-    const startHidden = await initializeStartupBackground();
-    await initializeCloseToTray();
-    const openWindow = (hidden = false) => {
-      const win = createMainWindow({ apiBaseUrl, startHidden: hidden });
-      setMainWindow(win);
-      win.on('close', (event) => {
-        if (shouldHideWindowOnClose()) {
-          event.preventDefault();
-          win.hide();
+      let localDbAvailable = false;
+      try {
+        getDb();
+        localDbAvailable = true;
+      } catch (error) {
+        console.error('[main] Could not open the local cache:', error);
+        recordStartupError('local-cache', error);
+        if (!(await reportLocalCacheFailure(error))) {
+          app.quit();
+          return;
         }
+      }
+
+      // Keep local servers stopped while App Lock is active so localhost isn't exposed before unlock.
+      initializeAppLock();
+      if (isAppLocked()) {
+        await new Promise<void>((resolve) => whenUnlocked(resolve));
+      }
+
+      const servers = await startManagedServers({
+        isPackaged: app.isPackaged,
+        appPath: app.getAppPath(),
+        resourcesPath: process.resourcesPath,
+        userDataDir: app.getPath('userData'),
+        resolveTokenKey: resolveServerTokenKey,
+        onApiStarting: markApiStarting,
+        onApiReady: markApiReady,
+        onApiFailed: markApiFailed,
+        recordStartupError,
       });
-      return win;
-    };
-    openWindow(startHidden && !revealWhenReady);
+      const apiBaseUrl = servers.kind === 'managed' ? servers.apiBaseUrl : undefined;
+      if (servers.kind === 'managed') {
+        void servers.ready
+          .then(() => rescueAnonymousLibrary(servers.apiUrl))
+          .catch(() => undefined);
+      }
 
-    initUpdater();
-    void checkForUpdates();
-    startPeriodicUpdateChecks();
+      registerIpcHandlers({ managedServers: servers.kind !== 'unmanaged' });
 
-    void seedWhenServerIsUp();
+      const startHidden = await initializeStartupBackground();
+      await initializeCloseToTray();
+      const openWindow = (hidden = false) => {
+        const win = createMainWindow({ apiBaseUrl, startHidden: hidden });
+        setMainWindow(win);
+        win.on('close', (event) => {
+          if (shouldHideWindowOnClose()) {
+            event.preventDefault();
+            win.hide();
+          }
+        });
+        return win;
+      };
+      openWindow(startHidden && !revealWhenReady);
 
-    app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) openWindow();
-      else showBackgroundWindow();
+      initUpdater();
+      void checkForUpdates();
+      startPeriodicUpdateChecks();
+
+      if (localDbAvailable) {
+        void seedWhenServerIsUp();
+      } else {
+        markSeedFailed();
+      }
+
+      app.on('activate', () => {
+        if (BrowserWindow.getAllWindows().length === 0) openWindow();
+        else showBackgroundWindow();
+      });
+    })
+    .catch((error) => {
+      handleFatalMainError('startup', error);
     });
-  });
 
   async function seedWhenServerIsUp(): Promise<void> {
     const apiUrl = resolveApiUrl();
 
-    markLocalDataPresence(localStore.listLibrary().length > 0);
+    try {
+      markLocalDataPresence(localStore.listLibrary().length > 0);
+    } catch (error) {
+      console.error('[main] Local cache unavailable during seed startup:', error);
+      recordStartupError('local-cache-seed', error);
+      markSeedFailed();
+      return;
+    }
     markSeedStarted();
 
     for (let attempt = 1; attempt <= SEED_MAX_ATTEMPTS; attempt++) {

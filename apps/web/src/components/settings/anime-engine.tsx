@@ -15,6 +15,7 @@ import {
   updateAnimeEngine,
   type AnimeEngineStatus,
 } from '@projekt-manga/api-client';
+import { useConfirm } from '@/hooks/use-confirm';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { reportError } from '@/lib/report-error';
 
@@ -67,6 +68,7 @@ export function AnimeEngine() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [keepData, setKeepData] = useState(true);
+  const { confirm, dialog } = useConfirm();
 
   const act = async (
     run: () => Promise<AnimeEngineStatus>,
@@ -306,9 +308,17 @@ export function AnimeEngine() {
             <button
               type="button"
               disabled={busy}
-              onClick={() =>
-                void act(() => removeAnimeEngine(keepData), "Couldn't uninstall the anime engine.")
-              }
+              onClick={async () => {
+                const confirmed = await confirm({
+                  title: 'Uninstall the anime engine?',
+                  description: keepData
+                    ? 'Its Java runtime and the engine are deleted. Its extensions and their settings are kept, for when you download it again.'
+                    : 'Its Java runtime, the engine, and its extensions with their settings are deleted. Titles added from its sources stay in your library but can’t play until the engine and those extensions are back.',
+                  confirmLabel: 'Uninstall',
+                });
+                if (!confirmed) return;
+                void act(() => removeAnimeEngine(keepData), "Couldn't uninstall the anime engine.");
+              }}
               className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive disabled:opacity-50"
             >
               Uninstall
@@ -321,6 +331,7 @@ export function AnimeEngine() {
           {message}
         </p>
       )}
+      {dialog}
     </div>
   );
 }

@@ -160,6 +160,10 @@ export interface EpisodePlayerProps {
   osdNotice?: string | null;
   theater?: boolean;
   onToggleTheater?: () => void;
+  volume?: number;
+  onVolumeChange?: (volume: number) => void;
+  muted?: boolean;
+  onMutedChange?: (muted: boolean) => void;
 }
 
 /** Episode video player with resilient hls.js streaming, adaptive quality/audio, and custom HUD. */
@@ -192,6 +196,10 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       osdNotice,
       theater,
       onToggleTheater,
+      volume: volumeProp,
+      onVolumeChange,
+      muted: mutedProp,
+      onMutedChange,
     },
     ref,
   ) {
@@ -212,8 +220,13 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [duration, setDuration] = useState(0);
     const [bufferedEnd, setBufferedEnd] = useState(0);
     const [bufferedRanges, setBufferedRanges] = useState<BufferedRange[]>([]);
-    const [volume, setVolume] = useState(1);
-    const [muted, setMuted] = useState(false);
+    const [internalVolume, setInternalVolume] = useState(1);
+    const [internalMuted, setInternalMuted] = useState(false);
+    const volume =
+      volumeProp !== undefined && Number.isFinite(volumeProp)
+        ? Math.min(1, Math.max(0, volumeProp))
+        : internalVolume;
+    const muted = mutedProp !== undefined ? mutedProp : internalMuted;
     const [nativeFullscreen, setNativeFullscreen] = useState(false);
     const [pseudoFullscreen, setPseudoFullscreen] = useState(false);
     const isFullscreen = nativeFullscreen || pseudoFullscreen;
@@ -226,7 +239,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     const [holding2x, setHolding2x] = useState(false);
     const [hoverSeekTime, setHoverSeekTime] = useState<number | null>(null);
     const [subtitleDelay, setSubtitleDelay] = useState(0);
-    const [useCompatAudio, setUseCompatAudio] = useState(false);
+    const [compatAudioUrl, setCompatAudioUrl] = useState<string | null>(null);
 
     const [internalRate, setInternalRate] = useState(1);
     const [internalAspect, setInternalAspect] = useState<AspectMode>('contain');
@@ -275,6 +288,29 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     skipIntroSecRef.current = skipIntroSec;
     const subtitleDelayRef = useRef(subtitleDelay);
     subtitleDelayRef.current = subtitleDelay;
+    const selectedHlsLevelRef = useRef(selectedHlsLevel);
+    selectedHlsLevelRef.current = selectedHlsLevel;
+    const selectedHlsAudioTrackRef = useRef(selectedHlsAudioTrack);
+    selectedHlsAudioTrackRef.current = selectedHlsAudioTrack;
+    const volumeRef = useRef(volume);
+    volumeRef.current = volume;
+    const mutedRef = useRef(muted);
+    mutedRef.current = muted;
+    const onVolumeChangeRef = useRef(onVolumeChange);
+    onVolumeChangeRef.current = onVolumeChange;
+    const onMutedChangeRef = useRef(onMutedChange);
+    onMutedChangeRef.current = onMutedChange;
+
+    const commitVolume = useCallback((nextVolume: number) => {
+      const clamped = Math.min(1, Math.max(0, Number(nextVolume.toFixed(2))));
+      if (onVolumeChangeRef.current) onVolumeChangeRef.current(clamped);
+      else setInternalVolume(clamped);
+    }, []);
+
+    const commitMuted = useCallback((nextMuted: boolean) => {
+      if (onMutedChangeRef.current) onMutedChangeRef.current(nextMuted);
+      else setInternalMuted(nextMuted);
+    }, []);
 
     const onErrorChangeRef = useRef(onErrorChange);
     onErrorChangeRef.current = onErrorChange;
@@ -440,14 +476,42 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
 
     const syncTextTracks = useCallback(
       (element: HTMLVideoElement | null) => {
-        if (!element || !element.textTracks) return;
+        if (!element) return;
+        const trackEls = Array.from(element.querySelectorAll('track'));
+        const hasElementTracks = trackEls.some((el) => Boolean(el.track));
+        if (hasElementTracks) {
+          const matched = new Set<TextTrack>();
+          for (const trackEl of trackEls) {
+            const track = trackEl.track;
+            if (!track) continue;
+            const shouldShow = Boolean(
+              activeSubtitleUrl && trackEl.getAttribute('src') === activeSubtitleUrl,
+            );
+            track.mode = shouldShow ? 'showing' : 'disabled';
+            matched.add(track);
+            if (shouldShow) {
+              applySubtitleDelayToCues(
+                track.cues,
+                cueOriginalsRef.current,
+                subtitleDelayRef.current,
+              );
+            }
+          }
+          if (element.textTracks) {
+            for (let i = 0; i < element.textTracks.length; i += 1) {
+              const track = element.textTracks[i];
+              if (!track || matched.has(track)) continue;
+              track.mode = 'disabled';
+            }
+          }
+          return;
+        }
+        if (!element.textTracks) return;
         for (let i = 0; i < element.textTracks.length; i += 1) {
           const track = element.textTracks[i];
-          const source = subtitles[i];
+          const src = trackEls[i]?.getAttribute('src') ?? subtitles[i]?.url ?? null;
           if (!track) continue;
-          const shouldShow = Boolean(
-            activeSubtitleUrl && source && source.url === activeSubtitleUrl,
-          );
+          const shouldShow = Boolean(activeSubtitleUrl && src === activeSubtitleUrl);
           track.mode = shouldShow ? 'showing' : 'disabled';
           if (shouldShow) {
             applySubtitleDelayToCues(track.cues, cueOriginalsRef.current, subtitleDelayRef.current);
@@ -470,6 +534,13 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
     useEffect(() => {
       applyDelayToShowingTracks(video.current, subtitleDelay);
     }, [subtitleDelay, applyDelayToShowingTracks]);
+
+    useEffect(() => {
+      const element = video.current;
+      if (!element) return;
+      if (element.volume !== volume) element.volume = volume;
+      if (element.muted !== muted) element.muted = muted;
+    }, [volume, muted]);
 
     useEffect(() => {
       const element = video.current;
@@ -618,10 +689,10 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       const element = video.current;
       if (!element) return;
       element.muted = !element.muted;
-      setMuted(element.muted);
+      commitMuted(element.muted);
       showOsd(element.muted ? 'Muted' : `Volume ${Math.round(element.volume * 100)}%`);
       wakeHud();
-    }, [showOsd, wakeHud]);
+    }, [commitMuted, showOsd, wakeHud]);
 
     const setPlayerVolume = useCallback(
       (nextVolume: number) => {
@@ -630,11 +701,11 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         const clamped = Math.min(1, Math.max(0, Number(nextVolume.toFixed(2))));
         element.volume = clamped;
         element.muted = clamped === 0;
-        setVolume(clamped);
-        setMuted(clamped === 0);
+        commitVolume(clamped);
+        commitMuted(clamped === 0);
         wakeHud();
       },
-      [wakeHud],
+      [commitMuted, commitVolume, wakeHud],
     );
 
     const adjustVolume = useCallback(
@@ -645,12 +716,12 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         const clamped = Math.min(1, Math.max(0, Number((base + delta).toFixed(2))));
         element.volume = clamped;
         element.muted = clamped === 0;
-        setVolume(clamped);
-        setMuted(clamped === 0);
+        commitVolume(clamped);
+        commitMuted(clamped === 0);
         showOsd(clamped === 0 ? 'Muted' : `Volume ${Math.round(clamped * 100)}%`);
         wakeHud();
       },
-      [showOsd, wakeHud],
+      [commitMuted, commitVolume, showOsd, wakeHud],
     );
 
     const togglePiP = useCallback(() => {
@@ -839,9 +910,11 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
       let destroyed = false;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let detach = () => {};
-      const compatAudio = useCompatAudio || !supportsNativeAacAudio();
+      const compatAudio = compatAudioUrl === streamUrl || !supportsNativeAacAudio();
       const effectiveStreamUrl = compatAudio ? withCompatAudioUrl(streamUrl) : streamUrl;
       let audioCodecNoticeShown = false;
+      element.volume = volumeRef.current;
+      element.muted = mutedRef.current;
 
       const handleFatalStreamFailure = (message: string) => {
         if (destroyed) return;
@@ -941,6 +1014,20 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             };
 
             hls.on(Hls.Events.MANIFEST_PARSED, () => {
+              const desiredLevel = selectedHlsLevelRef.current;
+              if (desiredLevel >= 0 && desiredLevel < (hls.levels?.length ?? 0)) {
+                hls.currentLevel = desiredLevel;
+              }
+              const desiredAudio = selectedHlsAudioTrackRef.current;
+              const tracks = hls.audioTracks ?? [];
+              if (
+                desiredAudio >= 0 &&
+                tracks.some(
+                  (track, idx) => (typeof track.id === 'number' ? track.id : idx) === desiredAudio,
+                )
+              ) {
+                hls.audioTrack = desiredAudio;
+              }
               publishLevels();
               publishAudioTracks();
             });
@@ -999,7 +1086,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
                   if (element.currentTime > 0) {
                     resumeFrom.current = element.currentTime;
                   }
-                  setUseCompatAudio(true);
+                  setCompatAudioUrl(streamUrl);
                 } else if (!audioCodecNoticeShown) {
                   audioCodecNoticeShown = true;
                   showOsdRef.current(
@@ -1073,7 +1160,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
         element.removeEventListener('loadedmetadata', onMetadata);
         detach();
       };
-    }, [streamUrl, streamType, clampedIndex, useCompatAudio, clearBuffering]);
+    }, [streamUrl, streamType, clampedIndex, compatAudioUrl, clearBuffering]);
 
     // End hold-to-2x safely if window loses focus while holding.
     const endHold2x = useCallback(() => {
@@ -1265,8 +1352,8 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
             report(true);
           }}
           onVolumeChange={(event) => {
-            setVolume(event.currentTarget.volume);
-            setMuted(event.currentTarget.muted);
+            commitVolume(event.currentTarget.volume);
+            commitMuted(event.currentTarget.muted);
           }}
           onEnded={() => {
             setIsPlaying(false);
@@ -1417,6 +1504,7 @@ export const EpisodePlayer = forwardRef<EpisodePlayerHandle, EpisodePlayerProps>
           previewAvailable={seekPreview.available}
           onHoverTimeChange={setHoverSeekTime}
           onMenuOpenChange={setMenuOpen}
+          onWakeHud={wakeHud}
           portalContainer={containerEl}
         />
 

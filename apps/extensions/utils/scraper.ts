@@ -1,7 +1,8 @@
 import { fetchHtmlWithPuppeteer } from '../config/puppeteer.config.js';
 import { fetchHtmlWithPlaywright } from '../config/playwright.config.js';
+import { createProxyAgent, type ExtendedAxiosRequestConfig } from '../config/axios.config.js';
 import { getSourceFetchMode, getBrowserFallbackTimeoutMs } from '../config/source.config.js';
-import { AxiosInstance } from 'axios';
+import type { AxiosInstance, AxiosRequestConfig } from 'axios';
 
 import { TTLCache } from './cache.js';
 import { getOrchestrator } from '../features/Orchestrator.js';
@@ -235,8 +236,38 @@ export async function getHtmlCached(
   const orchestrator = getOrchestrator();
   const breaker = getSourceCircuitBreaker();
 
+  async function buildAxiosRequestConfig(
+    context: AntiDetectionContext | null,
+  ): Promise<{ config?: AxiosRequestConfig; usedExpectedProxy: boolean }> {
+    if (!context) {
+      return { config: undefined, usedExpectedProxy: false };
+    }
+
+    const reqConfig: AxiosRequestConfig & {
+      _antiDetectionContext?: AntiDetectionContext;
+      _proxyUrl?: string | null;
+    } = {
+      headers: { 'User-Agent': context.fingerprint.userAgent },
+      _antiDetectionContext: context,
+      _proxyUrl: null,
+    };
+
+    let usedExpectedProxy = !context.proxy;
+    if (context.proxy) {
+      const agent = await createProxyAgent(context.proxy);
+      if (agent) {
+        reqConfig.httpAgent = agent;
+        reqConfig.httpsAgent = agent;
+        reqConfig._proxyUrl = context.proxy.url;
+        usedExpectedProxy = true;
+      }
+    }
+
+    return { config: reqConfig, usedExpectedProxy };
+  }
+
   async function fetchHtmlForCache(): Promise<string> {
-    let context = null;
+    let context: AntiDetectionContext | null = null;
     if (useAntiDetection && orchestrator.isEnabled()) {
       await orchestrator.waitRandomDelay();
       context = await orchestrator.getContext();
@@ -246,14 +277,16 @@ export async function getHtmlCached(
 
     try {
       const axiosStart = Date.now();
-      const res = await api.get(path);
+      const { config: reqConfig, usedExpectedProxy } = await buildAxiosRequestConfig(context);
+      const res = await api.get(path, reqConfig);
       if (
         res.status === 200 &&
         typeof res.data === 'string' &&
         res.data.length > 0 &&
         !isBlockedHtml(orchestrator, res.data, res.status)
       ) {
-        if (context) {
+        const resConfig = res.config as ExtendedAxiosRequestConfig | undefined;
+        if (context && usedExpectedProxy && !resConfig?._antiDetectionReported) {
           orchestrator.reportSuccess(context, Date.now() - axiosStart);
         }
         return res.data;
@@ -293,14 +326,16 @@ export async function getHtmlCached(
       if (warmup.warmed) {
         try {
           const retryStart = Date.now();
-          const retry = await api.get(path);
+          const { config: retryConfig, usedExpectedProxy } = await buildAxiosRequestConfig(context);
+          const retry = await api.get(path, retryConfig);
           if (
             retry.status === 200 &&
             typeof retry.data === 'string' &&
             retry.data.length > 0 &&
             !isBlockedHtml(orchestrator, retry.data, retry.status)
           ) {
-            if (context) {
+            const retryResConfig = retry.config as ExtendedAxiosRequestConfig | undefined;
+            if (context && usedExpectedProxy && !retryResConfig?._antiDetectionReported) {
               orchestrator.reportSuccess(context, Date.now() - retryStart);
             }
             return retry.data;

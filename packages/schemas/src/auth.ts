@@ -39,6 +39,16 @@ export const changePasswordBodySchema = z.object({
 });
 export type ChangePasswordBody = z.infer<typeof changePasswordBodySchema>;
 
+export const updateProfileBodySchema = z.object({
+  display_name: z
+    .string()
+    .trim()
+    .max(255)
+    .transform((name) => name || null)
+    .nullable(),
+});
+export type UpdateProfileBody = z.infer<typeof updateProfileBodySchema>;
+
 // Duplicated from DEVICE_PLATFORM_VALUES in @projekt-manga/types's enums.ts — this package
 // has no dependency on packages/types (see package.json), so the two arrays have to be
 // kept in sync by hand.

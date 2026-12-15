@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { useDesktopInitReady } from '@/lib/use-app-ready';
 
 /**
@@ -99,6 +99,41 @@ describe('useDesktopInitReady', () => {
         getState: vi.fn(async () => {
           throw new Error('ipc gone');
         }),
+      },
+    };
+
+    const { result } = renderHook(() => useDesktopInitReady());
+
+    await waitFor(() => expect(result.current).toBe(true));
+  });
+
+  it('stops polling when hadLocalData is true and seedStatus is failed', async () => {
+    vi.useFakeTimers();
+    try {
+      const getState = installBridge([{ seedStatus: 'failed', hadLocalData: true }]);
+      const onComplete = vi.fn();
+      const { result } = renderHook(() => useDesktopInitReady(onComplete));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(result.current).toBe(true);
+      expect(getState).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(getState).toHaveBeenCalledTimes(1);
+      expect(onComplete).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks ready when the bridge resolves without data', async () => {
+    (window as unknown as { desktop?: unknown }).desktop = {
+      init: {
+        getState: vi.fn(async () => ({ success: false })),
       },
     };
 

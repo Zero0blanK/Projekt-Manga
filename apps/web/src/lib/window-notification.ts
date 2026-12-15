@@ -8,7 +8,13 @@ import { queryClient, queryKeys } from './query-client';
 type AppNotification = {
   title: string;
   body: string;
-  tag: 'library-update' | 'engine-update' | 'app-update' | 'test';
+  tag:
+    | 'library-update'
+    | 'engine-update'
+    | 'anime-engine-update'
+    | 'manga-engine-update'
+    | 'app-update'
+    | 'test';
   destination?: '/notifications' | '/settings#extensions' | '/settings#about';
 };
 
