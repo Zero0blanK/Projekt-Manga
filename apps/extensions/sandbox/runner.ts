@@ -107,23 +107,53 @@ const pendingFetches = new Map<
 // Set during keyFromUrl so pure URL transforms cannot initiate outbound fetches.
 let fetchBlocked = false;
 
+export async function normalizeFetchRequest(
+  input: string | URL | Request,
+  init?: RequestInit,
+): Promise<{
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string | null;
+  signal: AbortSignal | undefined;
+}> {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+  const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+  const headers: Record<string, string> = {};
+  const initHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
+  if (initHeaders) {
+    new Headers(initHeaders).forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
+
+  let body: string | null = null;
+  if (init?.body !== undefined && init.body !== null) {
+    if (typeof init.body === 'string') {
+      body = init.body;
+    } else if (init.body instanceof URLSearchParams) {
+      body = init.body.toString();
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) {
+        headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+      }
+    } else {
+      throw new TypeError('Sandboxed fetch only supports string or URLSearchParams request bodies');
+    }
+  } else if (init?.body === undefined && input instanceof Request && input.body !== null) {
+    body = await input.text();
+  }
+
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+  return { url, method, headers, body, signal };
+}
+
 function installFetchShim(): void {
   const proxiedFetch = async (
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> => {
     if (fetchBlocked) throw new TypeError('fetch is not available while converting URLs');
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
-    const headers: Record<string, string> = {};
-    const initHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined);
-    if (initHeaders) {
-      new Headers(initHeaders).forEach((value, key) => {
-        headers[key] = value;
-      });
-    }
-    const body = typeof init?.body === 'string' ? init.body : null;
-    const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+    const { url, method, headers, body, signal } = await normalizeFetchRequest(input, init);
     if (signal?.aborted) throw new DOMException('The operation was aborted', 'AbortError');
 
     const id = nextFetchId++;
@@ -188,16 +218,19 @@ function getSource(): Promise<Source> {
   return sourcePromise;
 }
 
-const SOURCE_ERROR_CODES: ReadonlySet<string> = new Set<SourceErrorCode>([
-  'NETWORK_ERROR',
-  'TIMEOUT',
-  'NOT_FOUND',
-  'BLOCKED',
-  'CHALLENGE_REQUIRED',
-  'RATE_LIMITED',
-  'PARSE_ERROR',
-  'UPSTREAM_ERROR',
-]);
+// Compile-time exhaustive against @projekt-manga/types SourceErrorCode: the child runs under
+// --permission and cannot runtime-import workspace packages outside its bundle allowlist.
+const SOURCE_ERROR_CODE_MAP: Record<SourceErrorCode, true> = {
+  NETWORK_ERROR: true,
+  TIMEOUT: true,
+  NOT_FOUND: true,
+  BLOCKED: true,
+  CHALLENGE_REQUIRED: true,
+  RATE_LIMITED: true,
+  PARSE_ERROR: true,
+  UPSTREAM_ERROR: true,
+};
+const SOURCE_ERROR_CODES: ReadonlySet<string> = new Set(Object.keys(SOURCE_ERROR_CODE_MAP));
 
 // Clamp untrusted error strings from extension code before sending over IPC.
 const MAX_FIELD_LENGTH = 4000;

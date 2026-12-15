@@ -251,6 +251,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     return (
       <ExtensionCard
         key={item.pkg}
+        headingLevel="h5"
         name={item.name}
         iconUrl={item.icon_url ? buildImageProxyUrl(item.icon_url) : null}
         lang={sourceLanguageName(item.lang)}

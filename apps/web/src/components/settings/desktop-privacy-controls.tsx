@@ -62,13 +62,19 @@ export function DesktopPrivacyControls() {
     const found = bridge();
     if (!found) return;
     setDesktop(found);
-    void found.lock.getState().then((result) => {
-      if (result.data) {
-        setLock(result.data);
-        setIdleMinutes(result.data.enabled ? result.data.idleMinutes : 5);
-      }
-    });
-    void found.capture.getHidden().then((result) => setHidden(result.data === true));
+    void found.lock
+      .getState()
+      .then((result) => {
+        if (result.data) {
+          setLock(result.data);
+          setIdleMinutes(result.data.enabled ? result.data.idleMinutes : 5);
+        }
+      })
+      .catch(() => {});
+    void found.capture
+      .getHidden()
+      .then((result) => setHidden(result.data === true))
+      .catch(() => {});
   }, []);
 
   if (!desktop) return null;
@@ -104,6 +110,8 @@ export function DesktopPrivacyControls() {
       setLock(result.data);
       reset();
       toast({ description: result.data.enabled ? 'App lock saved.' : 'App lock turned off.' });
+    } catch {
+      setMessage("Couldn't save app lock settings.");
     } finally {
       setBusy(false);
     }
@@ -143,7 +151,17 @@ export function DesktopPrivacyControls() {
           )}
           {lock?.enabled && mode === 'idle' && (
             <>
-              <ActionButton onClick={() => void desktop.lock.lockNow()}>Lock now</ActionButton>
+              <ActionButton
+                onClick={() =>
+                  void desktop.lock
+                    .lockNow()
+                    .catch(() =>
+                      toast({ variant: 'destructive', description: "Couldn't lock the app." }),
+                    )
+                }
+              >
+                Lock now
+              </ActionButton>
               <ActionButton onClick={() => setMode('change')}>Change</ActionButton>
               <ActionButton onClick={() => setMode('clear')}>Turn off</ActionButton>
             </>
@@ -165,6 +183,7 @@ export function DesktopPrivacyControls() {
               <input
                 type="password"
                 autoComplete="current-password"
+                required
                 value={currentPin}
                 onChange={(event) => setCurrentPin(event.target.value)}
                 className={INPUT}
@@ -178,6 +197,7 @@ export function DesktopPrivacyControls() {
                 <input
                   type="password"
                   autoComplete="new-password"
+                  required
                   minLength={6}
                   maxLength={64}
                   value={newPin}
@@ -190,6 +210,7 @@ export function DesktopPrivacyControls() {
                 <input
                   type="password"
                   autoComplete="new-password"
+                  required
                   value={confirmPin}
                   onChange={(event) => setConfirmPin(event.target.value)}
                   className={INPUT}
@@ -220,7 +241,9 @@ export function DesktopPrivacyControls() {
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <ActionButton onClick={reset}>Cancel</ActionButton>
+            <ActionButton disabled={busy} onClick={reset}>
+              Cancel
+            </ActionButton>
             <button
               type="submit"
               disabled={busy}

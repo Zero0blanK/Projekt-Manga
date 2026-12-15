@@ -12,8 +12,8 @@ import { desktopBridge } from './desktop-bridge';
  * nothing, and the on-device library copy (offline-library.ts) still works.
  */
 
-/** Keep in step with DATA_CACHE in public/sw.js. */
-const DATA_CACHES = ['pm-data-v1', 'pm-images-v1', 'pm-chapters-v1'];
+/** Prefix matching every per-account cache created by public/sw.js (any version). */
+const DATA_CACHE_PREFIX = /^pm-(data|images|chapters)-/;
 
 function supported(): boolean {
   return (
@@ -51,5 +51,10 @@ export async function registerServiceWorker(): Promise<void> {
 /** The account changed: what was cached for the last one goes. */
 export async function clearOfflineDataCaches(): Promise<void> {
   if (typeof caches === 'undefined') return;
-  await Promise.all(DATA_CACHES.map((name) => caches.delete(name).catch(() => false)));
+  const names = await caches.keys();
+  await Promise.all(
+    names
+      .filter((name) => DATA_CACHE_PREFIX.test(name))
+      .map((name) => caches.delete(name).catch(() => false)),
+  );
 }

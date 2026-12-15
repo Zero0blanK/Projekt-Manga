@@ -114,6 +114,16 @@ export function clearEpisodeStreamCache(): void {
 
 onQueryClientClear(clearEpisodeStreamCache);
 
+function parsePlayerVolume(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value)
+    ? Math.min(1, Math.max(0, Number(value.toFixed(2))))
+    : 1;
+}
+
+function parsePlayerMuted(value: unknown): boolean {
+  return value === true;
+}
+
 export function WatchPageClient({
   manga,
   initialChapters,
@@ -183,6 +193,8 @@ export function WatchPageClient({
     parseSubtitleSize,
     'medium',
   );
+  const [volume, setVolume] = useProfilePreference('watch-volume', parsePlayerVolume, 1);
+  const [muted, setMuted] = useProfilePreference('watch-muted', parsePlayerMuted, false);
 
   const { data: metadata } = useTitleMetadata({
     title: manga.title,
@@ -938,6 +950,10 @@ export function WatchPageClient({
           osdNotice={fallbackNotice}
           theater={theater}
           onToggleTheater={() => setTheater((value) => !value)}
+          volume={volume}
+          onVolumeChange={setVolume}
+          muted={muted}
+          onMutedChange={setMuted}
           onTime={handlePlayerTime}
           onEnded={() => {
             if (next && autoNext) setUpNext(UP_NEXT_SECONDS);

@@ -92,8 +92,11 @@ export async function requestWithRetry<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Maps a failed tracker HTTP call to `RateLimitedError` or `UpstreamError`. */
+/** Maps a failed tracker HTTP call to `UnauthorizedError`, `RateLimitedError`, or `UpstreamError`. */
 export function toTrackerError(error: unknown, label: string): never {
+  if (statusOf(error) === 401) {
+    throw new UnauthorizedError(`${label} authorization expired — reconnect it in Settings.`);
+  }
   if (isRateLimited(error)) {
     throw new RateLimitedError(
       `${label} is rate-limiting this app right now — try again in a minute.`,

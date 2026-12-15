@@ -436,7 +436,11 @@ export function StatisticsPanel() {
               type="button"
               aria-pressed={activityDays === days}
               onClick={() => setActivityDays(days)}
-              className="rounded-lg border border-border px-3 py-2 text-xs text-primary"
+              className={`rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                activityDays === days
+                  ? 'border-primary/60 bg-primary/15 text-primary'
+                  : 'border-border/60 text-muted-foreground hover:bg-accent hover:text-foreground'
+              }`}
             >
               {days} days
             </button>

@@ -46,6 +46,7 @@ model manga {
   @@unique([source, slug])
   @@index([updated_at])
   @@index([in_library])
+  @@index([in_library, kind, updated_at])
   @@map("mangas")
 }
 
@@ -186,9 +187,11 @@ model history {
   @@index([manga_slug])
   @@index([chapter_id])
   @@index([manga_id], map: "histories_manga_id_fkey")
-    @@index([user_id, last_read])
-    @@index([user_id, sync_updated_at, id])
-    @@map("histories")
+  @@index([user_id, last_read])
+  @@index([user_id, deleted_at, last_read])
+  @@index([user_id, manga_id])
+  @@index([user_id, sync_updated_at, id])
+  @@map("histories")
 }
 
 model cache {
@@ -207,9 +210,11 @@ model cache {
  * `manga`/`manga_detail`; only the override endpoints write here, so a refresh never undoes
  * an edit. Null fields fall through to the catalog value.
  *
- * `user_id` is null for anonymous use and an account id otherwise. One row per
- * (manga_id, user_id) is enforced in mangaOverride.repository rather than by an index,
- * because SQLite treats NULLs as distinct in a unique index. */
+ * `user_id` is null for anonymous use and an account id otherwise. Uniqueness for
+ * `(manga_id, user_id)` is enforced by `@@unique([manga_id, user_id])` for signed-in rows
+ * and by a SQLite partial unique index (`WHERE user_id IS NULL`) created in migration
+ * `20261105020000_unique_overrides_and_links` (alongside categories, manga_links, and active
+ * downloads). Never use `prisma db push` — always apply migrations via `prisma migrate`. */
 model manga_override {
   id          String   @id @default(cuid())
   manga_id    String
@@ -352,6 +357,7 @@ model update_log {
   manga      manga?        @relation(fields: [manga_id], references: [id], onDelete: Cascade)
 
   @@index([source_id])
+  @@index([source_id, created_at])
   @@index([manga_id])
   @@index([created_at])
   @@map("update_logs")
@@ -405,6 +411,7 @@ model restore_job {
   updated_at  DateTime @updatedAt
 
   @@index([owner, state])
+  @@index([updated_at])
   @@map("restore_jobs")
 }
 
@@ -517,6 +524,8 @@ model user_chapter_state {
   last_page_read Int      @default(0)
   last_position_sec Int   @default(0)
   updated_at     DateTime @updatedAt
+  /// When the chapter state change was made on the originating device (for bookmark LWW).
+  edited_at      DateTime?
   user           user     @relation(fields: [user_id], references: [id], onDelete: Cascade)
   chapter        chapter  @relation(fields: [chapter_id], references: [id], onDelete: Cascade)
 

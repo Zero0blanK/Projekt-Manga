@@ -419,7 +419,7 @@ export function registerIpcHandlers(
     if (error) {
       throw new Error(error);
     }
-    return { ok: true };
+    return ok(null);
   });
 
   handleFromApp(DESKTOP_CHANNELS.pickFolder, async (event, rawTitle: unknown) => {

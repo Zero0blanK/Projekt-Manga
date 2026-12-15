@@ -22,6 +22,7 @@ import { queryClient, queryKeys } from './query-client';
 import { reportError } from './report-error';
 import { cancelLibraryUpdate } from './run-library-update';
 import { forgetSavedLibraries } from './offline-library';
+import { clearProgressOutbox } from './progress-outbox';
 import { clearOfflineDataCaches } from './service-worker';
 
 const EMPTY_USER: PublicUser | null = null;
@@ -64,6 +65,7 @@ function setSessionUser(user: PublicUser | null) {
   // across accounts.
   void forgetSavedLibraries();
   void clearOfflineDataCaches();
+  clearProgressOutbox();
   queryClient.removeQueries();
   queryClient.setQueryData(queryKeys.session, user);
   queryClient.setQueryData(queryKeys.mangaLibrary, []);

@@ -1,6 +1,10 @@
 import axios from 'axios';
 import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
-import { ServiceUnavailableError, UpstreamError } from '../../utils/customErrors.js';
+import {
+  ServiceUnavailableError,
+  UpstreamError,
+  ValidationError,
+} from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
   TrackerAdapter,
@@ -9,7 +13,6 @@ import type {
   TrackerRefreshResult,
   TrackerTokens,
 } from './tracker.interface.js';
-import { yearOf } from './tracker.interface.js';
 
 /**
  * Shikimori: standard OAuth2 authorization-code flow (no PKCE) with short-lived access
@@ -162,17 +165,25 @@ const targetTypeOf = (kind: ContentKind = 'manga'): 'Anime' | 'Manga' =>
 const listField = (kind: ContentKind = 'manga') => (kind === 'anime' ? 'animes' : 'mangas');
 
 /** A title's `userRate` is the signed-in reader's own entry, so no user id is needed. */
+function parseShikimoriMediaId(mediaId: string): number {
+  if (!/^\d+$/.test(mediaId)) throw new ValidationError('Invalid Shikimori media ID');
+  const id = Number(mediaId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ValidationError('Invalid Shikimori media ID');
+  return id;
+}
+
 async function findRate(
   accessToken: string,
   mediaId: string,
   kind: ContentKind = 'manga',
 ): Promise<ShikimoriUserRate | null> {
+  const safeId = String(parseShikimoriMediaId(mediaId));
   const field = listField(kind);
   const data = await graphql<Record<string, { userRate: ShikimoriUserRate | null }[]>>(
     accessToken,
     `query ($ids: String!) { ${field}(ids: $ids, limit: 1) {
       userRate { id status chapters episodes score updatedAt } } }`,
-    { ids: mediaId },
+    { ids: safeId },
   );
   return data[field][0]?.userRate ?? null;
 }
@@ -183,13 +194,15 @@ async function saveRate(
   fields: Partial<Pick<ShikimoriUserRate, 'status' | 'chapters' | 'episodes' | 'score'>>,
   kind: ContentKind = 'manga',
 ): Promise<void> {
+  const idNum = parseShikimoriMediaId(mediaId);
+  const safeId = String(idNum);
   // One request for both the reader's id (needed to create) and any existing entry.
   const field = listField(kind);
   const data = await graphql<{ currentUser: { id: string } | null } & Record<string, unknown>>(
     accessToken,
     `query ($ids: String!) { currentUser { id }
       ${field}(ids: $ids, limit: 1) { userRate { id } } }`,
-    { ids: mediaId },
+    { ids: safeId },
   );
   const me = data.currentUser;
   if (!me) throw new UpstreamError('Shikimori did not return the signed-in user');
@@ -201,7 +214,7 @@ async function saveRate(
   await api('post', accessToken, '/v2/user_rates', {
     user_rate: {
       user_id: Number(me.id),
-      target_id: Number(mediaId),
+      target_id: idNum,
       target_type: targetTypeOf(kind),
       status: 'watching',
       ...fields,

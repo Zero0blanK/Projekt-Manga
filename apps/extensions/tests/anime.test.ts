@@ -36,6 +36,10 @@ describe('anime sources through the sandbox', () => {
       expect(streams.streams[0]).toMatchObject({ type: 'hls', quality: 'auto' });
       expect(streams.streams[0].url).toBe('https://cdn.anime.invalid/show/ep-1/master.m3u8');
       expect(streams.subtitles?.[0].lang).toBe('en');
+      const firstOnlyStreams = await (source as AnimeSource).fetchEpisodeStreams('ep-1', 'show', {
+        firstOnly: true,
+      });
+      expect(firstOnlyStreams.streams[0].quality).toBe('first-only');
       expect((await source.fetchChapters('show'))[0].chapter_number).toBe(1);
     } finally {
       source.dispose();

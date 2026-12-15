@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   cancelExtensionEngineDownload,
@@ -170,6 +170,7 @@ export function ExtensionEngine() {
   const [shown, setShown] = useState<SuwayomiMode | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const [statusMessage, setStatusMessage] = useState('');
 
   if (settings.isError) {
     return (
@@ -185,6 +186,7 @@ export function ExtensionEngine() {
 
   const choose = async (next: SuwayomiMode) => {
     setMessage('');
+    setStatusMessage('');
     setShown(next);
     // The external server is chosen by saving its address, unless one is already saved.
     if (next === 'external' && !settings.data?.url) return;
@@ -200,16 +202,37 @@ export function ExtensionEngine() {
     }
   };
 
+  const handleModeKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % MODES.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + MODES.length) % MODES.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = MODES.length - 1;
+    }
+    if (nextIndex === null) return;
+    event.preventDefault();
+    void choose(MODES[nextIndex]!.value);
+    const group = event.currentTarget.closest('[role="radiogroup"]');
+    const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+    radios?.[nextIndex]?.focus();
+  };
+
   return (
     <div className="space-y-3">
       <div role="radiogroup" aria-label="Extension engine" className="flex flex-wrap gap-1.5">
-        {MODES.map((option) => (
+        {MODES.map((option, index) => (
           <button
             key={option.value}
             type="button"
             role="radio"
             aria-checked={mode === option.value}
+            tabIndex={mode === option.value ? 0 : -1}
             disabled={busy}
+            onKeyDown={(event) => handleModeKeyDown(event, index)}
             onClick={() => void choose(option.value)}
             className={`rounded-full border px-3 py-1.5 text-xs transition disabled:opacity-50 ${
               mode === option.value
@@ -226,8 +249,20 @@ export function ExtensionEngine() {
           {message}
         </p>
       )}
+      {statusMessage && (
+        <p role="status" className="text-xs text-muted-foreground">
+          {statusMessage}
+        </p>
+      )}
       {mode === 'built-in' && <BuiltInEngine chosen={saved === 'built-in'} />}
-      {mode === 'external' && <SuwayomiServer />}
+      {mode === 'external' && (
+        <SuwayomiServer
+          onRemoved={() => {
+            setShown(null);
+            setStatusMessage('Suwayomi server removed.');
+          }}
+        />
+      )}
       {mode === 'off' && (
         <p className="text-xs text-muted-foreground">No Suwayomi sources are shown.</p>
       )}
@@ -488,6 +523,7 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
             <SelectMenu
               label="Memory limit"
               value={String(status.memoryMb ?? 512)}
+              disabled={busy}
               options={MEMORY_OPTIONS.map((mb) => ({ value: String(mb), label: `${mb} MB` }))}
               onChange={(value) =>
                 void act(

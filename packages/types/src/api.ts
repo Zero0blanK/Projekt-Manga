@@ -294,6 +294,7 @@ export interface ScraperHealth {
     healthyProxies: number;
     coolingDownProxies: number;
   };
+  detection?: Record<string, unknown>;
   htmlCache: {
     hits: number;
     misses: number;

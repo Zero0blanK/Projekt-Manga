@@ -63,6 +63,8 @@ extraResources:
       - 'web/**/*'
       - '!server/data/**'
       - '!**/package-lock.json'
+      - '!**/coverage/**'
+      - '!**/*.log'
   - from: ../extensions/dist
     to: extensions/dist
     filter:

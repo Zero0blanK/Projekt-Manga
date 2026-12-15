@@ -4,6 +4,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { hasLocalDataBridge, type LibraryState, type PublicUser } from '@projekt-manga/api-client';
 import type { Manga } from './manga-data';
 import { queryKeys } from './query-client';
+import { clearOfflineDataCaches } from './service-worker';
 
 /**
  * A copy of the library on this device, so it opens at once and without a connection.
@@ -25,6 +26,7 @@ const DB_NAME = 'projekt-manga-offline';
 const STORE = 'library';
 /** The account the saved copy belongs to, readable before the session request returns. */
 const OWNER_KEY = 'projekt-manga:offline-owner';
+const PROGRESS_OUTBOX_KEY = 'projekt-manga:progress-outbox';
 const ANONYMOUS = 'anonymous';
 
 interface Snapshot {
@@ -158,6 +160,12 @@ export function checkSavedLibraryOwner(client: QueryClient, user: PublicUser | n
   if (!owner || owner === ownerOf(user)) return;
   const wasShowing = showingSaved;
   void forgetSavedLibraries();
+  void clearOfflineDataCaches();
+  try {
+    window.localStorage.removeItem(PROGRESS_OUTBOX_KEY);
+  } catch {
+    // Storage unavailable.
+  }
   if (wasShowing) {
     client.setQueryData(queryKeys.mangaLibrary, []);
     client.setQueryData(queryKeys.libraryState, []);

@@ -81,6 +81,7 @@ export function SettingsPageClient() {
           ? `${focusLabel} is currently unavailable. Read the setting's explanation.`
           : `Opened ${focusLabel}.`,
       );
+      setFocusLabel(null);
       focused = true;
     };
     const timer = window.setTimeout(focus, 0);
@@ -111,21 +112,54 @@ export function SettingsPageClient() {
   useEffect(() => {
     const sync = () => {
       const section = sectionFromHash();
-      if (section) setActive(section);
+      if (section) {
+        setActive((prev) => {
+          if (prev !== section) {
+            setFocusLabel(null);
+            setFocusMessage('');
+          }
+          return section;
+        });
+      }
     };
     sync();
     // The router calls pushState inside an insertion effect, where React forbids state updates.
     const syncSoon = () => queueMicrotask(sync);
     const navigation = (window as Window & { navigation?: EventTarget }).navigation;
     window.addEventListener('hashchange', sync);
+    window.addEventListener('popstate', syncSoon);
     navigation?.addEventListener('currententrychange', syncSoon);
+    // Fallback for browsers without the Navigation API (Firefox, Safari): intercept
+    // history.pushState/replaceState on this page so in-app links to /settings#<section>
+    // update the active panel without waiting for a hashchange event.
+    let restoreHistory: (() => void) | undefined;
+    if (!navigation && typeof window.history !== 'undefined') {
+      const origPush = window.history.pushState.bind(window.history);
+      const origReplace = window.history.replaceState.bind(window.history);
+      window.history.pushState = (...args) => {
+        origPush(...args);
+        syncSoon();
+      };
+      window.history.replaceState = (...args) => {
+        origReplace(...args);
+        syncSoon();
+      };
+      restoreHistory = () => {
+        window.history.pushState = origPush;
+        window.history.replaceState = origReplace;
+      };
+    }
     return () => {
       window.removeEventListener('hashchange', sync);
+      window.removeEventListener('popstate', syncSoon);
       navigation?.removeEventListener('currententrychange', syncSoon);
+      restoreHistory?.();
     };
   }, []);
 
   const select = (id: SectionId) => {
+    setFocusLabel(null);
+    setFocusMessage('');
     setActive(id);
     // replaceState rather than assigning location.hash: a settings panel isn't a
     // destination worth a back-button stop of its own.

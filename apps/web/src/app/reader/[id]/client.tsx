@@ -253,6 +253,9 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const [observedTotal, setObservedTotal] = useState<{ chapter: number; total: number } | null>(
     null,
   );
+  const [stripPageImageUrl, setStripPageImageUrl] = useState<string | undefined>(undefined);
+  const currentPageImageUrl =
+    effectiveLayout === 'Long strip' ? stripPageImageUrl : pageUrls[page - 1];
   const knownTotal =
     (observedTotal?.chapter === chapter ? observedTotal.total : 0) ||
     pageUrls.length ||
@@ -619,7 +622,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             onZoomOut={zoomOut}
             onZoomReset={zoomReset}
             page={page}
-            pageImageUrl={pageUrls[page - 1]}
+            pageImageUrl={currentPageImageUrl}
             bookmarked={currentRecord ? isBookmarked(currentRecord.source_chapter_key) : false}
             onToggleBookmark={currentRecord ? toggleCurrentBookmark : undefined}
             onPickRelease={(record) => {
@@ -690,6 +693,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
               completionActions={completionActions}
               releaseVersion={requestedChapterId}
               onScrollDirection={onScrollDirection}
+              onVisiblePageUrl={setStripPageImageUrl}
               scrollSpeed={scrollSpeed}
               autoScrollPixelsPerSecond={autoScrolling ? autoScrollPixelsPerSecond : 0}
             />

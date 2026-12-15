@@ -11,17 +11,27 @@ import { inspect } from 'node:util';
 /** Per-channel cap. Deliberately small: a diagnostic report has to stay pasteable into a
  * GitHub comment, and the useful signal is almost always in the last few lines. */
 const MAX_LINES = 500;
+export const MAX_LINE_LENGTH = 4096;
+const TRUNCATED_SUFFIX = '… [truncated]';
 
 export type LogChannel = 'api' | 'web' | 'main';
 
 const buffers: Record<LogChannel, string[]> = { api: [], web: [], main: [] };
 
+function clampLine(line: string): string {
+  if (line.length <= MAX_LINE_LENGTH) return line;
+  return `${line.slice(0, MAX_LINE_LENGTH - TRUNCATED_SUFFIX.length)}${TRUNCATED_SUFFIX}`;
+}
+
 /** Splits on newlines so one chunk from a child's stdout doesn't count as one "line" —
  * child output arrives in arbitrary chunk boundaries, not per line. */
 export function appendLog(channel: LogChannel, chunk: string): void {
-  const lines = chunk.split(/\r?\n/).filter((line) => line.trim().length > 0);
-  if (lines.length === 0) return;
+  const rawLines = chunk.split(/\r?\n/).filter((line) => line.trim().length > 0);
+  if (rawLines.length === 0) return;
 
+  const lines = (rawLines.length > MAX_LINES ? rawLines.slice(-MAX_LINES) : rawLines).map(
+    clampLine,
+  );
   const buffer = buffers[channel];
   buffer.push(...lines);
   if (buffer.length > MAX_LINES) {

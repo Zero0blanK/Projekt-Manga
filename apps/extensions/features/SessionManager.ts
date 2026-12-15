@@ -67,6 +67,7 @@ export class SessionManager {
   private storagePath: string;
   private loaded: boolean = false;
   private autosaveTimer: NodeJS.Timeout | null = null;
+  private saveQueue: Promise<void> = Promise.resolve();
 
   constructor(config: SessionConfig) {
     this.config = config;
@@ -209,25 +210,26 @@ export class SessionManager {
     }
   }
 
-  rotateSession(proxyUrl: string | null): Session {
+  rotateSession(proxyUrl: string | null, newFingerprint?: BrowserFingerprint): Session {
     const key = this.getSessionKey(proxyUrl);
     const oldSession = this.sessions.get(key);
 
-    const fingerprint = oldSession?.fingerprint || {
-      userAgent: 'Mozilla/5.0',
-      platform: 'Win32',
-      viewport: { width: 1920, height: 1080 },
-      deviceMemory: 8,
-      hardwareConcurrency: 8,
-      maxTouchPoints: 0,
-      timezone: 'America/New_York',
-      language: 'en-US',
-      languages: ['en-US', 'en'],
-      colorDepth: 24,
-      pixelRatio: 1,
-      webglVendor: 'Google Inc.',
-      webglRenderer: 'ANGLE',
-    };
+    const fingerprint = newFingerprint ??
+      oldSession?.fingerprint ?? {
+        userAgent: 'Mozilla/5.0',
+        platform: 'Win32',
+        viewport: { width: 1920, height: 1080 },
+        deviceMemory: 8,
+        hardwareConcurrency: 8,
+        maxTouchPoints: 0,
+        timezone: 'America/New_York',
+        language: 'en-US',
+        languages: ['en-US', 'en'],
+        colorDepth: 24,
+        pixelRatio: 1,
+        webglVendor: 'Google Inc.',
+        webglRenderer: 'ANGLE',
+      };
 
     return this.createSession(proxyUrl, fingerprint);
   }
@@ -237,18 +239,31 @@ export class SessionManager {
       return;
     }
 
-    this.ensureStorageDirectory();
+    const run = async (): Promise<void> => {
+      this.ensureStorageDirectory();
 
-    const sessionsArray = Array.from(this.sessions.entries()).map(([key, session]) => ({
-      key,
-      session: { ...session, proxyUrl: session.proxyUrl && redactProxyUrl(session.proxyUrl) },
-    }));
+      const sessionsArray = Array.from(this.sessions.entries()).map(([key, session]) => ({
+        key,
+        session: { ...session, proxyUrl: session.proxyUrl && redactProxyUrl(session.proxyUrl) },
+      }));
 
-    // Atomic write with 0600 permissions since cookies are credentials.
-    const filePath = path.join(this.storagePath, 'sessions.json');
-    const temporary = `${filePath}.${process.pid}.tmp`;
-    await fs.promises.writeFile(temporary, JSON.stringify(sessionsArray, null, 2), { mode: 0o600 });
-    await fs.promises.rename(temporary, filePath);
+      // Atomic write with 0600 permissions since cookies are credentials.
+      const filePath = path.join(this.storagePath, 'sessions.json');
+      const temporary = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+      try {
+        await fs.promises.writeFile(temporary, JSON.stringify(sessionsArray, null, 2), {
+          mode: 0o600,
+        });
+        await fs.promises.rename(temporary, filePath);
+      } catch (error) {
+        await fs.promises.unlink(temporary).catch(() => undefined);
+        throw error;
+      }
+    };
+
+    const next = this.saveQueue.then(run, run);
+    this.saveQueue = next.catch(() => undefined);
+    return next;
   }
 
   async loadFromStorage(): Promise<void> {

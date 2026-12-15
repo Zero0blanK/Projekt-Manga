@@ -127,10 +127,15 @@ function unbracketHost(hostname: string): string {
   return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
 }
 
+function isLocalhostName(rawHostname: string): boolean {
+  const host = unbracketHost(rawHostname).trim().toLowerCase();
+  return host === 'localhost' || host.endsWith('.localhost');
+}
+
 /** Synchronous check for axios `beforeRedirect` to reject private/reserved IP literals. */
 export function isDisallowedRedirectHost(rawHostname: string): boolean {
-  const hostname = unbracketHost(rawHostname);
-  return net.isIP(hostname) ? isPrivateOrReservedIp(hostname) : hostname === 'localhost';
+  const hostname = unbracketHost(rawHostname).trim();
+  return net.isIP(hostname) ? isPrivateOrReservedIp(hostname) : isLocalhostName(hostname);
 }
 
 /**
@@ -160,9 +165,9 @@ export const guardedLookup: net.LookupFunction = (hostname, options, callback) =
 
 function assertConnectHostPublic(options: { host?: string; hostname?: string }): void {
   const raw = options.host ?? options.hostname ?? '';
-  const host = unbracketHost(String(raw));
+  const host = unbracketHost(String(raw)).trim();
   if (!host) return;
-  if (host === 'localhost' || host.endsWith('.localhost')) {
+  if (isLocalhostName(host)) {
     throw new UnsafeUrlError(`Refusing to connect to ${host}`);
   }
   if (net.isIP(host) && isPrivateOrReservedIp(host)) {
@@ -227,8 +232,8 @@ export async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
     throw new UnsafeUrlError('Unsupported URL protocol');
   }
 
-  const hostname = unbracketHost(parsed.hostname);
-  if (hostname === 'localhost') {
+  const hostname = unbracketHost(parsed.hostname).trim();
+  if (isLocalhostName(hostname)) {
     throw new UnsafeUrlError('URL resolves to a disallowed address');
   }
 

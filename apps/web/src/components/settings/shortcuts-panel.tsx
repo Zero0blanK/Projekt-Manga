@@ -14,10 +14,16 @@ import { READER_DOUBLE_CLICK_ZOOM, READER_WHEEL_ACTION, WHEEL_ACTIONS } from '@/
  * app menu (`apps/desktop/src/main/app-menu.ts`) and, for the reader, the bindings in
  * `lib/reader-keys.ts`, which this panel reads so a rebound key shows here too.
  */
-const GROUPS: Array<{ title: string; note?: string; rows: Array<[string, string[]]> }> = [
+const GROUPS: Array<{
+  title: string;
+  note?: string;
+  sequential?: boolean;
+  rows: Array<[string, string[]]>;
+}> = [
   {
     title: 'Navigation',
     note: 'Press G, then the letter',
+    sequential: true,
     rows: [
       ['Library', ['G', 'L']],
       ['Discover', ['G', 'D']],
@@ -51,12 +57,12 @@ const GROUPS: Array<{ title: string; note?: string; rows: Array<[string, string[
   },
 ];
 
-function Keys({ keys }: { keys: string[] }) {
+function Keys({ keys, joiner = '+' }: { keys: string[]; joiner?: '+' | 'then' }) {
   return (
     <span className="flex items-center gap-1">
       {keys.map((k, i) => (
         <span key={`${k}-${i}`} className="flex items-center gap-1">
-          {i > 0 && <span className="text-xs text-muted-foreground">then</span>}
+          {i > 0 && <span className="text-xs text-muted-foreground">{joiner}</span>}
           <kbd className="rounded-md border border-border/80 bg-background px-2 py-1 font-mono text-[11px] text-muted-foreground">
             {k}
           </kbd>
@@ -104,7 +110,10 @@ export function ShortcutsPanel() {
                 className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
               >
                 <span className="text-sm text-foreground">{label}</span>
-                <Keys keys={keys.map((k) => (k === 'Mod' ? modifier : k))} />
+                <Keys
+                  keys={keys.map((k) => (k === 'Mod' ? modifier : k))}
+                  joiner={group.sequential ? 'then' : '+'}
+                />
               </div>
             ))}
           </div>

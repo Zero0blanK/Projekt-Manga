@@ -95,7 +95,8 @@ export class DownloadPathPolicy {
         return (
           samePath(allowedRoot, approved) &&
           isContained(allowedRoot, canonicalRoot) &&
-          isContained(allowedRoot, canonicalCandidate)
+          isContained(allowedRoot, canonicalCandidate) &&
+          isContained(canonicalRoot, canonicalCandidate)
         );
       } catch {
         return false;

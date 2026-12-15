@@ -43,22 +43,30 @@ export function BookmarksPageClient() {
   const [sort, setSort] = useState<(typeof sorts)[number]['value']>('recent');
   const [kindFilter, setKindFilter] = useState<KindFilter>('all');
 
+  const libraryById = useMemo(
+    () => new Map(library.map((item) => [item.id, item] as const)),
+    [library],
+  );
+
   const allBookmarked = useMemo(() => {
     // Bookmark order is most-recently-toggled-on last; reverse for "recently added" first.
     const list = bookmarks
-      .map((id) => library.find((m) => m.id === id))
+      .map((id) => libraryById.get(id))
       .filter((m): m is NonNullable<typeof m> => Boolean(m));
     if (sort === 'title') return [...list].sort((a, b) => a.title.localeCompare(b.title));
     if (sort === 'rating') return [...list].sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
     return [...list].reverse();
-  }, [bookmarks, library, sort]);
+  }, [bookmarks, libraryById, sort]);
 
   const presentKinds = useMemo(
     () => CONTENT_KIND_VALUES.filter((k) => allBookmarked.some((item) => kindOf(item) === k)),
     [allBookmarked],
   );
   const showKindTabs = presentKinds.length > 1;
-  const effectiveKind: KindFilter = showKindTabs ? kindFilter : 'all';
+  const effectiveKind: KindFilter =
+    showKindTabs && (kindFilter === 'all' || presentKinds.includes(kindFilter))
+      ? kindFilter
+      : 'all';
 
   const kindTabs = useMemo<SegmentedTabOption<KindFilter>[]>(
     () => [

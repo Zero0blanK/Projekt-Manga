@@ -122,38 +122,61 @@ const mergeIncoming = async (
     updated_at: Date;
   },
 ) => {
-  const existing = await prisma.user_chapter_state.findUnique({
-    where: { user_id_chapter_id: { user_id, chapter_id } },
-  });
-  if (!existing) {
-    return await prisma.user_chapter_state.create({
+  const apply = async () => {
+    const existing = await prisma.user_chapter_state.findUnique({
+      where: { user_id_chapter_id: { user_id, chapter_id } },
+    });
+    if (!existing) {
+      return await prisma.user_chapter_state.create({
+        data: {
+          user_id,
+          chapter_id,
+          is_read: incoming.is_read,
+          is_bookmark: incoming.is_bookmark,
+          last_page_read: incoming.last_page_read,
+          edited_at: incoming.updated_at,
+          ...(incoming.last_position_sec !== undefined
+            ? { last_position_sec: incoming.last_position_sec }
+            : {}),
+        },
+      });
+    }
+
+    const existingEditTime = existing.edited_at ?? existing.updated_at;
+    const merged = mergePushedReadingProgress(
+      { ...existing, updated_at: existingEditTime },
+      incoming,
+    );
+    const newerEditAt =
+      incoming.updated_at.getTime() > existingEditTime.getTime()
+        ? incoming.updated_at
+        : existingEditTime;
+
+    return await prisma.user_chapter_state.update({
+      where: { user_id_chapter_id: { user_id, chapter_id } },
       data: {
-        user_id,
-        chapter_id,
-        is_read: incoming.is_read,
-        is_bookmark: incoming.is_bookmark,
-        last_page_read: incoming.last_page_read,
+        ...merged,
+        edited_at: newerEditAt,
         ...(incoming.last_position_sec !== undefined
-          ? { last_position_sec: incoming.last_position_sec }
+          ? {
+              last_position_sec: Math.max(
+                existing.last_position_sec ?? 0,
+                incoming.last_position_sec,
+              ),
+            }
           : {}),
       },
     });
-  }
+  };
 
-  return await prisma.user_chapter_state.update({
-    where: { user_id_chapter_id: { user_id, chapter_id } },
-    data: {
-      ...mergePushedReadingProgress(existing, incoming),
-      ...(incoming.last_position_sec !== undefined
-        ? {
-            last_position_sec: Math.max(
-              existing.last_position_sec ?? 0,
-              incoming.last_position_sec,
-            ),
-          }
-        : {}),
-    },
-  });
+  try {
+    return await apply();
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code === 'P2002') {
+      return await apply();
+    }
+    throw error;
+  }
 };
 
 const claimFromAnonymous = async (

@@ -4,11 +4,7 @@ import { rateLimitBody } from '../utils/responseHandlers.js';
 import trackerController from '../controllers/tracker.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
-import {
-  trackerSearchQuerySchema,
-  linkTrackerBodySchema,
-  connectTrackerBodySchema,
-} from '@projekt-manga/schemas';
+import { trackerSearchQuerySchema, connectTrackerBodySchema } from '@projekt-manga/schemas';
 
 const router = express.Router();
 
@@ -27,7 +23,7 @@ router.get('/', requireAuth, trackerController.listConnected);
 // Declared before the /:tracker routes so "sync" is never read as a tracker name.
 router.post('/sync', requireAuth, trackerController.syncNow);
 router.get('/available', requireAuth, trackerController.listAvailable);
-router.get('/:tracker/authorize', requireAuth, trackerController.getAuthorizeUrl);
+router.get('/:tracker/authorize', requireAuth, connectRateLimit, trackerController.getAuthorizeUrl);
 // No requireAuth on purpose: this is a full-page redirect from the tracker's site, so an
 // unauthenticated user must be redirected rather than shown a bare 401. The handler
 // checks req.user itself.

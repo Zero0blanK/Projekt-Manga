@@ -242,17 +242,19 @@ export function AppearancePanel() {
                 />
               ))}
             </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-              <span className={customAccent ? 'text-primary' : ''}>Custom</span>
-              <input
-                type="color"
-                value={accent}
-                onChange={(e) => actions.setSetting('accent', e.target.value)}
-                aria-label="Custom accent color"
-                className={`h-6 w-10 cursor-pointer rounded border bg-transparent ${
-                  customAccent ? 'border-primary' : 'border-border/60'
-                }`}
-              />
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <label className="flex cursor-pointer items-center gap-2">
+                <span className={customAccent ? 'text-primary' : ''}>Custom</span>
+                <input
+                  type="color"
+                  value={accent}
+                  onChange={(e) => actions.setSetting('accent', e.target.value)}
+                  aria-label="Custom accent color"
+                  className={`h-6 w-10 cursor-pointer rounded border bg-transparent ${
+                    customAccent ? 'border-primary' : 'border-border/60'
+                  }`}
+                />
+              </label>
               <button
                 type="button"
                 onClick={() => actions.setSetting('accent', '')}
@@ -260,7 +262,7 @@ export function AppearancePanel() {
               >
                 Reset
               </button>
-            </label>
+            </div>
           </div>
         </Field>
       </Panel>

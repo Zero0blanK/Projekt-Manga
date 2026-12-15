@@ -36,6 +36,48 @@ import { detectFfmpeg } from '../services/episodeDownload.service.js';
 export const MAX_MEDIA_TEXT_BYTES = 4 * 1024 * 1024;
 /** Maximum MPEG-TS / ADTS HLS segment buffered in memory for compat audio transcoding. */
 const MAX_COMPAT_TS_BYTES = 64 * 1024 * 1024;
+/** Caps concurrent 64 MiB compat-mode segment buffers in heap to prevent OOM under burst load. */
+const MAX_CONCURRENT_COMPAT_BUFFERS = 4;
+const MAX_COMPAT_BUFFER_WAITERS = 16;
+const COMPAT_BUFFER_WAIT_MS = 10_000;
+let activeCompatBuffers = 0;
+const compatBufferWaiters: Array<{ grant: () => void; cancel: () => void }> = [];
+
+async function acquireCompatBufferSlot(signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted) return false;
+  if (activeCompatBuffers < MAX_CONCURRENT_COMPAT_BUFFERS) {
+    activeCompatBuffers++;
+    return true;
+  }
+  if (compatBufferWaiters.length >= MAX_COMPAT_BUFFER_WAITERS) return false;
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (acquired: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      const idx = compatBufferWaiters.indexOf(waiter);
+      if (idx !== -1) compatBufferWaiters.splice(idx, 1);
+      resolve(acquired);
+    };
+    const waiter = { grant: () => finish(true), cancel: () => finish(false) };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(() => finish(false), COMPAT_BUFFER_WAIT_MS);
+    timer.unref?.();
+    signal.addEventListener('abort', onAbort, { once: true });
+    compatBufferWaiters.push(waiter);
+  });
+}
+
+function releaseCompatBufferSlot(): void {
+  const next = compatBufferWaiters.shift();
+  if (next) {
+    next.grant();
+    return;
+  }
+  activeCompatBuffers = Math.max(0, activeCompatBuffers - 1);
+}
 /** Bounded cache of 16-byte AES-128 HLS decryption keys for compat audio mode. */
 const AES_KEY_CACHE_TTL_MS = 5 * 60_000;
 const MAX_AES_KEY_CACHE_ENTRIES = 64;
@@ -401,76 +443,90 @@ export const proxyMedia = async (req: Request, res: Response, next: NextFunction
       const isAdts = !hasAes128 && !isTs && (isAdtsAacBuffer(prefixBuf) || isAacMimeType(safeType));
 
       if (hasAes128 || isTs || isAdts) {
-        let whole: Buffer | null;
-        try {
-          whole = await readWhole(prefix, iterator, MAX_COMPAT_TS_BYTES);
-        } catch {
+        if (!(await acquireCompatBufferSlot(abortController.signal))) {
           destroyUpstream();
           if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
-          return HTTPErrorResponse(res, 502, 'The video host closed the connection early');
-        }
-        if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
-          destroyUpstream();
-          return;
-        }
-        if (!whole) {
-          destroyUpstream();
-          return HTTPErrorResponse(res, 413, 'The video segment is too large to transcode');
-        }
-
-        let payload = whole;
-        if (hasAes128 && ticket.aesKeyUrl && ticket.aesIvHex) {
-          const key = await fetchAes128Key(
-            ticket.aesKeyUrl,
-            ticket.sourceId,
-            ticket.headers,
-            abortController.signal,
+          return HTTPErrorResponse(
+            res,
+            503,
+            'Audio compatibility transcoding is busy — please retry shortly',
           );
+        }
+        try {
+          let whole: Buffer | null;
+          try {
+            whole = await readWhole(prefix, iterator, MAX_COMPAT_TS_BYTES);
+          } catch {
+            destroyUpstream();
+            if (abortController.signal.aborted || res.destroyed || res.writableEnded) return;
+            return HTTPErrorResponse(res, 502, 'The video host closed the connection early');
+          }
           if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
             destroyUpstream();
             return;
           }
-          if (!key) {
+          if (!whole) {
             destroyUpstream();
-            return HTTPErrorResponse(res, 502, 'The video decryption key could not be fetched');
+            return HTTPErrorResponse(res, 413, 'The video segment is too large to transcode');
           }
-          const decrypted = decryptAes128Cbc(whole, key, ticket.aesIvHex);
-          if (!decrypted) {
+
+          let payload = whole;
+          if (hasAes128 && ticket.aesKeyUrl && ticket.aesIvHex) {
+            const key = await fetchAes128Key(
+              ticket.aesKeyUrl,
+              ticket.sourceId,
+              ticket.headers,
+              abortController.signal,
+            );
+            if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
+              destroyUpstream();
+              return;
+            }
+            if (!key) {
+              destroyUpstream();
+              return HTTPErrorResponse(res, 502, 'The video decryption key could not be fetched');
+            }
+            const decrypted = decryptAes128Cbc(whole, key, ticket.aesIvHex);
+            if (!decrypted) {
+              destroyUpstream();
+              return HTTPErrorResponse(res, 502, 'The video segment could not be decrypted');
+            }
+            payload = decrypted;
+          }
+
+          const payloadIsTs = isMpegTsBuffer(payload);
+          const payloadIsAdts =
+            !payloadIsTs && (isAdtsAacBuffer(payload) || isAacMimeType(safeType));
+
+          let transcoded: Buffer | null = null;
+          let transcodedContentType = safeType;
+          if (payloadIsTs) {
+            transcoded = await transcodeTsSegmentAudioToMp3(payload, abortController.signal);
+            transcodedContentType = 'video/mp2t';
+          } else if (payloadIsAdts) {
+            transcoded = await transcodeAudioSegmentToMp3(payload, abortController.signal);
+            transcodedContentType = 'audio/mpeg';
+          }
+
+          if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
             destroyUpstream();
-            return HTTPErrorResponse(res, 502, 'The video segment could not be decrypted');
+            return;
           }
-          payload = decrypted;
-        }
-
-        const payloadIsTs = isMpegTsBuffer(payload);
-        const payloadIsAdts = !payloadIsTs && (isAdtsAacBuffer(payload) || isAacMimeType(safeType));
-
-        let transcoded: Buffer | null = null;
-        let transcodedContentType = safeType;
-        if (payloadIsTs) {
-          transcoded = await transcodeTsSegmentAudioToMp3(payload, abortController.signal);
-          transcodedContentType = 'video/mp2t';
-        } else if (payloadIsAdts) {
-          transcoded = await transcodeAudioSegmentToMp3(payload, abortController.signal);
-          transcodedContentType = 'audio/mpeg';
-        }
-
-        if (abortController.signal.aborted || res.destroyed || res.writableEnded) {
           destroyUpstream();
-          return;
-        }
-        destroyUpstream();
-        res.setHeader('Cache-Control', 'private, max-age=3600');
-        if (transcoded !== null) {
+          res.setHeader('Cache-Control', 'private, max-age=3600');
+          if (transcoded !== null) {
+            res.status(200);
+            res.setHeader('Content-Type', transcodedContentType);
+            res.setHeader('Content-Length', String(transcoded.length));
+            return res.send(transcoded);
+          }
           res.status(200);
-          res.setHeader('Content-Type', transcodedContentType);
-          res.setHeader('Content-Length', String(transcoded.length));
-          return res.send(transcoded);
+          res.setHeader('Content-Type', payloadIsTs ? 'video/mp2t' : safeType);
+          res.setHeader('Content-Length', String(payload.length));
+          return res.send(payload);
+        } finally {
+          releaseCompatBufferSlot();
         }
-        res.status(200);
-        res.setHeader('Content-Type', payloadIsTs ? 'video/mp2t' : safeType);
-        res.setHeader('Content-Length', String(payload.length));
-        return res.send(payload);
       }
 
       // Only pipe complete standalone video containers (MP4 with `ftyp`, MKV/WebM EBML, or

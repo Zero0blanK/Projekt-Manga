@@ -1,9 +1,16 @@
 'use client';
 
 import { useCallback, useEffect, useRef } from 'react';
-import { addHistory, saveEpisodePosition } from '@projekt-manga/api-client';
+import {
+  addHistory,
+  buildApiUrl,
+  saveEpisodePosition,
+  usesLocalFirstDataSync,
+} from '@projekt-manga/api-client';
 import { isSourceIncognito } from '@/lib/incognito';
+import { hasPendingProgress } from '@/lib/progress-outbox';
 import { invalidateSavedReadingProgress } from '@/lib/query-client';
+import { queueReaderProgressBeacons } from '@/lib/reader-progress-beacon';
 import { reportError } from '@/lib/report-error';
 import { useReadingClock } from '@/lib/use-reading-clock';
 
@@ -28,10 +35,6 @@ export type EpisodeTarget = {
  *
  * Returns `report(position, duration, now?)`: the player calls it on every time update and
  * passes `now` for the moments that must save straight away.
- *
- * shortcut: a closing tab saves through a normal request, not a beacon; the progress
- * outbox keeps it when that fails, but a request killed mid-flight is lost. Use
- * queueReaderProgressBeacons as the reader does if that loses positions in practice.
  */
 export function useEpisodeProgress(target: EpisodeTarget | null) {
   const targetRef = useRef(target);
@@ -40,7 +43,7 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
   const takeElapsed = useReadingClock();
 
   const flush = useCallback(
-    (episodeOverride?: EpisodeTarget | null) => {
+    (episodeOverride?: EpisodeTarget | null, useBeacon = false) => {
       const episode = episodeOverride !== undefined ? episodeOverride : targetRef.current;
       const at = latest.current;
       if (!episode || !at) return;
@@ -48,13 +51,16 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
       lastSaved.current = Date.now();
       const time_read = takeElapsed();
       if (isSourceIncognito(episode.source)) return;
-      saveEpisodePosition(episode.mangaSlug, episode.sourceChapterKey, at.position, at.duration, {
+
+      const position = Math.max(0, Math.trunc(at.position));
+      const duration = at.duration && at.duration > 0 ? Math.trunc(at.duration) : undefined;
+      const positionBody = {
         source: episode.source,
         chapter_number: episode.chapterNumber,
-      })
-        .then(invalidateSavedReadingProgress)
-        .catch((error) => reportError(error, SAVE_FAILED));
-      addHistory({
+        position_sec: position,
+        duration_sec: duration,
+      };
+      const historyBody = {
         source: episode.source,
         manga_slug: episode.mangaSlug,
         manga_id: episode.mangaId,
@@ -62,7 +68,50 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
         source_chapter_key: episode.sourceChapterKey,
         pages_read: 0,
         time_read,
-      }).catch((error) => reportError(error, SAVE_FAILED));
+      };
+
+      const savePos = () =>
+        saveEpisodePosition(episode.mangaSlug, episode.sourceChapterKey, at.position, at.duration, {
+          source: episode.source,
+          chapter_number: episode.chapterNumber,
+        })
+          .then(invalidateSavedReadingProgress)
+          .catch((error) => reportError(error, SAVE_FAILED));
+      const saveHist = () =>
+        addHistory(historyBody).catch((error) => reportError(error, SAVE_FAILED));
+
+      if (
+        useBeacon &&
+        typeof buildApiUrl === 'function' &&
+        typeof usesLocalFirstDataSync === 'function' &&
+        !usesLocalFirstDataSync() &&
+        (typeof navigator === 'undefined' || navigator.onLine) &&
+        !hasPendingProgress()
+      ) {
+        const positionUrl = buildApiUrl(
+          `/chapter/${encodeURIComponent(episode.mangaSlug)}/${encodeURIComponent(episode.sourceChapterKey)}/position`,
+        );
+        const historyUrl = buildApiUrl('/history/add');
+        const queued = queueReaderProgressBeacons(
+          positionUrl,
+          positionBody,
+          historyUrl,
+          historyBody,
+        );
+        if (queued?.progressQueued || queued?.historyQueued) invalidateSavedReadingProgress();
+        if (queued?.progressQueued && queued.historyQueued) return;
+        if (queued?.progressQueued) {
+          void saveHist();
+          return;
+        }
+        if (queued?.historyQueued) {
+          void savePos();
+          return;
+        }
+      }
+
+      void savePos();
+      void saveHist();
     },
     [takeElapsed],
   );
@@ -96,9 +145,9 @@ export function useEpisodeProgress(target: EpisodeTarget | null) {
 
   useEffect(() => {
     const onHide = () => {
-      if (document.visibilityState === 'hidden') flush();
+      if (document.visibilityState === 'hidden') flush(undefined, true);
     };
-    const onPageHide = () => flush();
+    const onPageHide = () => flush(undefined, true);
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('pagehide', onPageHide);
     return () => {

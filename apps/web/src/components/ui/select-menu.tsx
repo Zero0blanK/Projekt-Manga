@@ -1,12 +1,13 @@
 'use client';
 
-import { Fragment } from 'react';
+import { Fragment, useId } from 'react';
 import { ChevronDown } from 'lucide-react';
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -25,6 +26,7 @@ export function SelectMenu({
   options,
   onChange,
   label,
+  ariaLabelledBy,
   placeholder = '',
   id,
   disabled = false,
@@ -35,6 +37,8 @@ export function SelectMenu({
   onChange: (value: string) => void;
   /** Its name for screen readers, when nothing on the page labels it. */
   label?: string;
+  /** Id of an external visible label (e.g. a settings Field label). */
+  ariaLabelledBy?: string;
   /** Shown while `value` matches none of the options. */
   placeholder?: string;
   id?: string;
@@ -46,6 +50,7 @@ export function SelectMenu({
   const choices = options.filter(
     (option, index) => options.findIndex((other) => other.value === option.value) === index,
   );
+  const valueId = useId();
   const shown = choices.find((option) => option.value === value)?.label ?? placeholder;
   return (
     <DropdownMenu modal={false}>
@@ -53,12 +58,17 @@ export function SelectMenu({
         id={id}
         disabled={disabled}
         aria-label={label ? `${label}: ${shown}` : undefined}
+        aria-labelledby={
+          label ? undefined : ariaLabelledBy ? `${ariaLabelledBy} ${valueId}` : undefined
+        }
         className={cn(
           'flex h-8 min-w-40 items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60 disabled:opacity-50',
           className,
         )}
       >
-        <span className="truncate">{shown}</span>
+        <span id={valueId} className="truncate">
+          {shown}
+        </span>
         <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-50" />
       </DropdownMenuTrigger>
       {/* Level with its button and at least as wide, whatever width the button is given; a
@@ -67,27 +77,28 @@ export function SelectMenu({
         align="start"
         className="max-h-72 min-w-(--radix-dropdown-menu-trigger-width)"
       >
-        {choices.map((option, index) => {
-          const prevGroup = index > 0 ? choices[index - 1]?.group : undefined;
-          const groupChanged = option.group !== prevGroup;
-          return (
-            <Fragment key={option.value}>
-              {index > 0 && groupChanged && <DropdownMenuSeparator />}
-              {groupChanged && option.group && (
-                <DropdownMenuLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
-                  {option.group}
-                </DropdownMenuLabel>
-              )}
-              <DropdownMenuItem
-                aria-current={option.value === value ? 'true' : undefined}
-                onSelect={() => onChange(option.value)}
-                className={`text-xs ${option.value === value ? 'text-primary' : ''}`}
-              >
-                {option.label}
-              </DropdownMenuItem>
-            </Fragment>
-          );
-        })}
+        <DropdownMenuRadioGroup value={value} onValueChange={onChange}>
+          {choices.map((option, index) => {
+            const prevGroup = index > 0 ? choices[index - 1]?.group : undefined;
+            const groupChanged = option.group !== prevGroup;
+            return (
+              <Fragment key={option.value}>
+                {index > 0 && groupChanged && <DropdownMenuSeparator />}
+                {groupChanged && option.group && (
+                  <DropdownMenuLabel className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                    {option.group}
+                  </DropdownMenuLabel>
+                )}
+                <DropdownMenuRadioItem
+                  value={option.value}
+                  className={`text-xs ${option.value === value ? 'text-primary' : ''}`}
+                >
+                  {option.label}
+                </DropdownMenuRadioItem>
+              </Fragment>
+            );
+          })}
+        </DropdownMenuRadioGroup>
       </DropdownMenuContent>
     </DropdownMenu>
   );

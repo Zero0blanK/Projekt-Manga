@@ -23,11 +23,11 @@ import { getUserAgentManager } from '../features/UserAgentManager.js';
 
 type AgentCtor = new (proxyUrl: string) => Agent;
 
-const dynamicImport = <T>(specifier: string): Promise<T> =>
-  new Function('s', 'return import(s)')(specifier) as Promise<T>;
+const dynamicImport = <T>(specifier: string): Promise<T> => import(specifier) as Promise<T>;
 const proxyAgentCache = new Map<string, Agent>();
-type ExtendedAxiosRequestConfig = InternalAxiosRequestConfig & {
+export type ExtendedAxiosRequestConfig = InternalAxiosRequestConfig & {
   _antiDetectionContext?: AntiDetectionContext;
+  _antiDetectionReported?: boolean;
   _proxyUrl?: string | null;
   _requestStartedAt?: number;
 };
@@ -133,7 +133,7 @@ export const defaultAxiosConfig: AxiosRequestConfig = {
   validateStatus: (status) => status >= 200 && status < 300,
 };
 
-async function createProxyAgent(proxy: ProxyConfig): Promise<Agent | null> {
+export async function createProxyAgent(proxy: ProxyConfig): Promise<Agent | null> {
   const cachedAgent = proxyAgentCache.get(proxy.url);
   if (cachedAgent) {
     return cachedAgent;
@@ -441,20 +441,27 @@ export function addAntiDetectionInterceptor(instance: AxiosInstance): AxiosInsta
       return config;
     }
 
-    const context = await orchestrator.getContext();
+    const context = config._antiDetectionContext ?? (await orchestrator.getContext());
 
     if (context.proxy) {
-      const agent = await createProxyAgent(context.proxy);
-      if (agent) {
-        config.httpAgent = agent;
-        config.httpsAgent = agent;
+      const existingAgent =
+        config._proxyUrl === context.proxy.url && config.httpAgent && config.httpsAgent;
+      if (!existingAgent) {
+        const agent = await createProxyAgent(context.proxy);
+        if (agent) {
+          config.httpAgent = agent;
+          config.httpsAgent = agent;
+          config._proxyUrl = context.proxy.url;
+        }
       }
     }
 
     config.headers = config.headers || {};
     config.headers['User-Agent'] = context.fingerprint.userAgent;
     config._antiDetectionContext = context;
-    config._proxyUrl = context.proxy?.url || null;
+    if (!context.proxy) {
+      config._proxyUrl = null;
+    }
     config._requestStartedAt = Date.now();
 
     return config;
@@ -476,9 +483,13 @@ export function addAntiDetectionInterceptor(instance: AxiosInstance): AxiosInsta
         : 0;
 
       if (requestContext) {
+        const usedExpectedProxy =
+          !requestContext.proxy || requestConfig._proxyUrl === requestContext.proxy.url;
         if (orchestrator.isBanResponse(data, response.status)) {
+          requestConfig._antiDetectionReported = true;
           orchestrator.reportBan(requestContext, 'axios_soft_ban');
-        } else {
+        } else if (usedExpectedProxy) {
+          requestConfig._antiDetectionReported = true;
           orchestrator.reportSuccess(requestContext, responseTimeMs);
         }
       }
@@ -490,16 +501,20 @@ export function addAntiDetectionInterceptor(instance: AxiosInstance): AxiosInsta
         return Promise.reject(error);
       }
 
-      const requestContext = (error.config as ExtendedAxiosRequestConfig | undefined)
-        ?._antiDetectionContext;
+      const requestConfig = error.config as ExtendedAxiosRequestConfig | undefined;
+      const requestContext = requestConfig?._antiDetectionContext;
 
-      if (requestContext) {
+      if (requestContext && requestConfig) {
+        const usedExpectedProxy =
+          !requestContext.proxy || requestConfig._proxyUrl === requestContext.proxy.url;
         if (error.response?.status === 403 || error.response?.status === 429) {
+          requestConfig._antiDetectionReported = true;
           orchestrator.reportBan(
             requestContext,
             error.response.status === 429 ? 'rate_limit' : 'forbidden',
           );
-        } else {
+        } else if (usedExpectedProxy) {
+          requestConfig._antiDetectionReported = true;
           orchestrator.reportFailure(requestContext, error);
         }
       }

@@ -186,7 +186,7 @@ describe('Settings › Extensions › Extension engine', () => {
     await user.click(await screen.findByRole('checkbox', { name: 'Start with the server' }));
     expect(api.saveExtensionEngineSettings).toHaveBeenCalledWith({ start_with_server: false });
     await user.click(screen.getByRole('button', { name: /Memory limit/ }));
-    await user.click(await screen.findByRole('menuitem', { name: '1024 MB' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: '1024 MB' }));
     expect(api.saveExtensionEngineSettings).toHaveBeenLastCalledWith({ memory_mb: 1024 });
   });
 

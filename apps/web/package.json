@@ -12,9 +12,11 @@
     "format": "prettier --write . --ignore-path ../../.prettierignore",
     "pretypecheck": "npm run build:shared --prefix ../..",
     "typecheck": "tsc --noEmit",
+    "typecheck:only": "tsc --noEmit",
     "pretest": "npm run build:shared --prefix ../..",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@fontsource-variable/dm-sans": "^5.3.0",

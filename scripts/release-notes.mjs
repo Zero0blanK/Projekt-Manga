@@ -34,7 +34,14 @@ export function renderNotes(release, previousVersion, files) {
   const { version } = release;
   const installer = `Projekt-Manga-Setup-${version}.exe`;
   const appImage = `Projekt-Manga-${version}.AppImage`;
-  const hash = files.find((file) => file.name === installer).sha256;
+  const installerFile = files.find((file) => file.name === installer);
+  if (!installerFile) {
+    const found = files.map((file) => file.name).join(', ') || '(none)';
+    throw new Error(
+      `Expected Windows installer "${installer}" in release files, but found: ${found}`,
+    );
+  }
+  const hash = installerFile.sha256;
   const linux = files.find((file) => file.name === appImage);
   const rows = files.map((file) => {
     const label =

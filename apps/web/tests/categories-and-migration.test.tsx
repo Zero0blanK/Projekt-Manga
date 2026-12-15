@@ -144,7 +144,7 @@ describe('Settings › Library & SyncPanel categories visibility', () => {
 
     // Rename a default shelf ("On Hold" -> "Paused")
     const onHoldRow = within(categoriesSection).getByText('On Hold').closest('div')!.parentElement!;
-    await user.click(within(onHoldRow).getByRole('button', { name: 'Edit' }));
+    await user.click(within(onHoldRow).getByRole('button', { name: 'Edit On Hold' }));
     const renameDialog = await screen.findByRole('dialog', { name: 'Rename shelf' });
     const renameInput = within(renameDialog).getByRole('textbox');
     await user.clear(renameInput);
@@ -156,7 +156,7 @@ describe('Settings › Library & SyncPanel categories visibility', () => {
     const droppedRow = within(categoriesSection)
       .getByText('Dropped')
       .closest('div')!.parentElement!;
-    await user.click(within(droppedRow).getByRole('button', { name: 'Delete' }));
+    await user.click(within(droppedRow).getByRole('button', { name: 'Delete Dropped' }));
     const deleteDialog = await screen.findByRole('alertdialog', { name: 'Delete "Dropped"?' });
     await user.click(within(deleteDialog).getByRole('button', { name: 'Delete' }));
     expect(hiddenShelvesForKind('manga', getAppState().settings)).toContain('dropped');
@@ -225,8 +225,8 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
     );
 
     await user.click(screen.getByLabelText('Move titles to'));
-    expect(screen.queryByRole('menuitem', { name: 'Library (no shelf)' })).toBeNull();
-    await user.click(await screen.findByRole('menuitem', { name: 'Completed' }));
+    expect(screen.queryByRole('menuitemradio', { name: 'Library (no shelf)' })).toBeNull();
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Completed' }));
     await user.click(screen.getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
@@ -254,7 +254,7 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
     );
 
     await user.click(screen.getByLabelText('Move titles to'));
-    await user.click(await screen.findByRole('menuitem', { name: 'Keepers' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Keepers' }));
     await user.click(screen.getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onDeleted).toHaveBeenCalledOnce());
@@ -329,7 +329,7 @@ describe('CategoryDeleteDialog & FilterPills migration flow', () => {
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete "Backlog"?' });
     expect(within(dialog).getByText(/1 title is currently in “Backlog”/)).toBeInTheDocument();
     await user.click(within(dialog).getByLabelText('Move titles to'));
-    await user.click(await screen.findByRole('menuitem', { name: 'Reading' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Reading' }));
     await user.click(within(dialog).getByRole('button', { name: 'Migrate & delete' }));
 
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('all'));

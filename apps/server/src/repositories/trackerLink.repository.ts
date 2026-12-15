@@ -4,6 +4,13 @@ const getForUserAndManga = async (user_id: string, manga_id: string) => {
   return await prisma.tracker_link.findMany({ where: { user_id, manga_id } });
 };
 
+const getForUserAndMangas = async (user_id: string, manga_ids: string[]) => {
+  if (manga_ids.length === 0) return [];
+  return await prisma.tracker_link.findMany({
+    where: { user_id, manga_id: { in: manga_ids } },
+  });
+};
+
 const getEnabledForUserAndManga = async (user_id: string, manga_id: string) => {
   return await prisma.tracker_link.findMany({ where: { user_id, manga_id, sync_enabled: true } });
 };
@@ -47,6 +54,7 @@ const getEnabledForUser = async (user_id: string) => {
 
 const trackerLinkRepository = {
   getForUserAndManga,
+  getForUserAndMangas,
   getEnabledForUserAndManga,
   upsert,
   touchSyncedAt,

@@ -406,7 +406,7 @@ export function LibraryPageClient({ kind: initialKind }: { kind?: ContentKind } 
         {showContinueReading &&
           (featured ? (
             <ContinueReadingHero manga={featured} recentRead={recentRead ?? undefined} />
-          ) : loading || (mangaLibrary.length > 0 && historyRows === undefined) ? (
+          ) : loading || (mangaLibrary.length > 0 && historyRows === null) ? (
             <div
               aria-hidden
               className="mt-8 h-48 animate-pulse rounded-2xl border border-border/40 bg-surface/40 sm:h-52"

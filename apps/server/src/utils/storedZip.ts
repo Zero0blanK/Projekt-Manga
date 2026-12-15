@@ -8,7 +8,6 @@
  * anything that would need it rather than produce a broken archive.
  */
 import { readFile } from 'node:fs/promises';
-import { once } from 'node:events';
 import type { Writable } from 'node:stream';
 import { crc32 } from 'node:zlib';
 

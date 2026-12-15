@@ -51,4 +51,30 @@ describe('proxy', () => {
     expect(sent('projektmanga.localhost:47811')).toBe('launch-token');
     expect(sent('rebound.example:47811')).toBeNull();
   });
+
+  it('matches host headers case-insensitively and accepts IPv6 loopback', () => {
+    vi.stubEnv('PROJEKT_MANGA_API_PORT', '5123');
+    vi.stubEnv('PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN', 'launch-token');
+
+    const sent = (host: string) =>
+      proxy(
+        new NextRequest('http://127.0.0.1:47811/api/downloads/directory', { headers: { host } }),
+      ).headers.get('x-middleware-request-x-admin-token');
+
+    expect(sent('ProjektManga.Localhost:47811')).toBe('launch-token');
+    expect(sent('LOCALHOST:47811')).toBe('launch-token');
+    expect(sent('[::1]:47811')).toBe('launch-token');
+    expect(sent('[::1]')).toBe('launch-token');
+    expect(sent('::1')).toBe('launch-token');
+
+    const redirect = proxy(
+      new NextRequest('http://127.0.0.1:47811/api/trackers/shikimori/callback?code=c', {
+        headers: { host: 'LOCALHOST:47811' },
+      }),
+    );
+    expect(redirect.status).toBe(307);
+    expect(redirect.headers.get('location')).toBe(
+      'http://projektmanga.localhost:47811/api/trackers/shikimori/callback?code=c',
+    );
+  });
 });

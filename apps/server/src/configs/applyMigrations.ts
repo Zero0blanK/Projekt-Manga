@@ -70,6 +70,7 @@ export interface MigrationFile {
   name: string;
   sql: string;
   checksum: string;
+  normalizedChecksum: string;
 }
 
 /** The migration folders under `migrationsDir` that contain a migration.sql, in order. */
@@ -93,16 +94,20 @@ export function readMigrations(migrationsDir: string): MigrationFile[] {
     .sort()
     .map((name) => {
       const bytes = fs.readFileSync(path.join(migrationsDir, name, 'migration.sql'));
+      const sql = bytes.toString('utf8');
+      const normalized = Buffer.from(sql.replace(/\r\n/g, '\n'), 'utf8');
       return {
         name,
-        sql: bytes.toString('utf8'),
+        sql,
         checksum: crypto.createHash('sha256').update(bytes).digest('hex'),
+        normalizedChecksum: crypto.createHash('sha256').update(normalized).digest('hex'),
       };
     });
 }
 
 interface MigrationRow {
   migration_name: string;
+  checksum: string;
   started_at: number | string | null;
   finished_at: number | string | null;
   rolled_back_at: number | string | null;
@@ -133,7 +138,7 @@ export function applyMigrations(dbFile: string, migrationsDir: string): AppliedM
     db.exec(MIGRATIONS_TABLE);
     const rows = db
       .prepare(
-        'SELECT migration_name, started_at, finished_at, rolled_back_at FROM _prisma_migrations',
+        'SELECT migration_name, checksum, started_at, finished_at, rolled_back_at FROM _prisma_migrations',
       )
       .all() as unknown as MigrationRow[];
 
@@ -151,6 +156,23 @@ export function applyMigrations(dbFile: string, migrationsDir: string): AppliedM
     }
 
     const done = finishedMigrations(rows);
+    const checksumByName = new Map(
+      rows
+        .filter((row) => row.finished_at !== null && row.rolled_back_at === null)
+        .map((row) => [row.migration_name, row.checksum]),
+    );
+    for (const migration of migrations) {
+      const recorded = checksumByName.get(migration.name);
+      if (
+        recorded &&
+        recorded !== migration.checksum &&
+        recorded !== migration.normalizedChecksum
+      ) {
+        console.warn(
+          `[migrations] Applied migration "${migration.name}" checksum differs from disk (recorded=${recorded.slice(0, 12)}, disk=${migration.checksum.slice(0, 12)})`,
+        );
+      }
+    }
     const applied: string[] = [];
     const insert = db.prepare(
       `INSERT INTO _prisma_migrations (id, checksum, migration_name, started_at, applied_steps_count)

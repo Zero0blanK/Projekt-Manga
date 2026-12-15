@@ -188,16 +188,19 @@ export type Source = MangaSource | AnimeSource;
 export const sourceKind = (source: Pick<SourceBase, 'kind'>): ContentKind =>
   source.kind === 'anime' ? 'anime' : 'manga';
 
-export type SourceErrorCode =
-  | 'NETWORK_ERROR'
-  | 'TIMEOUT'
-  | 'NOT_FOUND'
-  | 'BLOCKED'
+export const SOURCE_ERROR_CODES = [
+  'NETWORK_ERROR',
+  'TIMEOUT',
+  'NOT_FOUND',
+  'BLOCKED',
   /** Cloudflare or similar browser challenge requiring user interaction in desktop. */
-  | 'CHALLENGE_REQUIRED'
-  | 'RATE_LIMITED'
-  | 'PARSE_ERROR'
-  | 'UPSTREAM_ERROR';
+  'CHALLENGE_REQUIRED',
+  'RATE_LIMITED',
+  'PARSE_ERROR',
+  'UPSTREAM_ERROR',
+] as const;
+
+export type SourceErrorCode = (typeof SOURCE_ERROR_CODES)[number];
 
 /** Stored browser session metadata for a source (never exposes cookie values). */
 export interface SourceBrowserSessionStatus {

@@ -13,14 +13,28 @@ type SourceHealth = {
   update: OperationHealth | null;
 };
 
+const MAX_TRACKED_SOURCES = 500;
 const sources = new Map<string, SourceHealth>();
 
 function getOrCreate(sourceId: string): SourceHealth {
   const current = sources.get(sourceId);
-  if (current) return current;
+  if (current) {
+    // Refresh insertion order for LRU eviction.
+    sources.delete(sourceId);
+    sources.set(sourceId, current);
+    return current;
+  }
+  if (sources.size >= MAX_TRACKED_SOURCES) {
+    const oldest = sources.keys().next().value;
+    if (oldest !== undefined) sources.delete(oldest);
+  }
   const created: SourceHealth = { sourceId, browse: null, update: null };
   sources.set(sourceId, created);
   return created;
+}
+
+export function removeSourceHealth(sourceId: string): void {
+  sources.delete(sourceId);
 }
 
 export function recordSourceOperation(

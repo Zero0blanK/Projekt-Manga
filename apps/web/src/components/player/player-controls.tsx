@@ -94,6 +94,7 @@ export interface PlayerControlsProps {
   /** Fires whenever the user hovers or drags across the timeline (or leaves with `null`). */
   onHoverTimeChange?: (seconds: number | null) => void;
   onMenuOpenChange?: (open: boolean) => void;
+  onWakeHud?: () => void;
   /** Portal container for popovers so menus render visibly inside fullscreen elements. */
   portalContainer?: HTMLElement | null;
 }
@@ -148,6 +149,7 @@ export function PlayerControls({
   previewAvailable = false,
   onHoverTimeChange,
   onMenuOpenChange,
+  onWakeHud,
   portalContainer,
 }: PlayerControlsProps) {
   const trackRef = useRef<HTMLDivElement>(null);
@@ -287,6 +289,7 @@ export function PlayerControls({
       data-testid="player-hud"
       onClick={(event) => event.stopPropagation()}
       onPointerDown={(event) => event.stopPropagation()}
+      onFocusCapture={onWakeHud}
       className={cn(
         'pointer-events-none absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/55 to-transparent px-3 pb-2.5 pt-10 text-white transition-opacity duration-200',
         visible ? 'opacity-100' : 'opacity-0',

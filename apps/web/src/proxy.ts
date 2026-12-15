@@ -25,7 +25,12 @@ import { NextResponse, type NextRequest } from 'next/server';
 export function proxy(request: NextRequest) {
   const apiPort = process.env.PROJEKT_MANGA_API_PORT;
   // Not nextUrl.hostname: Next reports "localhost" for any name while bound to 127.0.0.1.
-  const host = (request.headers.get('host') ?? '').replace(/:\d+$/, '');
+  const rawHost = (request.headers.get('host') ?? '').trim().toLowerCase();
+  const host = rawHost.startsWith('[')
+    ? rawHost.replace(/\]:\d+$/, ']')
+    : rawHost.includes(':') && rawHost.indexOf(':') !== rawHost.lastIndexOf(':')
+      ? rawHost
+      : rawHost.replace(/:\d+$/, '');
 
   // Shikimori refuses `*.localhost` redirect URIs, so its app lists plain `localhost:<port>`.
   // The session cookie lives on projektmanga.localhost, so send the callback there first.
@@ -57,7 +62,7 @@ export function proxy(request: NextRequest) {
   return NextResponse.rewrite(target, { request: { headers } });
 }
 
-const DESKTOP_HOSTS = new Set(['projektmanga.localhost', 'localhost', '127.0.0.1']);
+const DESKTOP_HOSTS = new Set(['projektmanga.localhost', 'localhost', '127.0.0.1', '[::1]', '::1']);
 
 export const config = {
   matcher: '/api/:path*',

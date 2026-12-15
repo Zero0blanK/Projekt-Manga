@@ -182,7 +182,7 @@ class DownloadService {
 
   private isPathInside(baseDir: string, candidate: string): boolean {
     const rel = path.relative(baseDir, candidate);
-    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
   }
 
   // Guard against path traversal outside the active download directory.
@@ -907,7 +907,9 @@ class DownloadService {
     });
     // entry.isFile() is false for symlinks, preventing directory escape.
     const files = entries
-      .filter((entry) => entry.isFile() && /^page_\d+\.(?:jpg|png|gif|webp|avif)$/.test(entry.name))
+      .filter(
+        (entry) => entry.isFile() && /^page_\d+\.(?:jpg|png|gif|webp|avif)$/i.test(entry.name),
+      )
       .map((entry) => entry.name);
 
     files.sort((a, b) => {
@@ -1185,9 +1187,10 @@ class DownloadService {
       const filePath = path.join(dirPath, entry.name);
       if (entry.isDirectory()) {
         size += await this.getDirectorySize(filePath);
-      } else {
+      } else if (entry.isFile()) {
         try {
-          size += (await fsp.stat(filePath)).size;
+          const stat = await fsp.lstat(filePath);
+          if (stat.isFile()) size += stat.size;
         } catch (error) {
           if (!isMissingFile(error)) throw error;
         }

@@ -10,7 +10,11 @@ import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
 import { toast } from '@/hooks/use-toast';
 import { ToastAction } from '@/components/ui/toast';
 import { formatRelative, formatDuration } from '@/lib/manga-data';
-import { deleteHistory, type HistoryEntry as ApiHistoryEntry } from '@projekt-manga/api-client';
+import {
+  deleteHistory,
+  deleteHistoryBulk,
+  type HistoryEntry as ApiHistoryEntry,
+} from '@projekt-manga/api-client';
 import { historyThumbnailUrl } from '@/lib/history-thumbnail';
 import {
   DropdownMenu,
@@ -149,42 +153,50 @@ function useHistoryEntries() {
     [data, libraryKinds, sourceKinds],
   );
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
-  const pendingTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+  const pendingBatches = useRef<
+    Map<number, { timer: ReturnType<typeof setTimeout>; ids: string[] }>
+  >(new Map());
+  const nextBatchId = useRef(0);
 
   // A scheduled delete still lands if the reader navigates away inside the grace window.
-  // The timer handles are kept so the toast's Undo action can cancel them even after
-  // this page unmounts.
+  // Batching each removal onto a single timer avoids firing N parallel requests and N toasts.
   const scheduleRemove = (ids: string[]) => {
+    if (ids.length === 0) return;
     setHiddenIds((prev) => new Set([...prev, ...ids]));
-    for (const id of ids) {
-      const timer = setTimeout(() => {
-        pendingTimers.current.delete(id);
-        deleteHistory(id)
-          .then(invalidateHistory)
-          .catch(() => {
-            // Un-hide it: the row is still on the server, so leaving it hidden would make
-            // the entry silently reappear on the next load with no explanation.
-            setHiddenIds((prev) => {
-              const next = new Set(prev);
-              next.delete(id);
-              return next;
-            });
-            toast({
-              variant: 'destructive',
-              description: "Couldn't remove that entry — it's back.",
-            });
-          });
-      }, REMOVE_GRACE_MS);
-      pendingTimers.current.set(id, timer);
-    }
+    const batchId = ++nextBatchId.current;
+    const batchIds = [...ids];
+    const timer = setTimeout(() => {
+      pendingBatches.current.delete(batchId);
+      const runDelete =
+        typeof deleteHistoryBulk === 'function'
+          ? deleteHistoryBulk(batchIds)
+          : Promise.all(batchIds.map((id) => deleteHistory(id)));
+      runDelete.then(invalidateHistory).catch(() => {
+        // Un-hide them: the rows are still on the server, so leaving them hidden would
+        // make entries silently reappear on the next load with no explanation.
+        setHiddenIds((prev) => {
+          const next = new Set(prev);
+          for (const id of batchIds) next.delete(id);
+          return next;
+        });
+        toast({
+          variant: 'destructive',
+          description:
+            batchIds.length === 1
+              ? "Couldn't remove that entry — it's back."
+              : `Couldn't remove ${batchIds.length} entries — they're back.`,
+        });
+      });
+    }, REMOVE_GRACE_MS);
+    pendingBatches.current.set(batchId, { timer, ids: batchIds });
   };
 
   const undo = (ids: string[]) => {
-    for (const id of ids) {
-      const timer = pendingTimers.current.get(id);
-      if (timer) {
-        clearTimeout(timer);
-        pendingTimers.current.delete(id);
+    const idSet = new Set(ids);
+    for (const [batchId, batch] of pendingBatches.current) {
+      if (batch.ids.some((id) => idSet.has(id))) {
+        clearTimeout(batch.timer);
+        pendingBatches.current.delete(batchId);
       }
     }
     setHiddenIds((prev) => {
@@ -327,7 +339,7 @@ function SingleRow({
         type="button"
         onClick={() => onRemove([e])}
         aria-label="Remove from history"
-        className="grid h-8 w-8 pointer-coarse:size-11 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+        className="grid h-8 w-8 pointer-coarse:size-11 pointer-coarse:opacity-100 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
       </button>
@@ -402,7 +414,7 @@ function GroupedRow({
         type="button"
         onClick={() => onRemove(entries)}
         aria-label={`Remove ${latest.title} from history`}
-        className="grid h-8 w-8 pointer-coarse:size-11 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+        className="grid h-8 w-8 pointer-coarse:size-11 pointer-coarse:opacity-100 shrink-0 place-items-center rounded-lg text-muted-foreground opacity-0 transition hover:bg-accent hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
       >
         <X className="h-3.5 w-3.5" />
       </button>

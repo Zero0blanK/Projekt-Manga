@@ -23,6 +23,7 @@
     "lint": "eslint .",
     "pretypecheck": "npm run build",
     "typecheck": "tsc --noEmit",
+    "typecheck:only": "tsc --noEmit",
     "format": "prettier --write . --ignore-path ../../.prettierignore",
     "pretest": "npm run build",
     "test": "vitest run",

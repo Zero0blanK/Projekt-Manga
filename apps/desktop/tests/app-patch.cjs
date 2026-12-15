@@ -8,11 +8,13 @@ const path = require('node:path');
 
 const {
   activateStagedPatch,
+  clearActivePatchCache,
   downloadAndStagePatch,
   fetchPatchManifest,
   patchVersionDir,
   readActivePatch,
   readRuntimeManifest,
+  rollbackActivePatch,
 } = require('../dist/main/app-patch.js');
 const { resolveServerPaths } = require('../dist/main/servers.js');
 const { startManagedServers } = require('../dist/main/managed-servers.js');
@@ -315,7 +317,7 @@ test('app-patch rejects unsigned manifests, invalid signatures, SemVer downgrade
     activateStagedPatch(fixture.userDataDir, staged);
     assert.equal(readActivePatch(fixture.userDataDir, baseManifest)?.version, '1.4.2');
 
-    // Local tampering in %APPDATA% must be caught and rolled back on startup!
+    // Local tampering in %APPDATA% must be caught and rolled back on next startup!
     const apiEntry = path.join(
       patchVersionDir(fixture.userDataDir, '1.4.2'),
       'server',
@@ -323,6 +325,7 @@ test('app-patch rejects unsigned manifests, invalid signatures, SemVer downgrade
       'server.js',
     );
     fs.writeFileSync(apiEntry, 'console.log("pwned");');
+    clearActivePatchCache(fixture.userDataDir);
     assert.equal(readActivePatch(fixture.userDataDir, baseManifest), null);
   } finally {
     fs.rmSync(fixture.root, { recursive: true, force: true });
@@ -468,6 +471,7 @@ test('updater switches to incremental patch mode when runtime matches and relaun
 
     const listeners = {};
     let relaunched = 0;
+    let quitCalled = 0;
     let exited = null;
     let fullDownloads = 0;
     let quitAndInstalls = 0;
@@ -498,6 +502,9 @@ test('updater switches to incremental patch mode when runtime matches and relaun
             getPath: () => fixture.userDataDir,
             relaunch: () => {
               relaunched += 1;
+            },
+            quit: () => {
+              quitCalled += 1;
             },
             exit: (code) => {
               exited = code;
@@ -536,7 +543,8 @@ test('updater switches to incremental patch mode when runtime matches and relaun
     updater.installNow();
     assert.equal(quitAndInstalls, 0, 'incremental patch must relaunch instead of running NSIS');
     assert.equal(relaunched, 1);
-    assert.equal(exited, 0);
+    assert.equal(quitCalled, 1, 'incremental patch must quit cleanly through app.quit()');
+    assert.equal(exited, null, 'incremental patch must not bypass quit hooks via app.exit()');
 
     // On next launch, updater sees currentVersion === '1.4.2' and treats 1.4.2 as up-to-date!
     updater.initUpdater({ resourcesPath: resourcesDir });
@@ -666,6 +674,69 @@ test('updater surfaces a native OS notification for background updates when unfo
     assert.equal(shownNotifications.length, 1);
   } finally {
     globalThis.fetch = originalFetch;
+    fs.rmSync(fixture.root, { recursive: true, force: true });
+  }
+});
+
+test('readActivePatch memoizes verified results per boot and invalidates on activate or rollback', async () => {
+  const fixture = await createFixture();
+  const originalCreateHash = crypto.createHash;
+  try {
+    const built = fixture.buildPatchBundle({
+      stagingDir: fixture.stagingDir,
+      releaseDir: fixture.releaseDir,
+    });
+    const resourcesDir = path.join(fixture.root, 'resources-1.4.1');
+    fs.cpSync(fixture.stagingDir, resourcesDir, { recursive: true });
+    writeFile(
+      path.join(resourcesDir, 'runtime-manifest.json'),
+      JSON.stringify({ ...fixture.runtimeManifest, version: '1.4.1' }, null, 2),
+    );
+    const baseManifest = readRuntimeManifest(resourcesDir);
+    const zipBytes = fs.readFileSync(built.zipPath);
+
+    const staged = await downloadAndStagePatch({
+      manifest: built.manifest,
+      resourcesPath: resourcesDir,
+      userDataDir: fixture.userDataDir,
+      baseVersion: baseManifest.version,
+      fetchFn: async () => new Response(zipBytes, { status: 200 }),
+    });
+    activateStagedPatch(fixture.userDataDir, staged);
+
+    let hashCalls = 0;
+    crypto.createHash = (...args) => {
+      hashCalls += 1;
+      return originalCreateHash.apply(crypto, args);
+    };
+
+    const first = readActivePatch(fixture.userDataDir, baseManifest);
+    assert.equal(first?.version, '1.4.2');
+    assert.ok(hashCalls > 0, 'initial cold-start readActivePatch hashes installed patch files');
+
+    const hashesAfterFirst = hashCalls;
+    const second = readActivePatch(fixture.userDataDir, baseManifest);
+    assert.deepEqual(second, first);
+    assert.equal(
+      hashCalls,
+      hashesAfterFirst,
+      'second readActivePatch must reuse cached result without re-hashing',
+    );
+
+    // Re-activating invalidates the cache so verification runs again on next read.
+    activateStagedPatch(fixture.userDataDir, staged);
+    const afterActivate = readActivePatch(fixture.userDataDir, baseManifest);
+    assert.equal(afterActivate?.version, '1.4.2');
+    assert.ok(
+      hashCalls > hashesAfterFirst,
+      'activateStagedPatch must invalidate cached active patch',
+    );
+
+    // Rollback invalidates the cache immediately so subsequent reads return null.
+    rollbackActivePatch(fixture.userDataDir);
+    assert.equal(readActivePatch(fixture.userDataDir, baseManifest), null);
+  } finally {
+    crypto.createHash = originalCreateHash;
     fs.rmSync(fixture.root, { recursive: true, force: true });
   }
 });

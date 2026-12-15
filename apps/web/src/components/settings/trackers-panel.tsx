@@ -1,7 +1,7 @@
 'use client';
 
 import { useLatest } from '@/lib/use-latest';
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   getAvailableTrackers,
   getConnectedTrackers,
@@ -93,9 +93,11 @@ function CredentialForm({
   const [secret, setSecret] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  const secretValid = isServer ? Boolean(secret.trim()) : Boolean(secret);
+
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!identity.trim() || !secret || submitting) return;
+    if (!identity.trim() || !secretValid || submitting) return;
     setSubmitting(true);
     connectTrackerWithCredentials(
       entry.tracker,
@@ -143,7 +145,7 @@ function CredentialForm({
       <div className="flex items-center gap-2">
         <button
           type="submit"
-          disabled={submitting || !identity.trim() || !secret}
+          disabled={submitting || !identity.trim() || !secretValid}
           className={BUTTON}
         >
           {submitting ? 'Connecting…' : 'Connect'}
@@ -202,20 +204,38 @@ export function TrackersPanel() {
   const [formFor, setFormFor] = useState<TrackerName | null>(null);
   const [syncing, setSyncing] = useState(false);
 
-  const load = () => {
+  const loadControllerRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const load = useCallback(() => {
+    loadControllerRef.current?.abort();
+    const controller = new AbortController();
+    loadControllerRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
-    Promise.all([getAvailableTrackers(), getConnectedTrackers()])
+    Promise.all([getAvailableTrackers(controller.signal), getConnectedTrackers(controller.signal)])
       .then(([available, accounts]) => {
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
         setTrackers(available);
         setConnected(accounts);
       })
-      .catch(() => toast({ description: "Couldn't load connected trackers." }))
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (controller.signal.aborted || seq !== loadSeqRef.current) return;
+        toast({ description: "Couldn't load connected trackers." });
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && seq === loadSeqRef.current) setLoading(false);
+      });
     // Title pages keep their own copy of who is connected.
     void queryClient.invalidateQueries({ queryKey: ['trackers-connected'] });
-  };
+  }, []);
 
-  useEffect(load, []);
+  useEffect(() => {
+    load();
+    return () => {
+      loadControllerRef.current?.abort();
+    };
+  }, [load]);
   useOAuthRedirectToast(() => {
     setBusy(null);
     load();

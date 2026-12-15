@@ -445,7 +445,7 @@ export function PagedViewer({
             performTapRef.current(action);
           }, DOUBLE_CLICK_WINDOW_MS);
         }}
-        className={`flex h-full w-full snap-x snap-mandatory overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${zoom !== 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        className={`flex h-full w-full ${zoom === 1 ? 'snap-x snap-mandatory' : ''} overflow-x-auto overflow-y-hidden [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${zoom !== 1 ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         {hasPrevChapter && (
           <div
@@ -512,7 +512,8 @@ export function PagedViewer({
                   onReady={() => {
                     readyPages.current.set(p, pageUrls[p - 1]);
                     onPageReady?.(p);
-                    const visible = units[visibleUnit.current];
+                    const visibleIdx = visibleUnit.current;
+                    const visible = units[visibleIdx];
                     if (
                       !pendingInitialJump.current &&
                       visible?.includes(p) &&
@@ -521,8 +522,14 @@ export function PagedViewer({
                           Boolean(pageUrls[number - 1]) &&
                           readyPages.current.get(number) === pageUrls[number - 1],
                       )
-                    )
-                      onPositionChange(visible[visible.length - 1]);
+                    ) {
+                      const shown = visible.includes(layout.current.page)
+                        ? layout.current.page
+                        : visible[0];
+                      onPositionChange(
+                        visibleIdx === units.length - 1 ? visible[visible.length - 1] : shown,
+                      );
+                    }
                   }}
                 />
               ))}

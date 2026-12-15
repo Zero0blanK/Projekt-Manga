@@ -679,8 +679,17 @@ export const libraryActions = {
 };
 
 /** Runs a fire-and-forget library action and shows a destructive toast on failure. */
-export function applyLibraryAction(action: Promise<unknown>, failureMessage: string) {
-  action.catch(() => toast({ variant: 'destructive', description: failureMessage }));
+export function applyLibraryAction(
+  action: Promise<unknown>,
+  failureMessage: string,
+): Promise<boolean> {
+  return action.then(
+    () => true,
+    () => {
+      toast({ variant: 'destructive', description: failureMessage });
+      return false;
+    },
+  );
 }
 
 /** Adds or removes a title from the library with optimistic cache removal; pass `refresh: false` in bulk calls. */

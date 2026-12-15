@@ -12,7 +12,7 @@ const mangaStateRowSchema = z.object({
   manga_id: z.string().min(1),
   is_bookmarked: z.boolean(),
   shelf_status: z.enum(SHELF_STATUSES).nullable(),
-  score: z.number().int().min(1).max(10).nullable().optional(),
+  score: z.number().int().min(0).max(100).nullable().optional(),
   notification_read: z.boolean(),
   updated_at: z.string().datetime(),
 });

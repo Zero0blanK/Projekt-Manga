@@ -136,3 +136,67 @@ test('close to tray keeps a tray while on, is remembered, and is refused elsewhe
     fs.rmSync(userData, { recursive: true, force: true });
   }
 });
+
+test('setStartupBackground preserves the tray when closeToTray is active and OS refuses the login item', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-tray-preserve-'));
+  const originalLoad = Module._load;
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  let traysCreated = 0;
+  let traysDestroyed = 0;
+  const electron = {
+    app: {
+      isPackaged: true,
+      getPath: () => userData,
+      getLoginItemSettings: () => ({ openAtLogin: false }),
+      setLoginItemSettings: () => {
+        // Simulate OS declining the startup login item (openAtLogin stays false).
+      },
+      getFileIcon: async () => ({ isEmpty: () => false }),
+      quit: () => {},
+    },
+    BrowserWindow: { getAllWindows: () => [] },
+    Menu: { buildFromTemplate: (items) => items },
+    Tray: class {
+      constructor() {
+        traysCreated++;
+      }
+      setToolTip() {}
+      setContextMenu() {}
+      on() {}
+      destroy() {
+        traysDestroyed++;
+      }
+    },
+  };
+  const modulePath = require.resolve('../dist/main/startup-background.js');
+  const preferencesPath = require.resolve('../dist/main/desktop-preferences.js');
+  try {
+    Module._load = function (request, parent, isMain) {
+      return request === 'electron' ? electron : originalLoad.call(this, request, parent, isMain);
+    };
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    delete require.cache[modulePath];
+    delete require.cache[preferencesPath];
+    const startup = require(modulePath);
+
+    await startup.setCloseToTray(true);
+    assert.equal(traysCreated, 1);
+    assert.equal(traysDestroyed, 0);
+
+    await assert.rejects(startup.setStartupBackground(true), /did not apply the startup setting/);
+    assert.equal(traysDestroyed, 0, 'tray must stay alive while closeToTray is enabled');
+    assert.equal(startup.shouldHideWindowOnClose(), true);
+
+    await startup.setCloseToTray(false);
+    assert.equal(traysDestroyed, 1, 'tray is destroyed once closeToTray is also disabled');
+  } finally {
+    Module._load = originalLoad;
+    if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+    delete require.cache[modulePath];
+    delete require.cache[preferencesPath];
+    fs.rmSync(userData, { recursive: true, force: true });
+  }
+});

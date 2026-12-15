@@ -184,13 +184,13 @@ describe('Source pin ordering and device persistence', () => {
     const user = userEvent.setup();
     render(<DiscoverPageClient />);
     await user.click(screen.getByRole('button', { name: /^Language/ }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Japanese' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Japanese' }));
     expect(sourceOrder()).toEqual(['Source B']);
     expect(screen.getByRole('status')).toHaveTextContent('1 source');
     await user.click(screen.getByRole('button', { name: 'Reset filters' }));
     expect(sourceOrder()).toEqual(['Source A', 'Source C', 'Source B']);
     await user.click(screen.getByRole('button', { name: /^Content rating/ }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Adult' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'Adult' }));
     expect(screen.queryAllByRole('article')).toHaveLength(0);
     // One place the sources come from, so no repository choice.
     expect(screen.queryByRole('button', { name: /^Source repository/ })).toBeNull();
@@ -217,7 +217,7 @@ describe('Source pin ordering and device persistence', () => {
     const user = userEvent.setup();
     render(<DiscoverPageClient />);
     await user.click(screen.getByRole('button', { name: /^Source repository/ }));
-    const options = await screen.findAllByRole('menuitem');
+    const options = await screen.findAllByRole('menuitemradio');
     expect(options.map((option) => option.textContent)).toEqual([
       'All repositories',
       '@Alice',

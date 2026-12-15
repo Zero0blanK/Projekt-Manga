@@ -1,6 +1,6 @@
 import axios from 'axios';
 import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
-import { ServiceUnavailableError } from '../../utils/customErrors.js';
+import { ServiceUnavailableError, ValidationError } from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
   TrackerAdapter,
@@ -192,11 +192,19 @@ const searchMedia = async (
   }));
 };
 
+function assertMalMediaId(mediaId: string): string {
+  if (!/^\d+$/.test(mediaId) || Number(mediaId) <= 0 || !Number.isSafeInteger(Number(mediaId))) {
+    throw new ValidationError('Invalid MyAnimeList media ID');
+  }
+  return mediaId;
+}
+
 const getProgress = async (
   accessToken: string,
   mediaId: string,
   kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
+  const safeId = assertMalMediaId(mediaId);
   const data = await apiGet<{
     my_list_status?: {
       status: string;
@@ -205,7 +213,7 @@ const getProgress = async (
       score: number;
       updated_at: string;
     };
-  }>(accessToken, `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}?fields=my_list_status`);
+  }>(accessToken, `/${resourceOf(kind)}/${safeId}?fields=my_list_status`);
 
   const entry = data.my_list_status;
   if (!entry) {
@@ -229,11 +237,10 @@ const updateProgress = async (
   progress: number,
   kind: ContentKind = 'manga',
 ): Promise<void> => {
-  await apiPatch(
-    accessToken,
-    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
-    { [progressFieldOf(kind)]: String(progress) },
-  );
+  const safeId = assertMalMediaId(mediaId);
+  await apiPatch(accessToken, `/${resourceOf(kind)}/${safeId}/my_list_status`, {
+    [progressFieldOf(kind)]: String(progress),
+  });
 };
 
 const updateStatus = async (
@@ -242,11 +249,8 @@ const updateStatus = async (
   status: string,
   kind: ContentKind = 'manga',
 ): Promise<void> => {
-  await apiPatch(
-    accessToken,
-    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
-    { status },
-  );
+  const safeId = assertMalMediaId(mediaId);
+  await apiPatch(accessToken, `/${resourceOf(kind)}/${safeId}/my_list_status`, { status });
 };
 
 const updateScore = async (
@@ -255,12 +259,11 @@ const updateScore = async (
   score: number,
   kind: ContentKind = 'manga',
 ): Promise<void> => {
+  const safeId = assertMalMediaId(mediaId);
   const malScore = Math.round((score / 100) * 10);
-  await apiPatch(
-    accessToken,
-    `/${resourceOf(kind)}/${encodeURIComponent(mediaId)}/my_list_status`,
-    { score: String(malScore) },
-  );
+  await apiPatch(accessToken, `/${resourceOf(kind)}/${safeId}/my_list_status`, {
+    score: String(malScore),
+  });
 };
 
 const MANGA_TO_SHELF: Record<string, ShelfStatus | undefined> = {

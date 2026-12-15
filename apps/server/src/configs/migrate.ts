@@ -16,6 +16,84 @@ export interface MigrationOutcome {
 
 const KEEP_BACKUPS = 3;
 const SIDECARS = ['-wal', '-shm'];
+const MIGRATE_LOCK_STALE_MS = 5 * 60_000;
+const MIGRATE_LOCK_RETRIES = 20;
+const MIGRATE_LOCK_RETRY_MS = 250;
+
+async function acquireMigrationLock(dbFile: string): Promise<() => void> {
+  const lockPath = `${dbFile}.migrate.lock`;
+  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 1; attempt <= MIGRATE_LOCK_RETRIES; attempt++) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      try {
+        fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      } finally {
+        fs.closeSync(fd);
+      }
+      return () => {
+        try {
+          fs.rmSync(lockPath, { force: true });
+        } catch {
+          // Best-effort cleanup.
+        }
+      };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code !== 'EEXIST') throw error;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > MIGRATE_LOCK_STALE_MS) {
+          fs.rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (attempt === MIGRATE_LOCK_RETRIES) {
+        throw new Error(`Timed out waiting for SQLite migration lock ${lockPath}`, {
+          cause: error,
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, MIGRATE_LOCK_RETRY_MS));
+    }
+  }
+  return () => undefined;
+}
+
+const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
+
+function isSqliteDatabaseFile(dbFile: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(dbFile, 'r');
+    const header = Buffer.alloc(SQLITE_HEADER_MAGIC.length);
+    const bytesRead = fs.readSync(fd, header, 0, header.length, 0);
+    return bytesRead === SQLITE_HEADER_MAGIC.length && header.equals(SQLITE_HEADER_MAGIC);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function checkpointWalBestEffort(dbFile: string): void {
+  if (!isSqliteDatabaseFile(dbFile)) return;
+  let db: DatabaseSync | undefined;
+  try {
+    db = new DatabaseSync(dbFile, { timeout: 2000 });
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Best-effort: read-only or locked databases still copy with sidecars below.
+  } finally {
+    db?.close();
+  }
+}
 
 function hasPendingMigrations(dbFile: string, cwd: string): boolean {
   const directory = path.join(cwd, 'prisma', 'migrations');
@@ -78,6 +156,7 @@ async function runMigrations(dbFile: string, cwd: string): Promise<void> {
 }
 
 function copyDatabase(dbFile: string, destination: string): void {
+  checkpointWalBestEffort(dbFile);
   fs.copyFileSync(dbFile, destination);
   for (const suffix of SIDECARS) {
     const sidecar = `${dbFile}${suffix}`;
@@ -119,6 +198,33 @@ export async function migrateWithBackup(
   const resolved = path.resolve(cwd, dbFile);
   if (!hasPendingMigrations(resolved, cwd)) return { ok: true, applied: false };
 
+  let releaseLock: () => void;
+  try {
+    releaseLock = await acquireMigrationLock(resolved);
+  } catch (error) {
+    return {
+      ok: false,
+      applied: false,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+
+  try {
+    // Re-check after acquiring lock in case a concurrent process already applied migrations.
+    if (!hasPendingMigrations(resolved, cwd)) return { ok: true, applied: false };
+    return await runMigrateWithBackupLocked(resolved, dir, base, cwd, version);
+  } finally {
+    releaseLock();
+  }
+}
+
+async function runMigrateWithBackupLocked(
+  resolved: string,
+  dir: string,
+  base: string,
+  cwd: string,
+  version: string,
+): Promise<MigrationOutcome> {
   const isFirstRun = !fs.existsSync(resolved);
   let backupPath: string | undefined;
 
@@ -172,11 +278,11 @@ export async function migrateWithBackup(
       return { ok: false, applied: false, error: message };
     }
 
-    // Preserve the broken database for diagnosis before overwriting it with the backup.
+    // Preserve the broken database (including WAL/SHM sidecars) for diagnosis before restoring.
     let failedPath: string | undefined;
     try {
       const candidate = `${resolved}.failed-${Date.now()}`;
-      fs.copyFileSync(resolved, candidate);
+      copyDatabase(resolved, candidate);
       failedPath = candidate;
     } catch {
       // Best effort; losing the forensic copy must not stop the restore.

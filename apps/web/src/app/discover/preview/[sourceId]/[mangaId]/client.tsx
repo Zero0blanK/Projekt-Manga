@@ -85,7 +85,13 @@ function SourcePreviewContent({
   }, [owner]);
   const { manga: library, loading: libraryLoading, refresh } = useMangaLibrary();
   const [adding, setAdding] = useState(false);
-  const { data: historyRows, isError: progressError, refetch: refetchHistory } = useHistory();
+  const {
+    data: historyRows,
+    isError: historyProgressError,
+    refetch: refetchHistory,
+  } = useHistory();
+  const [chaptersProgressError, setChaptersProgressError] = useState(false);
+  const progressError = historyProgressError || chaptersProgressError;
   const chapterProgress = useMemo(() => {
     const progress = new Map<string, HistoryEntry>();
     for (const row of historyRows ?? []) {
@@ -182,15 +188,19 @@ function SourcePreviewContent({
   useEffect(() => {
     if (!rowId) {
       setLibraryChapters(new Map());
+      setChaptersProgressError(false);
       return;
     }
     const controller = new AbortController();
+    setChaptersProgressError(false);
     getMangaChapters(rowId, details.slug, sourceId, controller.signal)
       .then((records) => {
         if (controller.signal.aborted) return;
         setLibraryChapters(new Map(records.map((r) => [r.source_chapter_key, r])));
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setChaptersProgressError(true);
+      });
     return () => controller.abort();
   }, [rowId, details.slug, sourceId, progressRetry]);
 
@@ -201,6 +211,9 @@ function SourcePreviewContent({
 
   // Optimistic read overrides layered over history + libraryChapters until queries catch up.
   const [readOverrides, setReadOverrides] = useState<Map<string, boolean>>(new Map());
+  useEffect(() => {
+    setReadOverrides(new Map());
+  }, [historyRows, libraryChapters]);
 
   const readChapterIds = useMemo(() => {
     const ids = new Set(historyReadIds);
@@ -252,7 +265,7 @@ function SourcePreviewContent({
 
   const readerHref = (chapterNumber: number) => {
     const chapter = chapters.find((entry) => entry.chapter_number === chapterNumber);
-    const progress = chapter ? chapterProgress.get(chapter.id) : undefined;
+    const progress = chapter ? mergedChapterProgress.get(chapter.id) : undefined;
     const page =
       chapter && progress && !readChapterIds.has(chapter.id) && progress.last_page_read > 0
         ? `&page=${progress.last_page_read}`
@@ -266,12 +279,12 @@ function SourcePreviewContent({
   const firstChapter = ascending[0];
   const resumeChapter = [...chapters]
     .filter((chapter) => {
-      const progress = chapterProgress.get(chapter.id);
+      const progress = mergedChapterProgress.get(chapter.id);
       return progress && !readChapterIds.has(chapter.id) && progress.last_page_read > 0;
     })
     .sort((a, b) =>
-      (chapterProgress.get(b.id)?.last_read ?? '').localeCompare(
-        chapterProgress.get(a.id)?.last_read ?? '',
+      (mergedChapterProgress.get(b.id)?.last_read ?? '').localeCompare(
+        mergedChapterProgress.get(a.id)?.last_read ?? '',
       ),
     )[0];
 
@@ -305,7 +318,7 @@ function SourcePreviewContent({
   );
 
   const resumePage = resumeChapter
-    ? chapterProgress.get(resumeChapter.id)?.last_page_read
+    ? mergedChapterProgress.get(resumeChapter.id)?.last_page_read
     : undefined;
   const libraryManga: Manga | null =
     rowId && inLibrary

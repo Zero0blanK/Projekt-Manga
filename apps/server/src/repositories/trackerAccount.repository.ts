@@ -28,6 +28,21 @@ const upsert = async (
   });
 };
 
+const updateTokens = async (
+  user_id: string,
+  tracker: TrackerService,
+  data: {
+    access_token: string;
+    refresh_token: string | null;
+    expires_at: Date | null;
+  },
+) => {
+  return await prisma.tracker_account.updateMany({
+    where: { user_id, tracker },
+    data,
+  });
+};
+
 const deleteByUserAndTracker = async (user_id: string, tracker: TrackerService) => {
   return await prisma.tracker_account.deleteMany({ where: { user_id, tracker } });
 };
@@ -36,6 +51,7 @@ const trackerAccountRepository = {
   getByUserAndTracker,
   getAllForUser,
   upsert,
+  updateTokens,
   deleteByUserAndTracker,
 };
 

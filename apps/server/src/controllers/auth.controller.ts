@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import authService, { SESSION_COOKIE_NAME } from '../services/auth.service.js';
-import { writeSessionCookie } from '../utils/sessionCookie.js';
+import { clearSessionCookie, writeSessionCookie } from '../utils/sessionCookie.js';
 import { isHostRequest } from '../middleware/admin.middleware.js';
 import type {
   RegisterBody,
@@ -9,6 +9,7 @@ import type {
   RegisterDeviceBody,
   DeleteAccountBody,
   ChangePasswordBody,
+  UpdateProfileBody,
 } from '@projekt-manga/schemas';
 
 /** sameSite: "lax" requires the web app and this API to share a registrable domain (see
@@ -23,10 +24,6 @@ import type {
  * switching to the request scheme would weaken hosted deployments. */
 function setSessionCookie(res: Response, sessionToken: string) {
   writeSessionCookie(res, sessionToken);
-}
-
-function clearSessionCookie(res: Response) {
-  res.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
 }
 
 const register = async (req: Request, res: Response, next: NextFunction) => {
@@ -109,14 +106,26 @@ const signOutOtherDevices = async (req: Request, res: Response, next: NextFuncti
   }
 };
 
+const updateProfile = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { display_name } = req.validated as UpdateProfileBody;
+    const user = await authService.updateProfile(req.user!.id, display_name);
+    return HTTPSuccessResponse(res, 200, 'Profile updated', { user });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const changePassword = async (req: Request, res: Response, next: NextFunction) => {
   try {
     // requireAuth guarantees req.user/req.sessionId are set on this route.
-    const revoked = await authService.changePassword(
+    const { revoked, token } = await authService.changePassword(
       req.user!.id,
       req.sessionId!,
       req.validated as ChangePasswordBody,
+      req.headers['user-agent'],
     );
+    setSessionCookie(res, token);
     return HTTPSuccessResponse(res, 200, 'Password changed', { revoked });
   } catch (error) {
     return next(error);
@@ -128,6 +137,7 @@ const authController = {
   login,
   logout,
   me,
+  updateProfile,
   deleteAccount,
   changePassword,
   registerDevice,

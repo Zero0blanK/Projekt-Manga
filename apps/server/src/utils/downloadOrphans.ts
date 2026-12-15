@@ -4,6 +4,8 @@ import path from 'node:path';
 
 const GRACE_PERIOD_MS = 24 * 60 * 60 * 1000;
 const PAGE_FILE = /^page_\d+\.(?:jpg|png|gif|webp|avif)$/i;
+const EPISODE_MEDIA_FILE =
+  /^(?:episode\.(?:mp4|webm|mkv)|playlist\.m3u8|media\.json|init\.(?:mp4|m4s)|seg_\d+\.(?:ts|m4s|mp4)|sub_\d+\.vtt)$/i;
 
 export interface OrphanedDownloadFolder {
   id: string;
@@ -88,15 +90,17 @@ export async function listOrphanedDownloadFolders(
         let pageCount = 0;
         let sizeBytes = 0;
         for (const file of files) {
-          if (!PAGE_FILE.test(file.name) || !file.isFile()) continue;
+          const isPage = PAGE_FILE.test(file.name);
+          const isEpisodeMedia = !isPage && EPISODE_MEDIA_FILE.test(file.name);
+          if ((!isPage && !isEpisodeMedia) || !file.isFile()) continue;
           const filePath = path.join(realChapter, file.name);
           try {
             const stat = await fs.lstat(filePath);
             if (!stat.isFile()) continue;
-            pageCount += 1;
+            if (isPage) pageCount += 1;
             sizeBytes += stat.size;
           } catch {
-            // A page removed while scanning is not part of the cleanup estimate.
+            // A file removed while scanning is not part of the cleanup estimate.
           }
         }
 

@@ -9,7 +9,7 @@ const router = Router();
  * worker listeners for as long as it lives, and nothing else bounds them. */
 const MAX_EVENT_CLIENTS = 20;
 
-const clients = new Set<Response>();
+const clientCleanups = new Set<() => void>();
 const perClient = new StreamLimiter();
 
 /**
@@ -21,7 +21,7 @@ const perClient = new StreamLimiter();
 downloadWorker.setMaxListeners(MAX_EVENT_CLIENTS + 5);
 
 router.get('/events', (_req: Request, res: Response) => {
-  if (clients.size >= MAX_EVENT_CLIENTS || !perClient.acquire(_req.ip)) {
+  if (clientCleanups.size >= MAX_EVENT_CLIENTS || !perClient.acquire(_req.ip)) {
     HTTPErrorResponse(res, 503, 'Too many open download event streams');
     return;
   }
@@ -33,45 +33,66 @@ router.get('/events', (_req: Request, res: Response) => {
   });
   res.flushHeaders();
 
-  res.write(`event: connected\ndata: ${JSON.stringify(downloadWorker.getStatus())}\n\n`);
+  const safeWrite = (chunk: string) => {
+    if (res.writableEnded || res.destroyed) return;
+    try {
+      res.write(chunk);
+    } catch {
+      cleanup();
+    }
+  };
 
-  clients.add(res);
+  let cleaned = false;
 
   const onProgress = (data: unknown) => {
-    res.write(`event: progress\ndata: ${JSON.stringify(data)}\n\n`);
+    safeWrite(`event: progress\ndata: ${JSON.stringify(data)}\n\n`);
   };
 
   const onComplete = (downloadId: string) => {
-    res.write(`event: complete\ndata: ${JSON.stringify({ downloadId })}\n\n`);
+    safeWrite(`event: complete\ndata: ${JSON.stringify({ downloadId })}\n\n`);
   };
 
   const onFailed = (downloadId: string) => {
-    res.write(`event: failed\ndata: ${JSON.stringify({ downloadId })}\n\n`);
+    safeWrite(`event: failed\ndata: ${JSON.stringify({ downloadId })}\n\n`);
   };
 
-  downloadWorker.on('progress', onProgress);
-  downloadWorker.on('complete', onComplete);
-  downloadWorker.on('failed', onFailed);
-
   const heartbeat = setInterval(() => {
-    res.write(': heartbeat\n\n');
+    safeWrite(': heartbeat\n\n');
   }, 15_000);
+  heartbeat.unref?.();
 
-  _req.on('close', () => {
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
     clearInterval(heartbeat);
     downloadWorker.off('progress', onProgress);
     downloadWorker.off('complete', onComplete);
     downloadWorker.off('failed', onFailed);
-    clients.delete(res);
+    clientCleanups.delete(cleanup);
     perClient.release(_req.ip);
-  });
+    if (!res.writableEnded && !res.destroyed) {
+      try {
+        res.end();
+      } catch {
+        // Ignore errors while closing already-broken sockets.
+      }
+    }
+  };
+
+  clientCleanups.add(cleanup);
+  downloadWorker.on('progress', onProgress);
+  downloadWorker.on('complete', onComplete);
+  downloadWorker.on('failed', onFailed);
+  safeWrite(`event: connected\ndata: ${JSON.stringify(downloadWorker.getStatus())}\n\n`);
+
+  _req.on('close', cleanup);
 });
 
 export function closeAllDownloadEventClients(): void {
-  for (const client of clients) {
-    client.end();
+  for (const cleanup of [...clientCleanups]) {
+    cleanup();
   }
-  clients.clear();
+  clientCleanups.clear();
 }
 
 export default router;

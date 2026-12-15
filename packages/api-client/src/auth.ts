@@ -23,6 +23,12 @@ export const logout = () => request<null>('/auth/logout', { method: 'POST' });
 export const getCurrentUser = (signal?: AbortSignal) =>
   request<{ user: PublicUser | null }>('/auth/me', { signal });
 
+export const updateProfile = (displayName: string | null) =>
+  request<{ user: PublicUser }>('/auth/me', {
+    method: 'PATCH',
+    body: { display_name: displayName },
+  });
+
 /** Signs out every other session. Answers with how many that was. */
 export const changePassword = (currentPassword: string, newPassword: string) =>
   request<{ revoked: number }>('/auth/password', {

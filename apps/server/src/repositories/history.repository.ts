@@ -367,10 +367,22 @@ const deleteHistory = async (id: string) => {
   return await prisma.history.deleteMany({ where: { id, user_id: null } });
 };
 
+const deleteHistoryMany = async (ids: string[]) => {
+  return await prisma.history.deleteMany({ where: { id: { in: ids }, user_id: null } });
+};
+
 const softDeleteHistory = async (id: string, user_id: string) => {
   const deletedAt = new Date();
   return await prisma.history.updateMany({
     where: { id, user_id },
+    data: { deleted_at: deletedAt, last_read: deletedAt, sync_updated_at: deletedAt },
+  });
+};
+
+const softDeleteHistoryMany = async (ids: string[], user_id: string) => {
+  const deletedAt = new Date();
+  return await prisma.history.updateMany({
+    where: { id: { in: ids }, user_id },
     data: { deleted_at: deletedAt, last_read: deletedAt, sync_updated_at: deletedAt },
   });
 };
@@ -443,25 +455,57 @@ const applyIncoming = async (
         })
       ).id
     : null;
-  return await prisma.history.upsert({
-    where: { id: row.id },
-    create: { ...fields, chapter_id, user_id, sync_updated_at: new Date() },
-    update: {
-      source: row.source,
-      manga_id: row.manga_id,
-      manga_slug: row.manga_slug,
-      source_manga_id: row.source_manga_id,
-      title: row.title,
-      thumbnail_url: row.thumbnail_url,
-      chapter_id,
-      read_at: row.read_at,
-      last_read: row.last_read,
-      pages_read: row.pages_read,
-      time_read: row.time_read,
-      deleted_at: row.deleted_at,
-      sync_updated_at: new Date(),
-    },
-  });
+  const now = new Date();
+  const updateData = {
+    source: row.source,
+    manga_id: row.manga_id,
+    manga_slug: row.manga_slug,
+    source_manga_id: row.source_manga_id,
+    title: row.title,
+    thumbnail_url: row.thumbnail_url,
+    chapter_id,
+    read_at: row.read_at,
+    last_read: row.last_read,
+    pages_read: row.pages_read,
+    time_read: row.time_read,
+    deleted_at: row.deleted_at,
+    sync_updated_at: now,
+  };
+
+  if (existing) {
+    // Conditional update prevents resurrecting a concurrent softDeleteHistory() that landed
+    // between findUnique and this write.
+    const { count } = await prisma.history.updateMany({
+      where: { id: row.id, user_id, last_read: { lt: row.last_read } },
+      data: updateData,
+    });
+    if (count > 0) {
+      return (
+        (await prisma.history.findUnique({ where: { id: row.id } })) ?? {
+          ...existing,
+          ...updateData,
+        }
+      );
+    }
+    return (await prisma.history.findUnique({ where: { id: row.id } })) ?? existing;
+  }
+
+  try {
+    return await prisma.history.create({
+      data: { ...fields, chapter_id, user_id, sync_updated_at: now },
+    });
+  } catch (error) {
+    if ((error as { code?: unknown } | null)?.code !== 'P2002') throw error;
+    const raced = await prisma.history.findUnique({ where: { id: row.id } });
+    if (raced && raced.user_id !== user_id) {
+      throw new DuplicateResourceError('History id belongs to another account');
+    }
+    await prisma.history.updateMany({
+      where: { id: row.id, user_id, last_read: { lt: row.last_read } },
+      data: updateData,
+    });
+    return (await prisma.history.findUnique({ where: { id: row.id } })) ?? raced!;
+  }
 };
 
 /** One-time bulk claim for "the first account claims existing anonymous data" — stamps
@@ -479,7 +523,9 @@ const historyRepository = {
   addHistoryBatch,
   getHistoryByMangaSlug,
   deleteHistory,
+  deleteHistoryMany,
   softDeleteHistory,
+  softDeleteHistoryMany,
   getChangedSince,
   applyIncoming,
   claimAllAnonymous,

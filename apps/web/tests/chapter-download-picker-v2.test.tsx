@@ -43,7 +43,7 @@ beforeEach(() => {
 describe('Chapter download admission', () => {
   const chooseMode = async (name: string) => {
     fireEvent.keyDown(screen.getByRole('button', { name: /^Choose chapters/ }), { key: 'Enter' });
-    fireEvent.click(await screen.findByRole('menuitem', { name }));
+    fireEvent.click(await screen.findByRole('menuitemradio', { name }));
   };
 
   it('previews an inclusive decimal range and rejects empty or reversed bounds', async () => {

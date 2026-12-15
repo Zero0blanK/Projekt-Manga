@@ -142,6 +142,11 @@ function hardenNavigation(win: BrowserWindow, webUrl: string, retryLoad: () => v
 
   // Server-side redirects bypass will-navigate.
   win.webContents.on('will-redirect', (event, targetUrl) => {
+    if (isTrackerSignIn(targetUrl)) {
+      event.preventDefault();
+      openTrackerSignIn(win, targetUrl, allowedOrigin);
+      return;
+    }
     if (!isAllowed(targetUrl)) {
       event.preventDefault();
       console.warn('[window] Blocked a redirect to another origin');
@@ -333,8 +338,19 @@ function openExternalIfSafe(rawUrl: string): void {
 }
 
 function applyContentSecurityPolicy(webUrl: string): void {
-  const origin = new URL(webUrl).origin;
+  const parsedWebUrl = new URL(webUrl);
+  const origin = parsedWebUrl.origin;
   const apiOrigin = new URL(resolveApiUrl()).origin;
+  const wsOrigin = `${parsedWebUrl.protocol === 'https:' ? 'wss:' : 'ws:'}//${parsedWebUrl.host}`;
+  const scriptEval = app.isPackaged ? "'wasm-unsafe-eval'" : "'unsafe-eval' 'wasm-unsafe-eval'";
+  const connectSources = [
+    "'self'",
+    origin,
+    ...(apiOrigin !== origin ? [apiOrigin] : []),
+    ...(app.isPackaged ? [] : [wsOrigin]),
+    'blob:',
+    'data:',
+  ].join(' ');
 
   session.defaultSession.webRequest.onHeadersReceived(
     { urls: [`${origin}/*`] },
@@ -360,11 +376,11 @@ function applyContentSecurityPolicy(webUrl: string): void {
           ...responseHeaders,
           'Content-Security-Policy': [
             `default-src 'self' ${origin}`,
-            `script-src 'self' ${origin} 'unsafe-inline' 'unsafe-eval'`,
+            `script-src 'self' ${origin} 'unsafe-inline' ${scriptEval}`,
             `style-src 'self' ${origin} 'unsafe-inline'`,
             `img-src 'self' ${origin} ${apiOrigin} data: blob:`,
             `font-src 'self' ${origin} data:`,
-            `connect-src 'self' ${origin} http: https: ws: wss:`,
+            `connect-src ${connectSources}`,
             `media-src 'self' ${origin} ${apiOrigin} data: blob:`,
             `worker-src 'self' ${origin} blob:`,
             `frame-src 'none'`,
@@ -419,10 +435,18 @@ export interface MainWindowOptions {
   startHidden?: boolean;
 }
 
-export function createMainWindow(options: MainWindowOptions = {}): BrowserWindow {
-  const webUrl = resolveWebUrl();
+let sessionPoliciesApplied = false;
+
+function ensureSessionPolicies(webUrl: string): void {
+  if (sessionPoliciesApplied) return;
+  sessionPoliciesApplied = true;
   applyContentSecurityPolicy(webUrl);
   applyPermissionPolicy(webUrl);
+}
+
+export function createMainWindow(options: MainWindowOptions = {}): BrowserWindow {
+  const webUrl = resolveWebUrl();
+  ensureSessionPolicies(webUrl);
 
   windowArguments = options.apiBaseUrl ? [`--pm-api-base-url=${options.apiBaseUrl}`] : undefined;
   const managed = options.apiBaseUrl !== undefined;

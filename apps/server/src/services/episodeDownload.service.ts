@@ -711,7 +711,14 @@ function parseHlsAudioRenditions(text: string, baseUrl: string): Map<string, str
   return map;
 }
 
-async function concatFiles(inputPaths: readonly string[], outputPath: string): Promise<void> {
+const REMUX_TIMEOUT_MS = 5 * 60_000;
+
+async function concatFiles(
+  inputPaths: readonly string[],
+  outputPath: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  if (signal?.aborted) throw new Error('Cancelled');
   const partPath = `${outputPath}.part`;
   const writer = fs.createWriteStream(partPath);
   let writeError: Error | null = null;
@@ -721,23 +728,29 @@ async function concatFiles(inputPaths: readonly string[], outputPath: string): P
   writer.on('error', onWriteError);
   try {
     for (const inputPath of inputPaths) {
+      if (signal?.aborted) throw new Error('Cancelled');
       if (writeError) throw writeError;
       await new Promise<void>((resolve, reject) => {
         const reader = fs.createReadStream(inputPath);
         const fail = (err: Error) => {
           writer.off('error', fail);
+          signal?.removeEventListener('abort', onAbort);
           reader.destroy();
           reject(err);
         };
+        const onAbort = () => fail(new Error('Cancelled'));
+        signal?.addEventListener('abort', onAbort, { once: true });
         writer.once('error', fail);
         reader.on('error', fail);
         reader.on('end', () => {
           writer.off('error', fail);
+          signal?.removeEventListener('abort', onAbort);
           resolve();
         });
         reader.pipe(writer, { end: false });
       });
     }
+    if (signal?.aborted) throw new Error('Cancelled');
     if (writeError) throw writeError;
     await new Promise<void>((resolve, reject) => {
       writer.once('error', reject);
@@ -747,7 +760,14 @@ async function concatFiles(inputPaths: readonly string[], outputPath: string): P
     if (stat.size <= 0) throw new UpstreamError('Concatenated episode media was empty');
     await fsp.rename(partPath, outputPath);
   } catch (error) {
-    writer.destroy();
+    await new Promise<void>((resolve) => {
+      if (writer.closed || writer.destroyed) {
+        resolve();
+        return;
+      }
+      writer.once('close', () => resolve());
+      writer.destroy();
+    });
     await fsp.rm(partPath, { force: true }).catch(() => {});
     throw error;
   }
@@ -774,7 +794,7 @@ async function remuxWithFfmpeg(
         path.join(chapterDir, initFile),
         ...segmentFiles.map((f) => path.join(chapterDir, f)),
       ];
-      await concatFiles(inputs, rawFmp4Path);
+      await concatFiles(inputs, rawFmp4Path, signal);
       args.push('-i', rawFmp4Path);
     } else {
       const listContent = segmentFiles
@@ -797,6 +817,7 @@ async function remuxWithFfmpeg(
     await execFileAsync(ffmpeg, args, {
       cwd: chapterDir,
       signal,
+      timeout: REMUX_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: 10 * 1024 * 1024,
     });
@@ -807,6 +828,10 @@ async function remuxWithFfmpeg(
     return true;
   } catch (error) {
     if (isAbortError(error, signal)) throw new Error('Cancelled', { cause: error });
+    const detail = error instanceof Error ? error.message : String(error);
+    console.warn(
+      `[episodeDownload] ffmpeg remux failed in ${path.basename(chapterDir)}: ${detail}`,
+    );
     return false;
   } finally {
     await Promise.all([
@@ -856,12 +881,13 @@ async function downloadHlsStream(
 
   const masterVariants = parseHlsMasterPlaylist(mediaText, mediaBaseUrl);
   const audioRenditions = parseHlsAudioRenditions(mediaText, mediaBaseUrl);
+  const ffmpeg = await detectFfmpeg(options.ffmpegPath);
   let selectedAudioPlaylistUrl: string | null = null;
   if (masterVariants.length > 0) {
     let resolvedVariant = false;
     let lastVariantError: unknown;
     // Prefer self-contained variants when ffmpeg is unavailable, or mux demuxed audio via ffmpeg.
-    const detectedFfmpeg = options.ffmpegPath ?? (await detectFfmpeg());
+    const detectedFfmpeg = ffmpeg;
     const orderedVariants = detectedFfmpeg
       ? masterVariants
       : [
@@ -919,6 +945,14 @@ async function downloadHlsStream(
     }
   }
 
+  let cumulativeBytes = 0;
+  const accountBytes = async (added: number) => {
+    cumulativeBytes += added;
+    if (checkStorageQuota) {
+      await checkStorageQuota(cumulativeBytes);
+    }
+  };
+
   // Fetch optional #EXT-X-MAP init segment.
   let initFile: string | null = null;
   if (playlist.initSegmentUrl) {
@@ -937,8 +971,15 @@ async function downloadHlsStream(
       extraHeaders: rangeHeaders,
       maxBytes: MAX_SEGMENT_BYTES,
     });
+    await accountBytes(initRes.buffer.length);
     await writeFileAtomic(path.join(chapterDir, initFile), initRes.buffer);
   }
+
+  // Child AbortController cancels sibling workers immediately if any segment fails.
+  const streamController = new AbortController();
+  const forwardAbort = () => streamController.abort();
+  signal.addEventListener('abort', forwardAbort, { once: true });
+  const segSignal = streamController.signal;
 
   // Evict rejected key fetches so retries don't reuse a failed promise.
   const keyCache = new Map<string, Promise<Buffer>>();
@@ -946,7 +987,7 @@ async function downloadHlsStream(
     let pending = keyCache.get(keyUri);
     if (!pending) {
       pending = fetchGuardedBuffer(sourceId, keyUri, {
-        signal,
+        signal: segSignal,
         streamHeaders: stream.headers,
         maxBytes: MAX_KEY_BYTES,
       })
@@ -976,13 +1017,15 @@ async function downloadHlsStream(
 
   await onProgress?.(0, totalSegments, 0);
 
-  await mapConcurrent(playlist.segments, Math.max(1, concurrency), async (segment) => {
-    const filename = segmentFiles[segment.index];
-    const targetPath = path.join(chapterDir, filename);
-
+  const downloadValidatedSegment = async (
+    segment: (typeof playlist.segments)[number],
+    targetPath: string,
+    label: string,
+    reportProgress: boolean,
+  ) => {
     let lastError: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      if (signal.aborted) throw new Error('Cancelled');
+      if (segSignal.aborted) throw new Error('Cancelled');
       try {
         const rangeHeaders = segment.byteRange
           ? {
@@ -990,7 +1033,7 @@ async function downloadHlsStream(
             }
           : undefined;
         const res = await fetchGuardedBuffer(sourceId, segment.url, {
-          signal,
+          signal: segSignal,
           streamHeaders: stream.headers,
           extraHeaders: rangeHeaders,
           maxBytes: MAX_SEGMENT_BYTES,
@@ -1007,186 +1050,193 @@ async function downloadHlsStream(
         }
 
         if (payload.length === 0) {
-          throw new UpstreamError(`HLS segment ${segment.index + 1} was empty`);
+          throw new UpstreamError(`${label} ${segment.index + 1} was empty`);
         }
 
-        if (checkStorageQuota) {
-          await checkStorageQuota(payload.length);
-        }
-
+        await accountBytes(payload.length);
         await writeFileAtomic(targetPath, payload);
-        completed++;
-        succeeded++;
-        await onProgress?.(completed, totalSegments, succeeded);
+        if (reportProgress) {
+          completed++;
+          succeeded++;
+          await onProgress?.(completed, totalSegments, succeeded);
+        }
         return;
       } catch (error) {
-        if (isAbortError(error, signal)) throw new Error('Cancelled', { cause: error });
+        if (isAbortError(error, segSignal)) throw new Error('Cancelled', { cause: error });
         if (error instanceof ValidationError) throw error;
         lastError = error;
         if (attempt < maxRetries) {
-          await sleepAbortable(500 * Math.pow(2, attempt), signal);
+          await sleepAbortable(500 * Math.pow(2, attempt), segSignal);
         }
       }
     }
 
     throw lastError instanceof Error
       ? lastError
-      : new UpstreamError(
-          `HLS segment ${segment.index + 1} failed after ${maxRetries + 1} attempts`,
-        );
-  });
-
-  if (signal.aborted) throw new Error('Cancelled');
-
-  // Download demuxed #EXT-X-MEDIA:TYPE=AUDIO rendition so ffmpeg can mux audio + video.
-  const audioDir = path.join(chapterDir, '.audio_tmp');
-  let audioInput: { path: string; isConcatList: boolean } | null = null;
-  const ffmpeg = await detectFfmpeg(options.ffmpegPath);
+      : new UpstreamError(`${label} ${segment.index + 1} failed after ${maxRetries + 1} attempts`);
+  };
 
   try {
-    if (selectedAudioPlaylistUrl) {
-      if (!ffmpeg) {
-        throw new UpstreamError(
-          'HLS stream uses a separate audio track and requires ffmpeg to save with audio',
-        );
-      }
-      const audioRes = await fetchGuardedBuffer(sourceId, selectedAudioPlaylistUrl, {
-        signal,
-        streamHeaders: stream.headers,
-        maxBytes: MAX_PLAYLIST_BYTES,
-      });
-      const audioPlaylist = parseHlsMediaPlaylist(
-        audioRes.buffer.toString('utf8'),
-        audioRes.finalUrl,
-      );
-      if (audioPlaylist.segments.length === 0) {
-        throw new UpstreamError('HLS audio rendition playlist contains no segments');
-      }
-      await fsp.mkdir(audioDir, { recursive: true });
-      let audioInitPath: string | null = null;
-      if (audioPlaylist.initSegmentUrl) {
-        const rangeHeaders = audioPlaylist.initSegmentByteRange
-          ? {
-              Range: `bytes=${audioPlaylist.initSegmentByteRange.offset ?? 0}-${(audioPlaylist.initSegmentByteRange.offset ?? 0) + audioPlaylist.initSegmentByteRange.length - 1}`,
-            }
-          : undefined;
-        const initRes = await fetchGuardedBuffer(sourceId, audioPlaylist.initSegmentUrl, {
-          signal,
-          streamHeaders: stream.headers,
-          extraHeaders: rangeHeaders,
-          maxBytes: MAX_SEGMENT_BYTES,
-        });
-        audioInitPath = path.join(audioDir, 'init.m4s');
-        await writeFileAtomic(audioInitPath, initRes.buffer);
-      }
-      const audioSegPaths = audioPlaylist.segments.map((_s, idx) =>
-        path.join(
-          audioDir,
-          `aseg_${String(idx + 1).padStart(5, '0')}.${audioPlaylist.isFmp4 ? 'm4s' : 'ts'}`,
+    await mapConcurrent(
+      playlist.segments,
+      Math.max(1, concurrency),
+      (segment) =>
+        downloadValidatedSegment(
+          segment,
+          path.join(chapterDir, segmentFiles[segment.index]),
+          'HLS segment',
+          true,
         ),
-      );
-      await mapConcurrent(audioPlaylist.segments, Math.max(1, concurrency), async (seg) => {
-        if (signal.aborted) throw new Error('Cancelled');
-        const rangeHeaders = seg.byteRange
-          ? {
-              Range: `bytes=${seg.byteRange.offset ?? 0}-${(seg.byteRange.offset ?? 0) + seg.byteRange.length - 1}`,
-            }
-          : undefined;
-        const segRes = await fetchGuardedBuffer(sourceId, seg.url, {
-          signal,
-          streamHeaders: stream.headers,
-          extraHeaders: rangeHeaders,
-          maxBytes: MAX_SEGMENT_BYTES,
-        });
-        let payload = segRes.buffer;
-        if (seg.key && seg.key.method === 'AES-128' && seg.key.uri) {
-          const keyBytes = await loadKey(seg.key.uri);
-          const iv = deriveAes128Iv(seg.key.iv, seg.sequence);
-          payload = decryptAes128(payload, keyBytes, iv);
-        }
-        if (checkStorageQuota) await checkStorageQuota(payload.length);
-        await writeFileAtomic(audioSegPaths[seg.index], payload);
-      });
-      if (audioPlaylist.isFmp4 && audioInitPath) {
-        const audioCombined = path.join(audioDir, 'audio_combined.m4a');
-        await concatFiles([audioInitPath, ...audioSegPaths], audioCombined);
-        audioInput = { path: audioCombined, isConcatList: false };
-      } else {
-        const audioConcat = path.join(audioDir, 'audio_concat.txt');
-        await fsp.writeFile(
-          audioConcat,
-          `${audioSegPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n')}\n`,
-          'utf8',
-        );
-        audioInput = { path: audioConcat, isConcatList: true };
-      }
-    }
+      { onError: () => streamController.abort() },
+    );
 
-    // Prefer lossless ffmpeg remux to fast-start episode.mp4 when ffmpeg is available.
-    if (ffmpeg) {
-      const remuxed = await remuxWithFfmpeg(
-        ffmpeg,
-        chapterDir,
-        segmentFiles,
-        initFile,
-        playlist.isFmp4,
-        signal,
-        audioInput,
-      );
-      if (remuxed) {
-        await Promise.all([
-          ...segmentFiles.map((file) =>
-            fsp.rm(path.join(chapterDir, file), { force: true }).catch(() => {}),
-          ),
-          ...(initFile
-            ? [fsp.rm(path.join(chapterDir, initFile), { force: true }).catch(() => {})]
-            : []),
-        ]);
-        return {
-          kind: 'mp4',
-          mediaFile: 'episode.mp4',
-          remuxed: true,
-          segmentCount: totalSegments,
-        };
-      }
+    if (signal.aborted) throw new Error('Cancelled');
+
+    // Download demuxed #EXT-X-MEDIA:TYPE=AUDIO rendition so ffmpeg can mux audio + video.
+    const audioDir = path.join(chapterDir, '.audio_tmp');
+    let audioInput: { path: string; isConcatList: boolean } | null = null;
+
+    try {
       if (selectedAudioPlaylistUrl) {
-        throw new UpstreamError('Could not mux separate HLS audio track with ffmpeg');
+        if (!ffmpeg) {
+          throw new UpstreamError(
+            'HLS stream uses a separate audio track and requires ffmpeg to save with audio',
+          );
+        }
+        const audioRes = await fetchGuardedBuffer(sourceId, selectedAudioPlaylistUrl, {
+          signal: segSignal,
+          streamHeaders: stream.headers,
+          maxBytes: MAX_PLAYLIST_BYTES,
+        });
+        if (!isPlaylist(audioRes.buffer.subarray(0, 32))) {
+          throw new UpstreamError('HLS audio rendition did not return a valid playlist');
+        }
+        const audioPlaylist = parseHlsMediaPlaylist(
+          audioRes.buffer.toString('utf8'),
+          audioRes.finalUrl,
+        );
+        if (audioPlaylist.segments.length === 0) {
+          throw new UpstreamError('HLS audio rendition playlist contains no segments');
+        }
+        for (const seg of audioPlaylist.segments) {
+          if (seg.key && seg.key.method !== 'NONE' && seg.key.method !== 'AES-128') {
+            throw new UpstreamError(`Unsupported HLS audio encryption method: ${seg.key.method}`);
+          }
+        }
+        await fsp.mkdir(audioDir, { recursive: true });
+        let audioInitPath: string | null = null;
+        if (audioPlaylist.initSegmentUrl) {
+          const rangeHeaders = audioPlaylist.initSegmentByteRange
+            ? {
+                Range: `bytes=${audioPlaylist.initSegmentByteRange.offset ?? 0}-${(audioPlaylist.initSegmentByteRange.offset ?? 0) + audioPlaylist.initSegmentByteRange.length - 1}`,
+              }
+            : undefined;
+          const initRes = await fetchGuardedBuffer(sourceId, audioPlaylist.initSegmentUrl, {
+            signal: segSignal,
+            streamHeaders: stream.headers,
+            extraHeaders: rangeHeaders,
+            maxBytes: MAX_SEGMENT_BYTES,
+          });
+          await accountBytes(initRes.buffer.length);
+          audioInitPath = path.join(audioDir, 'init.m4s');
+          await writeFileAtomic(audioInitPath, initRes.buffer);
+        }
+        const audioSegPaths = audioPlaylist.segments.map((_s, idx) =>
+          path.join(
+            audioDir,
+            `aseg_${String(idx + 1).padStart(5, '0')}.${audioPlaylist.isFmp4 ? 'm4s' : 'ts'}`,
+          ),
+        );
+        await mapConcurrent(
+          audioPlaylist.segments,
+          Math.max(1, concurrency),
+          (seg) =>
+            downloadValidatedSegment(seg, audioSegPaths[seg.index], 'HLS audio segment', false),
+          { onError: () => streamController.abort() },
+        );
+        if (audioPlaylist.isFmp4 && audioInitPath) {
+          const audioCombined = path.join(audioDir, 'audio_combined.m4a');
+          await concatFiles([audioInitPath, ...audioSegPaths], audioCombined, segSignal);
+          audioInput = { path: audioCombined, isConcatList: false };
+        } else {
+          const audioConcat = path.join(audioDir, 'audio_concat.txt');
+          await fsp.writeFile(
+            audioConcat,
+            `${audioSegPaths.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n')}\n`,
+            'utf8',
+          );
+          audioInput = { path: audioConcat, isConcatList: true };
+        }
       }
-    }
-  } finally {
-    await fsp.rm(audioDir, { recursive: true, force: true }).catch(() => {});
-  }
 
-  // Zero-dependency fallback when ffmpeg is absent or could not remux.
-  if (playlist.isFmp4 && initFile) {
-    const inputs = [
-      path.join(chapterDir, initFile),
-      ...segmentFiles.map((file) => path.join(chapterDir, file)),
-    ];
-    await concatFiles(inputs, path.join(chapterDir, 'episode.mp4'));
-    await Promise.all([
-      fsp.rm(path.join(chapterDir, initFile), { force: true }).catch(() => {}),
-      ...segmentFiles.map((file) =>
-        fsp.rm(path.join(chapterDir, file), { force: true }).catch(() => {}),
-      ),
-    ]);
+      // Prefer lossless ffmpeg remux to fast-start episode.mp4 when ffmpeg is available.
+      if (ffmpeg) {
+        const remuxed = await remuxWithFfmpeg(
+          ffmpeg,
+          chapterDir,
+          segmentFiles,
+          initFile,
+          playlist.isFmp4,
+          signal,
+          audioInput,
+        );
+        if (remuxed) {
+          await Promise.all([
+            ...segmentFiles.map((file) =>
+              fsp.rm(path.join(chapterDir, file), { force: true }).catch(() => {}),
+            ),
+            ...(initFile
+              ? [fsp.rm(path.join(chapterDir, initFile), { force: true }).catch(() => {})]
+              : []),
+          ]);
+          return {
+            kind: 'mp4',
+            mediaFile: 'episode.mp4',
+            remuxed: true,
+            segmentCount: totalSegments,
+          };
+        }
+        if (selectedAudioPlaylistUrl) {
+          throw new UpstreamError('Could not mux separate HLS audio track with ffmpeg');
+        }
+      }
+    } finally {
+      await fsp.rm(audioDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    // Zero-dependency fallback when ffmpeg is absent or could not remux.
+    if (playlist.isFmp4 && initFile) {
+      const inputs = [
+        path.join(chapterDir, initFile),
+        ...segmentFiles.map((file) => path.join(chapterDir, file)),
+      ];
+      await concatFiles(inputs, path.join(chapterDir, 'episode.mp4'), signal);
+      await Promise.all([
+        fsp.rm(path.join(chapterDir, initFile), { force: true }).catch(() => {}),
+        ...segmentFiles.map((file) =>
+          fsp.rm(path.join(chapterDir, file), { force: true }).catch(() => {}),
+        ),
+      ]);
+      return {
+        kind: 'mp4',
+        mediaFile: 'episode.mp4',
+        remuxed: false,
+        segmentCount: totalSegments,
+      };
+    }
+
+    // Keep MPEG-TS segments beside a rewritten local playlist.m3u8 for 100% offline hls.js playback.
+    const localPlaylist = rewriteLocalMediaPlaylist(segmentFiles, mediaText, initFile);
+    await writeFileAtomic(path.join(chapterDir, 'playlist.m3u8'), localPlaylist);
     return {
-      kind: 'mp4',
-      mediaFile: 'episode.mp4',
+      kind: 'hls',
+      mediaFile: 'playlist.m3u8',
       remuxed: false,
       segmentCount: totalSegments,
     };
+  } finally {
+    signal.removeEventListener('abort', forwardAbort);
   }
-
-  // Keep MPEG-TS segments beside a rewritten local playlist.m3u8 for 100% offline hls.js playback.
-  const localPlaylist = rewriteLocalMediaPlaylist(segmentFiles, mediaText, initFile);
-  await writeFileAtomic(path.join(chapterDir, 'playlist.m3u8'), localPlaylist);
-  return {
-    kind: 'hls',
-    mediaFile: 'playlist.m3u8',
-    remuxed: false,
-    segmentCount: totalSegments,
-  };
 }
 
 async function downloadDirectMediaStream(
@@ -1388,6 +1438,7 @@ export async function downloadEpisodeMedia(
   }
 
   await fsp.mkdir(chapterDir, { recursive: true });
+  await cleanDirectoryMediaFiles(chapterDir);
 
   const orderedStreams = orderStreamsByQuality(streams.streams);
   let lastError: unknown;
@@ -1443,10 +1494,12 @@ export async function downloadEpisodeMedia(
         downloadedUnits: totalUnits,
       };
     } catch (error) {
-      if (isAbortError(error, signal)) throw new Error('Cancelled', { cause: error });
-      if (error instanceof ValidationError) throw error;
-      lastError = error;
       await cleanDirectoryMediaFiles(chapterDir);
+      if (isAbortError(error, signal)) throw new Error('Cancelled', { cause: error });
+      if (error instanceof ValidationError && /storage|limit|quota|space/i.test(error.message)) {
+        throw error;
+      }
+      lastError = error;
     }
   }
 
