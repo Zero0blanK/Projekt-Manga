@@ -36,16 +36,16 @@
     "cheerio": "^1.2.0",
     "domhandler": "^6.0.1",
     "https-proxy-agent": "^9.1.0",
-    "playwright": "^1.65.2",
-    "puppeteer": "^26.0.0",
+    "playwright": "^1.66.0",
+    "puppeteer": "^26.1.0",
     "puppeteer-extra": "^3.3.6",
     "puppeteer-extra-plugin-stealth": "^2.11.2",
     "socks-proxy-agent": "^10.1.0",
-    "tldts": "^7.6.4",
+    "tldts": "^7.6.7",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.0",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
