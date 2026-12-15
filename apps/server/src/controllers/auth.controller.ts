@@ -119,10 +119,9 @@ const updateProfile = async (req: Request, res: Response, next: NextFunction) =>
 const changePassword = async (req: Request, res: Response, next: NextFunction) => {
   try {
     // requireAuth guarantees req.user/req.sessionId are set on this route.
-    const { revoked, token } = await authService.changePassword(
+    await authService.changePassword(req.user!.id, req.validated as ChangePasswordBody);
+    const { revoked, token } = await authService.rotateSession(
       req.user!.id,
-      req.sessionId!,
-      req.validated as ChangePasswordBody,
       req.headers['user-agent'],
     );
     setSessionCookie(res, token);

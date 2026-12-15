@@ -25,10 +25,10 @@ function getKey(): Buffer {
       'TOKEN_ENCRYPTION_KEY is not set — tracker sync cannot store credentials without it',
     );
   }
-  const key = Buffer.from(raw, 'base64');
+  const key = /^[0-9a-f]{64}$/i.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
   if (key.length !== 32) {
     throw new ServiceUnavailableError(
-      'TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes (base64-encoded)',
+      'TOKEN_ENCRYPTION_KEY must decode to exactly 32 bytes (base64 or 64-character hex)',
     );
   }
   return key;

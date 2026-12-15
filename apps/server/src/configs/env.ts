@@ -34,9 +34,12 @@ const envSchema = z.object({
     blankAsUnset,
     z
       .string()
-      .refine((value) => Buffer.from(value, 'base64').length === 32, {
-        message: 'must decode to exactly 32 bytes (base64-encoded)',
-      })
+      .refine(
+        (value) => /^[0-9a-f]{64}$/i.test(value) || Buffer.from(value, 'base64').length === 32,
+        {
+          message: 'must decode to exactly 32 bytes (base64 or 64-character hex)',
+        },
+      )
       .optional(),
   ),
   ALLOW_ANONYMOUS_REMOTE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),

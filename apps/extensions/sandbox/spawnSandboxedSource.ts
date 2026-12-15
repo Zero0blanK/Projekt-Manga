@@ -3,23 +3,23 @@ import { fork, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import {
-  SOURCE_ERROR_CODES,
-  type Source,
-  type Mangas,
-  type MangaDetails,
-  type Chapters,
-  type MangaFilter,
-  type Page,
-  type Pagination,
-  type FilterValue,
-  type ChapterPagesResult,
-  type SourceCapabilities,
-  type SourceCataloguePage,
-  type SourcePageRequest,
-  type ContentKind,
-  type EpisodeStreams,
-  type EpisodeStreamFetchOptions,
+import type {
+  SourceErrorCode,
+  Source,
+  Mangas,
+  MangaDetails,
+  Chapters,
+  MangaFilter,
+  Page,
+  Pagination,
+  FilterValue,
+  ChapterPagesResult,
+  SourceCapabilities,
+  SourceCataloguePage,
+  SourcePageRequest,
+  ContentKind,
+  EpisodeStreams,
+  EpisodeStreamFetchOptions,
 } from '@projekt-manga/types';
 import type {
   SourceCallRequest,
@@ -195,7 +195,19 @@ function isChildMessage(message: unknown): message is ChildMessage {
   );
 }
 
-const VALID_SOURCE_ERROR_CODES: ReadonlySet<string> = new Set<string>(SOURCE_ERROR_CODES);
+// Keep this map type-checked against SourceErrorCode instead of importing SOURCE_ERROR_CODES
+// at runtime, because the staged desktop sandbox does not ship @projekt-manga/types in node_modules.
+const SOURCE_ERROR_CODE_TABLE: Record<SourceErrorCode, true> = {
+  NETWORK_ERROR: true,
+  TIMEOUT: true,
+  NOT_FOUND: true,
+  BLOCKED: true,
+  CHALLENGE_REQUIRED: true,
+  RATE_LIMITED: true,
+  PARSE_ERROR: true,
+  UPSTREAM_ERROR: true,
+};
+const VALID_SOURCE_ERROR_CODES: ReadonlySet<string> = new Set(Object.keys(SOURCE_ERROR_CODE_TABLE));
 
 const clampText = (value: unknown, max: number): string | undefined =>
   typeof value === 'string' && value.length > 0 ? value.slice(0, max) : undefined;
