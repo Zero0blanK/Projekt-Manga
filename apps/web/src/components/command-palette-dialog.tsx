@@ -7,6 +7,7 @@ import { useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { CONTENT_KIND_VALUES } from '@projekt-manga/types';
 import {
+  Bookmark,
   CalendarDays,
   Compass,
   Download,
@@ -26,7 +27,7 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { KIND_META, kindOf, metaOf } from '@/lib/content-kinds';
+import { KIND_META, kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import { useMangaLibrary } from '@/lib/library-store';
 import { useUpdateLibrary } from '@/components/library/update-library-button';
 import { SETTINGS_SECTIONS } from '@/components/settings/settings-nav';
@@ -47,6 +48,7 @@ const PAGES = [
     icon: Compass,
   })),
   { label: 'History', href: '/history', icon: History },
+  { label: 'Bookmarks', href: '/bookmarks', icon: Bookmark },
   { label: 'Downloads', href: '/downloads', icon: Download },
   { label: 'Upcoming releases', href: '/upcoming', icon: CalendarDays },
   ...CONTENT_KIND_VALUES.map((kind) => ({
@@ -97,7 +99,7 @@ export default function CommandPaletteDialog({
               onSelect={() =>
                 run(() => {
                   const pick = manga[Math.floor(Math.random() * manga.length)];
-                  router.push(`/manga/${encodeURIComponent(pick.id)}`);
+                  router.push(titleHref(pick));
                 })
               }
             >
@@ -136,7 +138,7 @@ export default function CommandPaletteDialog({
                 <CommandItem
                   key={title.id}
                   value={`title ${title.title} ${meta.label} ${title.id}`}
-                  onSelect={() => run(() => router.push(`/manga/${encodeURIComponent(title.id)}`))}
+                  onSelect={() => run(() => router.push(titleHref(title)))}
                 >
                   <KindIcon className="mr-2 h-4 w-4 shrink-0" />
                   <span className="truncate">{title.title}</span>

@@ -28,9 +28,14 @@ function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: 'inherit', shell: command.endsWith('.cmd') });
 }
 
+function shouldStagePath(srcPath) {
+  const base = path.basename(srcPath).toLowerCase();
+  return base !== 'coverage' && !base.endsWith('.log');
+}
+
 function copyDir(from, to) {
   fs.mkdirSync(path.dirname(to), { recursive: true });
-  fs.cpSync(from, to, { recursive: true });
+  fs.cpSync(from, to, { recursive: true, filter: shouldStagePath });
 }
 
 function installedVersion(appDir, name) {

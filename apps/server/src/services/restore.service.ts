@@ -60,8 +60,10 @@ function schedule(id: string, requestId = currentRequestId()): void {
 
 async function run(id: string): Promise<void> {
   if (!(await restoreJobRepository.claim(id))) return;
-  const row = await restoreJobRepository.getByIdOrThrow(id);
+  let requestId = currentRequestId();
   try {
+    const row = await restoreJobRepository.getByIdOrThrow(id);
+    requestId = row.request_id ?? requestId;
     const backup = JSON.parse(row.payload) as ReplaceBackupBody;
     const total =
       backup.manga.length +
@@ -80,17 +82,21 @@ async function run(id: string): Promise<void> {
         },
       ),
     );
-    progressByJob.delete(id);
   } catch {
     recordDiagnosticEvent({
       level: 'error',
       area: 'restore',
       event: 'restore.transaction_failed',
-      requestId: row.request_id ?? currentRequestId(),
+      requestId,
       jobId: id,
       code: 'RESTORE_FAILED',
     });
-    await restoreJobRepository.markFailed(id);
+    // Retry once on transient DB lock so a job does not stay stuck in `running`.
+    await restoreJobRepository.markFailed(id).catch(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      await restoreJobRepository.markFailed(id).catch(() => undefined);
+    });
+  } finally {
     progressByJob.delete(id);
   }
 }

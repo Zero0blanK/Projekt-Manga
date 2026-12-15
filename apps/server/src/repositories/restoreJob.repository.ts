@@ -112,7 +112,7 @@ const requeueInterrupted = async () =>
 /** Finished jobs only exist so a client can read the outcome; a month is plenty. */
 const pruneFinished = async (olderThan: Date) => {
   await prisma.restore_job.deleteMany({
-    where: { state: { notIn: ACTIVE_STATES }, created_at: { lt: olderThan } },
+    where: { state: { notIn: ACTIVE_STATES }, updated_at: { lt: olderThan } },
   });
 };
 

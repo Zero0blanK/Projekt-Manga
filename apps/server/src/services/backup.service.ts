@@ -38,7 +38,7 @@ export async function buildExport(userId?: string): Promise<ReadingDataExport> {
     mangaService.getManga({}, userId),
     libraryService.getLibraryState(userId),
     historyService.getHistory(userId),
-    downloadService.getAllDownloads(),
+    userId ? Promise.resolve([]) : downloadService.getAllDownloads(),
     categoryService.getCategoryState(userId ?? null),
   ]);
   // A title removed between the list and this read is left out: it's no longer in the library.
@@ -131,10 +131,16 @@ export async function getBackupFile(name: string, userId?: string): Promise<stri
   }
 }
 
-export async function updateBackupConfig(patch: UpdateBackupConfigBody): Promise<BackupConfig> {
-  const config = { ...(await readBackupConfig()), ...patch };
-  await writeBackupConfig(config);
-  return config;
+let configUpdateQueue: Promise<unknown> = Promise.resolve();
+
+export function updateBackupConfig(patch: UpdateBackupConfigBody): Promise<BackupConfig> {
+  const next = configUpdateQueue.then(async () => {
+    const config = { ...(await readBackupConfig()), ...patch };
+    await writeBackupConfig(config);
+    return config;
+  });
+  configUpdateQueue = next.catch(() => undefined);
+  return next;
 }
 
 /**
@@ -155,8 +161,8 @@ export async function runScheduledBackups(now = Date.now()): Promise<number> {
       const [newest] = await listBackups(ownerKey(userId));
       if (newest && now - Date.parse(newest.createdAt) < intervalHours * 60 * 60 * 1000) continue;
       const [manga, history] = await Promise.all([
-        mangaService.getManga({}, userId),
-        historyService.getHistory(userId),
+        mangaService.getManga({ limit: 1 }, userId),
+        historyService.getHistory(userId, { limit: 1 }),
       ]);
       if (manga.length === 0 && history.length === 0) continue;
       await createBackup(userId);
@@ -174,16 +180,41 @@ const BACKUP_CHECK_INTERVAL_MS = 15 * 60 * 1000;
 /** Same reasoning as the extension update check: let startup finish first. */
 const BACKUP_INITIAL_DELAY_MS = 60_000;
 
+let schedulerInitialTimer: NodeJS.Timeout | null = null;
+let schedulerIntervalTimer: NodeJS.Timeout | null = null;
+let scheduledPassRunning = false;
+
 export function startBackupScheduler(): void {
+  if (schedulerInitialTimer || schedulerIntervalTimer) return;
   const run = async () => {
+    if (scheduledPassRunning) return;
+    scheduledPassRunning = true;
     try {
       const written = await runScheduledBackups();
       if (written > 0) console.log(`[Backups] Wrote ${written} automatic backup(s)`);
     } catch (error) {
       console.warn('[Backups] Scheduled backup could not run:', error);
+    } finally {
+      scheduledPassRunning = false;
     }
   };
   // unref() so a pending timer never holds the process open on shutdown.
-  setTimeout(() => void run(), BACKUP_INITIAL_DELAY_MS).unref();
-  setInterval(() => void run(), BACKUP_CHECK_INTERVAL_MS).unref();
+  schedulerInitialTimer = setTimeout(() => {
+    schedulerInitialTimer = null;
+    void run();
+  }, BACKUP_INITIAL_DELAY_MS);
+  schedulerInitialTimer.unref();
+  schedulerIntervalTimer = setInterval(() => void run(), BACKUP_CHECK_INTERVAL_MS);
+  schedulerIntervalTimer.unref();
+}
+
+export function stopBackupScheduler(): void {
+  if (schedulerInitialTimer) {
+    clearTimeout(schedulerInitialTimer);
+    schedulerInitialTimer = null;
+  }
+  if (schedulerIntervalTimer) {
+    clearInterval(schedulerIntervalTimer);
+    schedulerIntervalTimer = null;
+  }
 }

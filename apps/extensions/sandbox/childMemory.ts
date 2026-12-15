@@ -5,6 +5,20 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const LINUX_PAGE_BYTES = 4096;
 
+/** Parses the last quoted CSV column of Windows `tasklist /FO CSV /NH` output into bytes. */
+export function parseWindowsTasklistBytes(stdout: string): number | null {
+  const line = stdout.trim();
+  // "node.exe","1234","Console","1","123,456 K" (or localized suffixes like "Ko", "КБ").
+  if (!line.startsWith('"') || !line.includes('","')) {
+    return null;
+  }
+  const lastColumn = /"([^"]+)"\s*$/.exec(line)?.[1];
+  const kilobytes = lastColumn?.replace(/\D/g, '');
+  if (!kilobytes) return null;
+  const kb = Number(kilobytes);
+  return Number.isFinite(kb) && kb > 0 ? kb * 1024 : null;
+}
+
 /**
  * A process's resident memory, or null when it can't be read.
  *
@@ -24,9 +38,7 @@ export async function residentBytes(pid: number): Promise<number | null> {
         timeout: 5000,
         windowsHide: true,
       });
-      // "node.exe","1234","Console","1","123,456 K"
-      const kilobytes = /"([\d.,\s]+) K"/.exec(stdout)?.[1].replace(/\D/g, '');
-      return kilobytes ? Number(kilobytes) * 1024 : null;
+      return parseWindowsTasklistBytes(stdout);
     }
     const { stdout } = await run('ps', ['-o', 'rss=', '-p', String(pid)], { timeout: 5000 });
     const kilobytes = Number(stdout.trim());

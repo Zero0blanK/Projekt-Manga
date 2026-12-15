@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   getAnimeExtensions,
@@ -667,10 +667,15 @@ export function DiscoverPageClient() {
 
   const urlView = params.get('view');
   const urlTab = params.get('tab');
+  const parsedUrlView: DiscoverView =
+    urlView === 'extensions' || urlTab === 'extensions' ? 'extensions' : 'browse';
+  const prevUrlViewRef = useRef(parsedUrlView);
   useEffect(() => {
-    if (urlView === 'extensions' || urlTab === 'extensions') setView('extensions');
-    else if (urlView === 'browse' || urlTab === 'installed') setView('browse');
-  }, [urlView, urlTab]);
+    if (prevUrlViewRef.current !== parsedUrlView) {
+      prevUrlViewRef.current = parsedUrlView;
+      setView(parsedUrlView);
+    }
+  }, [parsedUrlView]);
 
   const { sources: activeSources } = useSources(kind);
   const { entries: catalogueEntries = EMPTY_CATALOG_ENTRIES, repositories = EMPTY_REPOSITORIES } =
@@ -770,7 +775,7 @@ export function DiscoverPageClient() {
   const crossSourceQuery = query && !params.get('source');
 
   const headerSearch = (
-    <div className="flex w-full min-w-0 items-center gap-2 rounded-full border border-border/60 bg-background px-3 py-1.5 sm:w-72">
+    <div className="flex w-full min-w-0 items-center gap-2 rounded-full border border-border/60 bg-background px-3 py-1.5 transition focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-ring/40 sm:w-72">
       <Search size={16} className="shrink-0 text-muted-foreground" aria-hidden />
       <input
         type="search"

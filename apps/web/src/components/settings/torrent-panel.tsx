@@ -511,6 +511,14 @@ export function TorrentPanel() {
 
         {indexersQuery.isPending ? (
           <LoadingBlock label="Loading torrent indexers" rows={2} />
+        ) : indexersQuery.isError ? (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-t border-border/40 pt-3 text-xs text-destructive"
+          >
+            <span>{errorText(indexersQuery.error, "Couldn't load torrent indexers.")}</span>
+            <ActionButton onClick={() => void indexersQuery.refetch()}>Retry</ActionButton>
+          </div>
         ) : indexers.length === 0 ? (
           <p className="border-t border-border/40 pt-3 text-xs text-muted-foreground">
             No torrent indexers configured yet.

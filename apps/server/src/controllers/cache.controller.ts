@@ -7,7 +7,6 @@ import cacheRepository from '../repositories/cache.repository.js';
 import cacheService from '../services/cache.service.js';
 import storage from '../utils/storage.js';
 import { MangaNotFoundError, NotFoundError } from '../utils/customErrors.js';
-import type { TriggerSyncBody } from '@projekt-manga/schemas';
 import sourceService from '../services/source.service.js';
 import mangaOverrideService from '../services/mangaOverride.service.js';
 import thumbnailQueue from '../workers/thumbnailSync.js';

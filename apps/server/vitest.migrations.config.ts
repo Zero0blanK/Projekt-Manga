@@ -14,7 +14,7 @@ export const migrationTestFiles = [
 ];
 
 export default defineConfig({
-  envFile: false,
+  envDir: false,
   test: {
     environment: 'node',
     globals: false,

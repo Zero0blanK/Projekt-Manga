@@ -536,6 +536,50 @@ export const resolveEntry = async (
   return mal ? { malId: mal } : {};
 };
 
+/** Batched version of `resolveEntry` for release estimates, avoiding 2N+1 queries. */
+export const resolveEntries = async (
+  manga_ids: string[],
+  user_id: string | null,
+): Promise<Map<string, Pick<TitleMetadataLookup, 'anilistId' | 'malId'>>> => {
+  const result = new Map<string, Pick<TitleMetadataLookup, 'anilistId' | 'malId'>>();
+  if (manga_ids.length === 0) return result;
+  const overrides = await mangaOverrideRepository.mapForManga(manga_ids, user_id);
+  const needLinks: string[] = [];
+  for (const id of manga_ids) {
+    const override = overrides.get(id);
+    if (override?.anilist_id != null) {
+      result.set(id, { anilistId: override.anilist_id });
+    } else if (user_id) {
+      needLinks.push(id);
+    } else {
+      result.set(id, {});
+    }
+  }
+  if (user_id && needLinks.length > 0) {
+    const links = await trackerLinkRepository.getForUserAndMangas(user_id, needLinks);
+    const byManga = new Map<string, typeof links>();
+    for (const link of links) {
+      const list = byManga.get(link.manga_id);
+      if (list) list.push(link);
+      else byManga.set(link.manga_id, [link]);
+    }
+    for (const id of needLinks) {
+      const mangaLinks = byManga.get(id) ?? [];
+      const anilist = positiveId(
+        mangaLinks.find((link) => link.tracker === 'ANILIST')?.tracker_media_id,
+      );
+      if (anilist) {
+        result.set(id, { anilistId: anilist });
+        continue;
+      }
+      const mal = positiveId(
+        mangaLinks.find((link) => link.tracker === 'MYANIMELIST')?.tracker_media_id,
+      );
+      result.set(id, mal ? { malId: mal } : {});
+    }
+  }
+  return result;
+};
 /** The cache key a lookup is stored under, or null when it never reaches AniList. */
 function cacheKeyOf(lookup: TitleMetadataLookup): string | null {
   const type = mediaTypeOf(lookup.kind);

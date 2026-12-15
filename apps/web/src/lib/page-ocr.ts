@@ -342,8 +342,31 @@ function cropCanvas({ pixels, width, height }: Grey, glyph: number): HTMLCanvasE
 
 type TesseractWorker = Awaited<ReturnType<(typeof import('tesseract.js'))['createWorker']>>;
 let worker: Promise<TesseractWorker> | null = null;
+let activeOcrJobs = 0;
+let workerIdleTimer: ReturnType<typeof setTimeout> | null = null;
+const WORKER_IDLE_MS = 3 * 60_000;
+
+function clearWorkerIdleTimer(): void {
+  if (workerIdleTimer) {
+    clearTimeout(workerIdleTimer);
+    workerIdleTimer = null;
+  }
+}
+
+function scheduleWorkerIdleTerminate(): void {
+  clearWorkerIdleTimer();
+  if (!worker || activeOcrJobs > 0) return;
+  workerIdleTimer = setTimeout(() => {
+    workerIdleTimer = null;
+    if (activeOcrJobs > 0 || !worker) return;
+    const current = worker;
+    worker = null;
+    void current.then((instance) => instance.terminate()).catch(() => undefined);
+  }, WORKER_IDLE_MS);
+}
 
 function ocrWorker(): Promise<TesseractWorker> {
+  clearWorkerIdleTimer();
   worker ??= import('tesseract.js')
     .then(async ({ createWorker, OEM, PSM }) => {
       const at = (path: string) => new URL(path, window.location.origin).href;
@@ -478,21 +501,28 @@ export async function cropAsPng({ grey }: PageCrop): Promise<string> {
 export async function readPageText(url: string): Promise<TextRegion[]> {
   const crops = await cropPageText(url);
   if (crops.length === 0) return [];
-  const ocr = await ocrWorker();
-  const regions: TextRegion[] = [];
-  for (const crop of crops) {
-    const { data } = await ocr.recognize(cropCanvas(crop.grey, crop.glyph), {}, { blocks: true });
-    const paragraphs = (data.blocks ?? []).flatMap((block) => block.paragraphs);
-    const characters = paragraphs.reduce((sum, p) => sum + p.text.length, 0);
-    const confidence = characters
-      ? paragraphs.reduce((sum, p) => sum + p.confidence * p.text.length, 0) / characters
-      : 0;
-    const text = cleanText(paragraphs.map((p) => p.text).join(''));
-    if (confidence < MIN_CONFIDENCE[crop.kind]) continue;
-    if (!isDialogue(text)) continue;
-    regions.push({ text, ...crop.region });
+  activeOcrJobs += 1;
+  clearWorkerIdleTimer();
+  try {
+    const ocr = await ocrWorker();
+    const regions: TextRegion[] = [];
+    for (const crop of crops) {
+      const { data } = await ocr.recognize(cropCanvas(crop.grey, crop.glyph), {}, { blocks: true });
+      const paragraphs = (data.blocks ?? []).flatMap((block) => block.paragraphs);
+      const characters = paragraphs.reduce((sum, p) => sum + p.text.length, 0);
+      const confidence = characters
+        ? paragraphs.reduce((sum, p) => sum + p.confidence * p.text.length, 0) / characters
+        : 0;
+      const text = cleanText(paragraphs.map((p) => p.text).join(''));
+      if (confidence < MIN_CONFIDENCE[crop.kind]) continue;
+      if (!isDialogue(text)) continue;
+      regions.push({ text, ...crop.region });
+    }
+    return inReadingOrder(withoutOverlaps(regions));
+  } finally {
+    activeOcrJobs = Math.max(0, activeOcrJobs - 1);
+    if (activeOcrJobs === 0) scheduleWorkerIdleTerminate();
   }
-  return inReadingOrder(withoutOverlaps(regions));
 }
 
 /** Runs client-side bubble cropping with a caller-provided OCR callback. */

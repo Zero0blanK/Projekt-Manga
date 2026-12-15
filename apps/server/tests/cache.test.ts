@@ -6,6 +6,12 @@ import app from '../src/app.js';
 import { coverCacheControl } from '../src/controllers/cache.controller.js';
 import { prismaMock } from './mocks/prismaMock.js';
 
+vi.mock('node:dns/promises', () => ({
+  default: {
+    lookup: vi.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+  },
+  lookup: vi.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
 vi.mock('axios', () => ({ default: { get: vi.fn() } }));
 vi.mock('../src/utils/storage.js', () => ({
   default: {

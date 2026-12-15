@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type KeyboardEvent } from 'react';
 import {
   addNotificationChannel,
   getNotificationChannels,
@@ -65,7 +65,7 @@ export function AlertChannels() {
   const [url, setUrl] = useState('');
   const [token, setToken] = useState('');
   const [chatId, setChatId] = useState('');
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [message, setMessage] = useState('');
 
   useEffect(() => {
@@ -102,14 +102,22 @@ export function AlertChannels() {
     setChannels((current) => current?.map((c) => (c.id === next.id ? next : c)) ?? null);
 
   const act = async (id: string, failed: string, work: () => Promise<void>) => {
-    setBusy(id);
+    setBusyIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     setMessage('');
     try {
       await work();
     } catch (error) {
       setMessage(errorText(error, failed));
     } finally {
-      setBusy(null);
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -154,7 +162,7 @@ export function AlertChannels() {
               </div>
               <ToggleSwitch
                 on={channel.enabled}
-                disabled={busy === channel.id}
+                disabled={busyIds.has(channel.id)}
                 label={`Send alerts to ${channel.name}`}
                 onToggle={() =>
                   void act(
@@ -168,7 +176,7 @@ export function AlertChannels() {
                 }
               />
               <ActionButton
-                disabled={busy === channel.id}
+                disabled={busyIds.has(channel.id)}
                 onClick={() =>
                   void act(channel.id, `Couldn't send a test to “${channel.name}”.`, async () =>
                     replace(await testNotificationChannel(channel.id)),
@@ -179,7 +187,7 @@ export function AlertChannels() {
               </ActionButton>
               <ActionButton
                 variant="destructive"
-                disabled={busy === channel.id}
+                disabled={busyIds.has(channel.id)}
                 onClick={() =>
                   void act(channel.id, `Couldn't remove “${channel.name}”.`, async () => {
                     await removeNotificationChannel(channel.id);
@@ -203,22 +211,44 @@ export function AlertChannels() {
           }}
         >
           <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Service">
-            {KINDS.map((option) => (
-              <button
-                key={option.kind}
-                type="button"
-                role="radio"
-                aria-checked={kind === option.kind}
-                onClick={() => setKind(option.kind)}
-                className={`rounded-full border px-3 py-1 text-xs ${
-                  kind === option.kind
-                    ? 'border-primary/60 bg-primary/10 text-primary'
-                    : 'border-border/60 text-muted-foreground'
-                }`}
-              >
-                {option.label}
-              </button>
-            ))}
+            {KINDS.map((option, index) => {
+              const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+                let nextIndex: number | null = null;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                  nextIndex = (index + 1) % KINDS.length;
+                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                  nextIndex = (index - 1 + KINDS.length) % KINDS.length;
+                } else if (event.key === 'Home') {
+                  nextIndex = 0;
+                } else if (event.key === 'End') {
+                  nextIndex = KINDS.length - 1;
+                }
+                if (nextIndex === null) return;
+                event.preventDefault();
+                setKind(KINDS[nextIndex]!.kind);
+                const group = event.currentTarget.closest('[role="radiogroup"]');
+                const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+                radios?.[nextIndex]?.focus();
+              };
+              return (
+                <button
+                  key={option.kind}
+                  type="button"
+                  role="radio"
+                  aria-checked={kind === option.kind}
+                  tabIndex={kind === option.kind ? 0 : -1}
+                  onKeyDown={handleKeyDown}
+                  onClick={() => setKind(option.kind)}
+                  className={`rounded-full border px-3 py-1 text-xs ${
+                    kind === option.kind
+                      ? 'border-primary/60 bg-primary/10 text-primary'
+                      : 'border-border/60 text-muted-foreground'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
           </div>
           <p className="text-xs text-muted-foreground">
             {KINDS.find((k) => k.kind === kind)?.help}
@@ -265,10 +295,12 @@ export function AlertChannels() {
             />
           )}
           <div className="flex justify-end gap-2">
-            <ActionButton onClick={() => setAdding(false)}>Cancel</ActionButton>
+            <ActionButton disabled={busyIds.has('add')} onClick={() => setAdding(false)}>
+              Cancel
+            </ActionButton>
             <button
               type="submit"
-              disabled={busy === 'add'}
+              disabled={busyIds.has('add')}
               className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
             >
               Add channel

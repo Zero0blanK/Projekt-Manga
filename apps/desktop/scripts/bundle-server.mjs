@@ -79,9 +79,10 @@ export async function bundleServer({ serverDir, outDir }) {
       const name = packageOfInput(nativeFile[1]) ?? nativeFile[1];
       throw new Error(
         `[bundle] ${name} contains a native binary and cannot be bundled. Add it to EXTERNAL in apps/desktop/scripts/bundle-server.mjs: '${name}': 'Native binary (.node).'`,
+        { cause: error },
       );
     }
-    throw new Error(`[bundle] esbuild failed:\n${messages || error.message}`);
+    throw new Error(`[bundle] esbuild failed:\n${messages || error.message}`, { cause: error });
   }
 
   // Bundled packages that mention their own location must have been reviewed.

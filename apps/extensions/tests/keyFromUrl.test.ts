@@ -107,4 +107,29 @@ describe('keysFromUrls through the sandbox', () => {
       source.dispose();
     }
   });
+
+  it('isolates keysFromUrls in a one-shot child without disrupting concurrent normal fetches', async () => {
+    let requests = 0;
+    const server = http.createServer((_req, res) => {
+      requests += 1;
+      setTimeout(() => res.end('ok'), 150);
+    });
+    const port = await new Promise<number>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve((server.address() as { port: number }).port)),
+    );
+    const source = spawn('url-keys-source.mjs', ['127.0.0.1']);
+    try {
+      const slowUrl = `http://127.0.0.1:${port}/slow`;
+      const [manga, keys] = await Promise.all([
+        source.fetchManga(slowUrl),
+        source.keysFromUrls({ manga: ['/title/abc'], chapters: [] }),
+      ]);
+      expect(manga).toEqual([]);
+      expect(keys).toEqual({ supported: true, manga: ['abc'], chapters: [] });
+      expect(requests).toBe(1);
+    } finally {
+      source.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
 });

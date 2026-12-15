@@ -266,8 +266,16 @@ export function AppShell({ children }: { children: ReactNode }) {
           sync wait for it above, since the restore holds the database's write lock. */}
       <RestoreStatusCard />
       <div>
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[100] focus:rounded-md focus:bg-popover focus:px-3 focus:py-2 focus:text-sm focus:font-medium focus:text-popover-foreground focus:shadow-lg focus:ring-2 focus:ring-ring"
+        >
+          Skip to content
+        </a>
         {!isReaderPath && <FloatingNav />}
         <main
+          id="main-content"
+          tabIndex={-1}
           className={`min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28${
             navAutoHides(pathname) ? ' sm:pointer-fine:pt-3!' : ''
           }`}

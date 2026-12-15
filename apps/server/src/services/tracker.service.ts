@@ -33,6 +33,8 @@ import {
 // Single-server in-memory OAuth CSRF state + PKCE code_verifier (10 min TTL, single-use).
 const PENDING_STATE_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_STATES = 1000;
+const MAX_PENDING_STATES_PER_USER = 20;
+const TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const pendingStates = new Map<
   string,
   { user_id: string; tracker: TrackerServiceEnum; code_verifier: string; expires_at: number }
@@ -50,6 +52,15 @@ function issueState(
   tracker: TrackerServiceEnum,
 ): { state: string; code_verifier: string } {
   sweepExpiredStates();
+  // Cap pending states per user first so one user cannot evict other users' OAuth states.
+  const userStates: string[] = [];
+  for (const [key, entry] of pendingStates) {
+    if (entry.user_id === user_id) userStates.push(key);
+  }
+  while (userStates.length >= MAX_PENDING_STATES_PER_USER) {
+    const oldestUserState = userStates.shift();
+    if (oldestUserState) pendingStates.delete(oldestUserState);
+  }
   while (pendingStates.size >= MAX_PENDING_STATES) {
     const oldestKey = pendingStates.keys().next().value;
     if (oldestKey === undefined) break;
@@ -173,8 +184,9 @@ async function getValidAccessToken(
   account: NonNullable<TrackerAccountRow>,
 ): Promise<string> {
   const adapter = getTrackerAdapter(tracker);
-  const isExpired = account.expires_at != null && account.expires_at.getTime() <= Date.now();
-  if (!isExpired) {
+  const needsRefresh = (row: NonNullable<TrackerAccountRow>) =>
+    row.expires_at != null && row.expires_at.getTime() <= Date.now() + TOKEN_EXPIRY_BUFFER_MS;
+  if (!needsRefresh(account)) {
     return decryptToken(account.access_token);
   }
 
@@ -191,16 +203,31 @@ async function getValidAccessToken(
   }
 
   const refreshPromise = (async () => {
-    const refreshed = await adapter.refreshTokens!(decryptToken(account.refresh_token!));
-    await trackerAccountRepository.upsert(user_id, tracker, {
+    // Re-read the row inside the deduplicated lock so a stale caller never re-submits an
+    // already-rotated refresh token or resurrects an account disconnected mid-flight.
+    const fresh = await trackerAccountRepository.getByUserAndTracker(user_id, tracker);
+    if (!fresh) {
+      throw new UnauthorizedError(`Your ${tracker} connection was disconnected.`);
+    }
+    if (!needsRefresh(fresh)) {
+      return decryptToken(fresh.access_token);
+    }
+    if (!fresh.refresh_token) {
+      throw new UnauthorizedError(
+        `Your ${tracker} connection has expired — reconnect it in Settings.`,
+      );
+    }
+    const refreshed = await adapter.refreshTokens!(decryptToken(fresh.refresh_token));
+    const updated = await trackerAccountRepository.updateTokens(user_id, tracker, {
       access_token: encryptToken(refreshed.access_token),
       refresh_token: refreshed.refresh_token
         ? encryptToken(refreshed.refresh_token)
-        : account.refresh_token,
+        : fresh.refresh_token,
       expires_at: refreshed.expires_at,
-      tracker_user_id: account.tracker_user_id,
-      tracker_username: account.tracker_username,
     });
+    if (updated.count === 0) {
+      throw new UnauthorizedError(`Your ${tracker} connection was disconnected.`);
+    }
     return refreshed.access_token;
   })();
 
@@ -435,6 +462,20 @@ async function resolveLinkKinds(links: EnabledLinks): Promise<Map<string, Conten
   return kinds;
 }
 
+// Serialize concurrent pushes per (user, tracker, manga) so check-then-create adapters
+// (Kitsu, Shikimori, MangaUpdates) never race two parallel POST creates on the same entry.
+const pushQueues = new Map<string, Promise<unknown>>();
+
+function serializePush<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const prev = pushQueues.get(key) ?? Promise.resolve();
+  const next = prev.then(work, work);
+  const cleanup = next.finally(() => {
+    if (pushQueues.get(key) === cleanup) pushQueues.delete(key);
+  });
+  pushQueues.set(key, cleanup);
+  return next;
+}
+
 async function pushToLinks(
   links: EnabledLinks,
   user_id: string,
@@ -449,24 +490,26 @@ async function pushToLinks(
   ) => Promise<void>,
 ): Promise<void> {
   for (const link of links) {
-    try {
-      const adapter = getTrackerAdapter(link.tracker);
-      if (!adapter.supportedKinds.includes(kind)) {
-        continue;
+    await serializePush(`${user_id}:${link.tracker}:${manga_id}`, async () => {
+      try {
+        const adapter = getTrackerAdapter(link.tracker);
+        if (!adapter.supportedKinds.includes(kind)) {
+          return;
+        }
+        const account = await trackerAccountRepository.getByUserAndTracker(user_id, link.tracker);
+        if (!account) {
+          return;
+        }
+        const accessToken = await getValidAccessToken(user_id, link.tracker, account);
+        await apply(adapter, accessToken, link.tracker_media_id, kind);
+        await trackerLinkRepository.touchSyncedAt(link.id);
+      } catch (error) {
+        console.error(
+          `[tracker] Failed to push ${label} for manga ${manga_id} to ${link.tracker}:`,
+          error,
+        );
       }
-      const account = await trackerAccountRepository.getByUserAndTracker(user_id, link.tracker);
-      if (!account) {
-        continue;
-      }
-      const accessToken = await getValidAccessToken(user_id, link.tracker, account);
-      await apply(adapter, accessToken, link.tracker_media_id, kind);
-      await trackerLinkRepository.touchSyncedAt(link.id);
-    } catch (error) {
-      console.error(
-        `[tracker] Failed to push ${label} for manga ${manga_id} to ${link.tracker}:`,
-        error,
-      );
-    }
+    });
   }
 }
 

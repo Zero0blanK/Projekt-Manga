@@ -8,9 +8,11 @@ import { metaOf, titleHref } from '@/lib/content-kinds';
 import { Calendar } from '@/components/ui/calendar';
 import { Cover } from '@/components/cover';
 import { EmptyState, PageHeader, PageShell, RowList } from '@/components/page-shell';
+import { RowListSkeleton } from '@/components/skeletons';
 import { useMangaLibrary } from '@/lib/library-store';
 import { LoadError } from '@/components/load-error';
 import { isAborted } from '@/lib/report-error';
+import { useScrollBehavior } from '@/lib/scroll';
 import { dayKey, groupUpcoming } from '@/lib/upcoming';
 
 const dayLabel = (date: Date | null) =>
@@ -31,6 +33,7 @@ export function UpcomingPageClient() {
   const [estimates, setEstimates] = useState<ReleaseEstimate[] | null>(null);
   const [failure, setFailure] = useState<unknown>(null);
   const [attempt, setAttempt] = useState(0);
+  const scrollBehavior = useScrollBehavior();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -73,9 +76,9 @@ export function UpcomingPageClient() {
           </LoadError>
         </div>
       ) : estimates === null || libraryLoading ? (
-        <p role="status" className="mt-8 text-sm text-muted-foreground">
-          Loading…
-        </p>
+        <div className="mt-8" role="status" aria-label="Loading upcoming releases">
+          <RowListSkeleton count={4} />
+        </div>
       ) : days.length === 0 ? (
         <div className="mt-8">
           <EmptyState icon={CalendarDays}>
@@ -92,7 +95,7 @@ export function UpcomingPageClient() {
             onDayClick={(date) =>
               document
                 .getElementById(`upcoming-${dayKey(date)}`)
-                ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                ?.scrollIntoView({ behavior: scrollBehavior, block: 'start' })
             }
           />
           <div className="min-w-0 space-y-6">

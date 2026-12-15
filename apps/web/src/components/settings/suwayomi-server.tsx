@@ -35,17 +35,19 @@ const refreshSources = () =>
  * The password is write-only: the server stores it encrypted and only says one is saved,
  * so the field starts empty, is cleared after a save, and leaving it empty keeps it.
  */
-export function SuwayomiServer() {
+export function SuwayomiServer({ onRemoved }: { onRemoved?: () => void } = {}) {
   const [saved, setSaved] = useState<SuwayomiSettings | null | undefined>(undefined);
   const [unavailable, setUnavailable] = useState(false);
   const [enabled, setEnabled] = useState(true);
   const [url, setUrl] = useState(DEFAULT_URL);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [activeAction, setActiveAction] = useState<'save' | 'test' | 'import' | 'remove' | null>(
+    null,
+  );
   const { confirm, dialog } = useConfirm();
   const [message, setMessage] = useState('');
+  const busy = activeAction !== null;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -72,8 +74,12 @@ export function SuwayomiServer() {
     );
   if (saved === undefined) return <LoadingBlock label="Loading the Suwayomi server settings" />;
 
-  const act = async (work: () => Promise<void>, fallback: string) => {
-    setBusy(true);
+  const act = async (
+    action: 'save' | 'test' | 'import' | 'remove',
+    work: () => Promise<void>,
+    fallback: string,
+  ) => {
+    setActiveAction(action);
     setMessage('');
     try {
       await work();
@@ -82,54 +88,65 @@ export function SuwayomiServer() {
     } finally {
       // The password never stays on screen, saved or not.
       setPassword('');
-      setBusy(false);
+      setActiveAction(null);
     }
   };
 
   const save = (clearPassword = false) =>
-    act(async () => {
-      const next = await saveSuwayomiSettings({
-        enabled,
-        url: url.trim(),
-        username: username.trim() || null,
-        ...(password ? { password } : {}),
-        ...(clearPassword ? { clear_password: true } : {}),
-      });
-      setSaved(next);
-      await refreshSources();
-      if (!next.enabled) {
-        setMessage('Saved. Its sources are hidden while the connection is off.');
-        return;
-      }
-      try {
-        const found = await testSuwayomiConnection();
-        setMessage(
-          `Saved. Connected to ${found.name}${found.version ? ` ${found.version}` : ''}: ${found.sources} ${found.sources === 1 ? 'source' : 'sources'}.`,
-        );
-      } catch (error) {
-        setMessage(`Saved, but the server didn't answer: ${errorText(error, 'unknown error')}`);
-      }
-    }, "Couldn't save the Suwayomi server.");
+    act(
+      'save',
+      async () => {
+        const next = await saveSuwayomiSettings({
+          enabled,
+          url: url.trim(),
+          username: username.trim() || null,
+          ...(!clearPassword && password ? { password } : {}),
+          ...(clearPassword ? { clear_password: true } : {}),
+        });
+        setSaved(next);
+        await refreshSources();
+        if (!next.enabled) {
+          setMessage('Saved. Its sources are hidden while the connection is off.');
+          return;
+        }
+        try {
+          const found = await testSuwayomiConnection();
+          setMessage(
+            `Saved. Connected to ${found.name}${found.version ? ` ${found.version}` : ''}: ${found.sources} ${found.sources === 1 ? 'source' : 'sources'}.`,
+          );
+        } catch (error) {
+          setMessage(`Saved, but the server didn't answer: ${errorText(error, 'unknown error')}`);
+        }
+      },
+      "Couldn't save the Suwayomi server.",
+    );
 
   const test = () =>
-    act(async () => {
-      setTesting(true);
-      const found = await testSuwayomiConnection().finally(() => setTesting(false));
-      setMessage(
-        `Connected to ${found.name}${found.version ? ` ${found.version}` : ''}: ${found.sources} ${found.sources === 1 ? 'source' : 'sources'}.`,
-      );
-      await refreshSources();
-    }, "Couldn't reach the Suwayomi server.");
+    act(
+      'test',
+      async () => {
+        const found = await testSuwayomiConnection();
+        setMessage(
+          `Connected to ${found.name}${found.version ? ` ${found.version}` : ''}: ${found.sources} ${found.sources === 1 ? 'source' : 'sources'}.`,
+        );
+        await refreshSources();
+      },
+      "Couldn't reach the Suwayomi server.",
+    );
 
   const importLibrary = () =>
-    act(async () => {
-      const { titles } = await importSuwayomiLibrary();
-      setMessage(
-        titles
-          ? `Importing ${titles} ${titles === 1 ? 'title' : 'titles'}, with their read progress. They appear in your library shortly.`
-          : 'Suwayomi has no library titles to import.',
-      );
-    }, "Couldn't import the Suwayomi library.");
+    act(
+      'import',
+      async () => {
+        const { titles } = await importSuwayomiLibrary();
+        setMessage(
+          titles
+            ? `Importing ${titles} ${titles === 1 ? 'title' : 'titles'}, with their read progress. They appear in your library shortly.`
+            : 'Suwayomi has no library titles to import.',
+        );
+      },
+      "Couldn't import the Suwayomi library.",
+    );
 
   const remove = async () => {
     // Titles from this server use its own ids, so they stop opening without it.
@@ -140,15 +157,20 @@ export function SuwayomiServer() {
       confirmLabel: 'Remove server',
     });
     if (!removing) return;
-    await act(async () => {
-      await removeSuwayomiSettings();
-      setSaved(null);
-      setEnabled(true);
-      setUrl(DEFAULT_URL);
-      setUsername('');
-      setMessage('Removed.');
-      await refreshSources();
-    }, "Couldn't remove the Suwayomi server.");
+    await act(
+      'remove',
+      async () => {
+        await removeSuwayomiSettings();
+        setSaved(null);
+        setEnabled(true);
+        setUrl(DEFAULT_URL);
+        setUsername('');
+        setMessage('Removed.');
+        onRemoved?.();
+        await refreshSources();
+      },
+      "Couldn't remove the Suwayomi server.",
+    );
   };
 
   const passwordSaved = Boolean(saved?.has_password);
@@ -239,12 +261,12 @@ export function SuwayomiServer() {
           )}
           {saved?.enabled && (
             <ActionButton disabled={busy} onClick={() => void importLibrary()}>
-              Import library
+              {activeAction === 'import' ? 'Importing…' : 'Import library'}
             </ActionButton>
           )}
           {saved?.enabled && (
             <ActionButton disabled={busy} onClick={() => void test()}>
-              {testing ? 'Testing…' : 'Test connection'}
+              {activeAction === 'test' ? 'Testing…' : 'Test connection'}
             </ActionButton>
           )}
           <button
@@ -252,7 +274,7 @@ export function SuwayomiServer() {
             disabled={busy}
             className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
           >
-            {busy && !testing ? 'Saving…' : 'Save'}
+            {activeAction === 'save' ? 'Saving…' : 'Save'}
           </button>
         </div>
       </form>

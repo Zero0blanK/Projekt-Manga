@@ -3,9 +3,21 @@
   "releases": [
     {
       "version": "2.0.0",
-      "date": "2026-12-10",
-      "summary": "A reader settings panel, page translations that stay saved, a Linux app, smaller signed updates, a new look taken from the app icon, and a long list of fixes.",
+      "date": "2026-12-15",
+      "summary": "Anime support with a built-in player and engine, a reader settings panel, page translations that stay saved, a Linux app, smaller signed updates, Aya's new look, and a comprehensive security, performance, and accessibility hardening pass.",
       "changes": [
+        {
+          "type": "added",
+          "text": "Anime library, Discover anime, title previews and a built-in episode player with seek previews, subtitle and audio track switching, offline episode downloads, and progress tracking"
+        },
+        {
+          "type": "added",
+          "text": "Built-in anime engine supporting Aniyomi extension repositories, plus optional TorrServer streaming for torrent anime sources"
+        },
+        {
+          "type": "added",
+          "text": "Account display names can now be edited and saved from Settings › Account, and clearing multiple History entries runs in a single server request"
+        },
         {
           "type": "added",
           "text": "Reader settings in a side panel: layout, display, controls, translation and chapter tools in one place. Open it with the gear, the S key or a right-click on a page. It changes this title's settings by default, or every title's"
@@ -140,7 +152,19 @@
         },
         {
           "type": "improved",
-          "text": "Security: admin requests that arrive through a proxy must use the admin token, source requests never follow redirects to private addresses, and stricter policies from the server are kept"
+          "text": "Security: admin requests that arrive through a proxy must use the admin token, remote deployments require an account or admin token for writes and saved translations, source and DoH requests block private/local addresses, Puppeteer runs with Chromium's sandbox and isolated sessions, and Electron's content security policy is tightened"
+        },
+        {
+          "type": "improved",
+          "text": "Long-strip reading stays smooth on long chapters: off-screen chapters virtualize with height-preserving placeholders, page enhancement shares a single WebGL pipeline, and the browser OCR worker shuts down when idle"
+        },
+        {
+          "type": "improved",
+          "text": "Accessibility and cross-browser support: skip-to-content navigation, global focus rings, WCAG AA contrast across Frost and Classic themes, keyboard-accessible Account tabs, radio-style menus, inert disabled settings rows, and Firefox/Safari-compatible Settings hash navigation"
+        },
+        {
+          "type": "improved",
+          "text": "Database and desktop reliability: startup migrations checkpoint SQLite WAL files under a cross-process lock with checksum verification, graceful shutdown closes database connections cleanly, and server media/translation/download queues enforce backpressure limits"
         },
         {
           "type": "changed",
@@ -241,6 +265,30 @@
         {
           "type": "fixed",
           "text": "Choosing another language for a multilingual extension turned its pin and its incognito mode off"
+        },
+        {
+          "type": "fixed",
+          "text": "Switching accounts or signing out now clears all Service Worker caches, queued offline progress, and in-memory translation caches so previous-account data never leaks across profiles"
+        },
+        {
+          "type": "fixed",
+          "text": "Episode player remembers volume and mute across episodes, matches subtitles reliably alongside embedded HLS tracks, flushes watch progress reliably on tab close, and resets compatibility audio when switching streams"
+        },
+        {
+          "type": "fixed",
+          "text": "Reader page enhancement no longer revokes blob URLs still shown on screen, Long Strip surfaces the active page to the reader header, Paged zoom disables accidental snap flips, and local CBZ retry/seek preserve your archive and position"
+        },
+        {
+          "type": "fixed",
+          "text": "Command palette routes anime titles to /anime/ and includes Bookmarks, clicking Discover in the navigation bar resets out of the Extensions tab, and the non-functional Interface language placeholder was removed"
+        },
+        {
+          "type": "fixed",
+          "text": "Desktop tracker OAuth redirects no longer get blocked by navigation guards, Close-to-tray keeps its tray icon when startup-in-background is toggled off, and local startup cache errors no longer trigger unhandled rejections"
+        },
+        {
+          "type": "fixed",
+          "text": "Tracker token refreshes no longer resurrect disconnected accounts or race concurrent status/score pushes, account-scoped backups exclude global downloads, and duplicate active chapter downloads are prevented at the database level"
         }
       ]
     },

@@ -34,7 +34,8 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
   const [archive, setArchive] = useState<LocalArchive | null>(null);
   const [archiveOwner, setArchiveOwner] = useState<string | null>(null);
   const [error, setError] = useState('');
-  const [retry, setRetry] = useState(0);
+  const [archiveRetry, setArchiveRetry] = useState(0);
+  const [pageRetry, setPageRetry] = useState(0);
   const [savedPage, savePage] = useProfilePreference(`local-archive-page:${id}`, parseLocalPage, 1);
   const [page, setPage] = useState(savedPage);
   const [urls, setUrls] = useState<string[]>([]);
@@ -84,7 +85,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
     return () => {
       cancelled = true;
     };
-  }, [id, user?.id, loading, retry]);
+  }, [id, user?.id, loading, archiveRetry]);
   useEffect(() => {
     const retained = activeUrls.current;
     return () => {
@@ -139,7 +140,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
     return () => {
       cancelled = true;
     };
-  }, [archive, page, pagePrefetchAhead, id, loading, retry, archiveOwner, user?.id]);
+  }, [archive, page, pagePrefetchAhead, id, loading, pageRetry, archiveOwner, user?.id]);
   if (!archive || loading || archiveOwner !== (user?.id ?? 'anonymous'))
     return (
       <div className="mx-auto max-w-xl space-y-4 p-6">
@@ -147,7 +148,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
         {error && (
           <button
             type="button"
-            onClick={() => setRetry((value) => value + 1)}
+            onClick={() => setArchiveRetry((value) => value + 1)}
             className="rounded border p-2"
           >
             Retry
@@ -179,7 +180,12 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
     thumbnailUrl: null,
     inLibrary: false,
   };
-  const seek = (next: number) => setPage(Math.min(archive.pageCount, Math.max(1, next)));
+  const seek = (next: number) => {
+    const clamped = Math.min(archive.pageCount, Math.max(1, next));
+    setPage(clamped);
+    // Incognito: the page is shown but its position isn't remembered.
+    if (!isAppIncognito()) savePage(clamped);
+  };
   return (
     <ReaderColorFilterContext.Provider value={colorFilter}>
       <div className="fixed inset-0 z-50 flex flex-col" style={{ background, right: panelInset }}>
@@ -222,7 +228,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
               className="ml-2 underline"
               onClick={() => {
                 setError('');
-                setRetry((value) => value + 1);
+                setPageRetry((value) => value + 1);
               }}
             >
               Retry page
@@ -243,11 +249,7 @@ export default function LocalReaderPage({ params }: { params: Promise<{ id: stri
             pageUrls={urls}
             pagesPerView={pageLayout === 'Single page' ? 1 : 2}
             page={Math.min(page, archive.pageCount)}
-            onPositionChange={(next) => {
-              seek(next);
-              // Incognito: the page is shown but its position isn't remembered.
-              if (!isAppIncognito()) savePage(next);
-            }}
+            onPositionChange={seek}
             onVisiblePage={seek}
             hasNextChapter={false}
             nextChapterNumber={0}

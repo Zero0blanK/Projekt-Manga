@@ -1,6 +1,10 @@
 import axios from 'axios';
 import type { ContentKind, ShelfStatus } from '@projekt-manga/types';
-import { ServiceUnavailableError, UpstreamError } from '../../utils/customErrors.js';
+import {
+  ServiceUnavailableError,
+  UpstreamError,
+  ValidationError,
+} from '../../utils/customErrors.js';
 import { requestWithRetry, toTrackerError } from './httpRetry.js';
 import type {
   TrackerAdapter,
@@ -179,11 +183,19 @@ const searchMedia = async (
   }));
 };
 
+function parseAniListMediaId(mediaId: string): number {
+  if (!/^\d+$/.test(mediaId)) throw new ValidationError('Invalid AniList media ID');
+  const id = Number(mediaId);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new ValidationError('Invalid AniList media ID');
+  return id;
+}
+
 const getProgress = async (
   accessToken: string,
   mediaId: string,
   kind: ContentKind = 'manga',
 ): Promise<TrackerProgress | null> => {
+  const id = parseAniListMediaId(mediaId);
   const data = await graphqlRequest<{
     Media: {
       mediaListEntry: {
@@ -200,7 +212,7 @@ const getProgress = async (
         mediaListEntry { status progress score(format: POINT_100) updatedAt }
       }
     }`,
-    { id: Number(mediaId), type: mediaTypeOf(kind) },
+    { id, type: mediaTypeOf(kind) },
   );
 
   const entry = data.Media.mediaListEntry;
@@ -223,12 +235,13 @@ const updateProgress = async (
   progress: number,
   _kind: ContentKind = 'manga',
 ): Promise<void> => {
+  const id = parseAniListMediaId(mediaId);
   await graphqlRequest(
     accessToken,
     `mutation ($mediaId: Int, $progress: Int) {
       SaveMediaListEntry(mediaId: $mediaId, progress: $progress) { id }
     }`,
-    { mediaId: Number(mediaId), progress },
+    { mediaId: id, progress },
   );
 };
 
@@ -238,12 +251,13 @@ const updateStatus = async (
   status: string,
   _kind: ContentKind = 'manga',
 ): Promise<void> => {
+  const id = parseAniListMediaId(mediaId);
   await graphqlRequest(
     accessToken,
     `mutation ($mediaId: Int, $status: MediaListStatus) {
       SaveMediaListEntry(mediaId: $mediaId, status: $status) { id }
     }`,
-    { mediaId: Number(mediaId), status },
+    { mediaId: id, status },
   );
 };
 
@@ -253,12 +267,13 @@ const updateScore = async (
   score: number,
   _kind: ContentKind = 'manga',
 ): Promise<void> => {
+  const id = parseAniListMediaId(mediaId);
   await graphqlRequest(
     accessToken,
     `mutation ($mediaId: Int, $scoreRaw: Int) {
       SaveMediaListEntry(mediaId: $mediaId, scoreRaw: $scoreRaw) { id }
     }`,
-    { mediaId: Number(mediaId), scoreRaw: score },
+    { mediaId: id, scoreRaw: score },
   );
 };
 

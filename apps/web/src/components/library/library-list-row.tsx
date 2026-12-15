@@ -166,7 +166,10 @@ export function LibraryListRow({
       {/* Shelf and categories */}
       <div className="hidden min-w-0 shrink-0 items-center gap-1.5 sm:flex">
         <DropdownMenu modal={false}>
-          <DropdownMenuTrigger className="flex h-7 min-w-28 items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-background px-2 py-1 text-[11px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary xl:min-w-0 xl:flex-1">
+          <DropdownMenuTrigger
+            aria-label="Shelf"
+            className="flex h-7 min-w-28 items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-background px-2 py-1 text-[11px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary xl:min-w-0 xl:flex-1"
+          >
             <span className="truncate">
               {shelf ? filters.find((f) => f.value === shelf)?.label : 'No shelf'}
             </span>
@@ -177,11 +180,12 @@ export function LibraryListRow({
               <DropdownMenuItem
                 key={f.value}
                 onSelect={() => {
-                  applyLibraryAction(
+                  void applyLibraryAction(
                     libraryActions.setShelf(manga.id, f.value as ShelfStatus),
                     "Couldn't move this title — it's been restored.",
-                  );
-                  toast({ description: `${manga.title} moved to ${f.label}` });
+                  ).then((ok) => {
+                    if (ok) toast({ description: `${manga.title} moved to ${f.label}` });
+                  });
                 }}
                 className={`text-xs ${f.value === shelf ? 'text-primary' : ''}`}
               >
@@ -191,11 +195,12 @@ export function LibraryListRow({
             {shelf && (
               <DropdownMenuItem
                 onSelect={() => {
-                  applyLibraryAction(
+                  void applyLibraryAction(
                     libraryActions.removeShelf(manga.id),
                     "Couldn't clear this shelf — it's been restored.",
-                  );
-                  toast({ description: `${manga.title} removed from ${shelf}` });
+                  ).then((ok) => {
+                    if (ok) toast({ description: `${manga.title} removed from ${shelf}` });
+                  });
                 }}
                 className="text-xs text-muted-foreground"
               >

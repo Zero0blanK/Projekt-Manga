@@ -14,13 +14,14 @@ const OUT_MS = 380;
 export function SplashIntro({ ready, onFinish }: { ready: boolean; onFinish?: () => void }) {
   const [phase, setPhase] = useState<Phase>('in');
   const finished = useRef(false);
+  const exitTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const leave = useRef(() => {});
   leave.current = () => {
     if (finished.current) return;
     finished.current = true;
     setPhase('out');
-    setTimeout(() => {
+    exitTimer.current = setTimeout(() => {
       setPhase('done');
       onFinish?.();
     }, OUT_MS);
@@ -39,6 +40,7 @@ export function SplashIntro({ ready, onFinish }: { ready: boolean; onFinish?: ()
     window.addEventListener('keydown', skip, { once: true });
     return () => {
       clearTimeout(timer);
+      if (exitTimer.current) clearTimeout(exitTimer.current);
       window.removeEventListener('pointerdown', skip);
       window.removeEventListener('keydown', skip);
     };

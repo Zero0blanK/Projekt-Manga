@@ -130,6 +130,7 @@ export function ExtensionCard({
   headerActions,
   footer,
   as = 'li',
+  headingLevel = 'h3',
   className,
 }: {
   name: string;
@@ -152,9 +153,11 @@ export function ExtensionCard({
   headerActions?: ReactNode;
   footer?: ReactNode;
   as?: 'li' | 'article' | 'div';
+  headingLevel?: 'h3' | 'h4' | 'h5';
   className?: string;
 }) {
   const Container = as;
+  const Heading = headingLevel;
   const metaParts = [lang || null, version ? `v${version}` : null, repository || null].filter(
     Boolean,
   );
@@ -170,9 +173,9 @@ export function ExtensionCard({
         <ExtensionAvatar name={name} iconUrl={iconUrl} cacheKey={iconCacheKey} accent={accent} />
         <div className="min-w-0 flex-1 pt-0.5">
           <div className="flex items-center gap-1.5">
-            <h3 className="truncate text-[15px] font-semibold leading-snug tracking-tight text-foreground">
+            <Heading className="truncate text-[15px] font-semibold leading-snug tracking-tight text-foreground">
               {name}
-            </h3>
+            </Heading>
             {nsfw && (
               <span className="shrink-0 rounded-md bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-destructive">
                 18+

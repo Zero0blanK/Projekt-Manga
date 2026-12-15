@@ -50,17 +50,61 @@ export function isSafeEntryName(name: string): boolean {
   return !normalized.split('/').some((segment) => segment === '..');
 }
 
+function isContained(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return (
+    relative === '' ||
+    (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
+  );
+}
+
+/** Validates symlink/hardlink targets in verbose `tar -tvf` listing before extraction. */
+function checkListingLinks(verboseListing: string, destination: string): void {
+  const root = path.resolve(destination);
+  for (const rawLine of verboseListing.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const isSymlink = line.startsWith('l');
+    const isHardlink = line.startsWith('h');
+    if (!isSymlink && !isHardlink) continue;
+    const arrow = isSymlink ? ' -> ' : ' link to ';
+    const idx = line.lastIndexOf(arrow);
+    if (idx === -1) continue;
+    const target = line.slice(idx + arrow.length).trim();
+    const before = line.slice(0, idx).trim();
+    const entryName = before.split(/\s+/).pop() ?? '';
+    if (!isSafeEntryName(entryName)) {
+      throw new Error(`The archive has an unsafe entry: ${entryName}`);
+    }
+    const resolvedTarget = isSymlink
+      ? path.resolve(path.dirname(path.resolve(root, entryName)), target)
+      : path.resolve(root, target);
+    if (!isContained(root, resolvedTarget)) {
+      throw new Error(`The archive links outside its folder: ${entryName}`);
+    }
+  }
+}
+
 async function checkLinks(root: string, dir: string): Promise<void> {
+  const canonicalRoot = await fsp.realpath(root);
   for (const entry of await fsp.readdir(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isSymbolicLink()) {
       const target = path.resolve(dir, await fsp.readlink(full));
-      const relative = path.relative(root, target);
-      if (relative.startsWith('..') || path.isAbsolute(relative)) {
+      if (!isContained(canonicalRoot, target)) {
         throw new Error(`The archive links outside its folder: ${entry.name}`);
       }
+      // Also resolve chained symlinks when target exists.
+      try {
+        const realTarget = await fsp.realpath(full);
+        if (!isContained(canonicalRoot, realTarget)) {
+          throw new Error(`The archive links outside its folder: ${entry.name}`);
+        }
+      } catch {
+        // Dangling symlink already validated above.
+      }
     } else if (entry.isDirectory()) {
-      await checkLinks(root, full);
+      await checkLinks(canonicalRoot, full);
     }
   }
 }
@@ -75,9 +119,16 @@ export async function unpack(
   if (names.length === 0) throw new Error('The archive is empty');
   const unsafe = names.find((name) => !isSafeEntryName(name));
   if (unsafe) throw new Error(`The archive has an unsafe entry: ${unsafe}`);
+  const verbose = await run(['-tvf', archive], signal).catch(() => '');
+  if (verbose) checkListingLinks(verbose, destination);
   await fsp.mkdir(destination, { recursive: true });
-  await run(['-xf', archive, '-C', destination], signal);
-  await checkLinks(path.resolve(destination), path.resolve(destination));
+  try {
+    await run(['-xf', archive, '-C', destination], signal);
+    await checkLinks(path.resolve(destination), path.resolve(destination));
+  } catch (error) {
+    await fsp.rm(destination, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Finds the `java` executable in an unpacked runtime (bin/ at the top, under one folder,

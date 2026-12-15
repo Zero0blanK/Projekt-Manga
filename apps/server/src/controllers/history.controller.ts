@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
 import historyService from '../services/history.service.js';
-import type { AddHistoryBody, ListPageQuery } from '@projekt-manga/schemas';
+import type { AddHistoryBody, BulkDeleteHistoryBody, ListPageQuery } from '@projekt-manga/schemas';
 
 const getHistory = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -43,11 +43,22 @@ const deleteHistory = async (req: Request, res: Response, next: NextFunction) =>
   }
 };
 
+const deleteHistoryBulk = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { ids } = req.validated as BulkDeleteHistoryBody;
+    const deleted = await historyService.deleteHistoryBulk(ids, req.user?.id);
+    return HTTPSuccessResponse(res, 200, 'Manga history entries deleted successfully', { deleted });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const historyController = {
   getHistory,
   addHistory,
   getHistoryByMangaSlug,
   deleteHistory,
+  deleteHistoryBulk,
 };
 
 export default historyController;

@@ -26,6 +26,24 @@ const envSchema = z.object({
   TRANSLATE_URL: z.preprocess(blankAsUnset, z.string().url().optional()),
   TRANSLATE_API_KEY: z.preprocess(blankAsUnset, z.string().min(1).optional()),
   TRANSLATE_ALLOW_PRIVATE_HOSTS: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
+  REGISTRATION: z.preprocess(
+    (v) => (typeof v === 'string' ? v.trim().toLowerCase() || undefined : v),
+    z.enum(['open', 'closed']).optional(),
+  ),
+  TOKEN_ENCRYPTION_KEY: z.preprocess(
+    blankAsUnset,
+    z
+      .string()
+      .refine(
+        (value) => /^[0-9a-f]{64}$/i.test(value) || Buffer.from(value, 'base64').length === 32,
+        {
+          message: 'must decode to exactly 32 bytes (base64 or 64-character hex)',
+        },
+      )
+      .optional(),
+  ),
+  ALLOW_ANONYMOUS_REMOTE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
+  ENABLE_API_DOCS: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
 });
 
 export interface DatabaseConfig {

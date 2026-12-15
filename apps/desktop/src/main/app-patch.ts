@@ -230,11 +230,48 @@ export function readRuntimeManifest(resourcesPath: string): RuntimeManifest | nu
   }
 }
 
+// Per-boot memoization of verified active patches so cold-start hashing runs once across
+// servers.ts and updater.ts. Invalidated on activateStagedPatch / rollbackActivePatch.
+const verifiedActivePatchCache = new Map<string, ActivePatchRecord>();
+
+function activePatchCachePrefix(userDataDir: string): string {
+  return `${path.resolve(userDataDir)}\0`;
+}
+
+function activePatchCacheKey(userDataDir: string, baseManifest: RuntimeManifest): string {
+  return [
+    path.resolve(userDataDir),
+    String(baseManifest.schemaVersion),
+    baseManifest.version,
+    baseManifest.runtimeFingerprint,
+    baseManifest.platform,
+    baseManifest.arch,
+    baseManifest.patchPublicKeyPem ?? '',
+  ].join('\0');
+}
+
+/** Clears cached verified active-patch results (for all userDataDirs or one specific directory). */
+export function clearActivePatchCache(userDataDir?: string): void {
+  if (userDataDir === undefined) {
+    verifiedActivePatchCache.clear();
+    return;
+  }
+  const prefix = activePatchCachePrefix(userDataDir);
+  for (const key of verifiedActivePatchCache.keys()) {
+    if (key.startsWith(prefix)) verifiedActivePatchCache.delete(key);
+  }
+}
+
 /** Returns the active patch if it matches the base runtime, signature, and file integrity checks. */
 export function readActivePatch(
   userDataDir: string,
   baseManifest: RuntimeManifest | null,
 ): ActivePatchRecord | null {
+  if (baseManifest) {
+    const cached = verifiedActivePatchCache.get(activePatchCacheKey(userDataDir, baseManifest));
+    if (cached) return { ...cached };
+  }
+
   const recordFile = activeRecordPath(userDataDir);
   if (!fs.existsSync(recordFile)) return null;
 
@@ -309,7 +346,7 @@ export function readActivePatch(
     return null;
   }
 
-  return {
+  const verified: ActivePatchRecord = {
     version: raw.version,
     baseVersion: raw.baseVersion,
     runtimeFingerprint: raw.runtimeFingerprint,
@@ -320,6 +357,8 @@ export function readActivePatch(
     ...(typeof raw.signature === 'string' ? { signature: raw.signature } : {}),
     installedAt: typeof raw.installedAt === 'string' ? raw.installedAt : '',
   };
+  verifiedActivePatchCache.set(activePatchCacheKey(userDataDir, baseManifest), verified);
+  return { ...verified };
 }
 
 /** Activates a staged patch atomically by updating `active.json`. */
@@ -330,10 +369,12 @@ export function activateStagedPatch(userDataDir: string, record: ActivePatchReco
   const tmp = `${target}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(record, null, 2)}\n`, 'utf8');
   fs.renameSync(tmp, target);
+  clearActivePatchCache(userDataDir);
 }
 
 /** Disables the active patch so the app boots from its bundled base resources. */
 export function rollbackActivePatch(userDataDir: string): void {
+  clearActivePatchCache(userDataDir);
   try {
     fs.rmSync(activeRecordPath(userDataDir), { force: true });
   } catch {

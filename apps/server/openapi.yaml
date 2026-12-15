@@ -310,6 +310,62 @@ paths:
         '503':
           description: Local translation is turned off on this server
 
+  /translate/local/config:
+    put:
+      tags: [Reader]
+      summary: Configure the active local translation model and accelerator (host admin only)
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /translate/saved:
+    get:
+      tags: [Reader]
+      summary: List saved page translations for a scope/target
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      tags: [Reader]
+      summary: Persist a translated page for the current account or host anonymous library
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      tags: [Reader]
+      summary: Clear saved page translations for the current account or host anonymous library
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /translate/saved/count:
+    get:
+      tags: [Reader]
+      summary: Count saved page translations for the current identity
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /translate/saved/visibility:
+    patch:
+      tags: [Reader]
+      summary: Toggle saved translation overlay visibility for a page
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
   /translate/page:
     post:
       tags: [Reader]
@@ -2016,6 +2072,12 @@ paths:
                           available: { type: boolean }
                           reason: { type: string }
                           enabled: { type: boolean }
+                          proxy: { type: object }
+                          detection: { type: object }
+                          recentBans: { type: array, items: {} }
+                          htmlCache: { type: object }
+                          circuitBreakers: { type: array, items: { type: object } }
+                          userAgent: { type: object }
         '401':
           $ref: '#/components/responses/Error'
 
@@ -2054,6 +2116,14 @@ paths:
     get:
       tags: [Auth]
       summary: 'The signed-in account, or null'
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+    patch:
+      tags: [Auth]
+      summary: 'Update the signed-in account profile (display_name)'
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -2136,6 +2206,16 @@ paths:
       parameters:
         - { name: category_id, in: path, required: true, schema: { type: string } }
         - { name: manga_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          $ref: '#/components/responses/Ok'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /history/delete-many:
+    post:
+      tags: [History]
+      summary: 'Remove multiple history entries in a single batch'
       responses:
         '200':
           $ref: '#/components/responses/Ok'
@@ -3478,15 +3558,21 @@ components:
         author: { type: string }
         source: { type: string }
         thumbnail_url: { type: string }
+        in_library: { type: boolean }
+        kind: { type: string, enum: [manga, anime] }
+        cache: { type: object, nullable: true }
+        override: { type: object, nullable: true }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
     MangaDetailSummary:
       type: object
       properties:
+        artist: { type: string }
         status: { type: string, example: ONGOING }
         genres: { type: string, description: comma-separated }
         description: { type: string }
+        rating: { type: number, nullable: true }
 
     MangaListItem:
       allOf:
@@ -3505,6 +3591,7 @@ components:
         - $ref: '#/components/schemas/Manga'
         - type: object
           properties:
+            artist: { type: string }
             status: { type: string }
             genres: { type: string }
             description: { type: string }
@@ -3544,6 +3631,7 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
+        kind: { type: string, enum: [manga, anime] }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
 
@@ -3580,6 +3668,8 @@ components:
         is_bookmark: { type: boolean }
         chapter_number: { type: number }
         last_page_read: { type: integer }
+        last_position_sec: { type: integer }
+        duration_sec: { type: integer, nullable: true }
         page_count: { type: integer, nullable: true }
         fetched_at: { type: string, format: date-time, nullable: true }
         release_date: { type: string, format: date-time, nullable: true }
@@ -3629,10 +3719,15 @@ components:
         source_chapter_key: { type: string }
         source_id: { type: string }
         mangaSlug: { type: string }
+        kind: { type: string, enum: [manga, anime] }
         status: { type: string }
         mangaTitle: { type: string }
         chapterTitle: { type: string }
         chapterNumber: { type: number }
+        is_read: { type: boolean }
+        last_page_read: { type: integer }
+        last_position_sec: { type: integer }
+        duration_sec: { type: integer, nullable: true }
         pages_total: { type: integer }
         pages_downloaded: { type: integer }
         current_page: { type: integer }
@@ -3650,6 +3745,10 @@ components:
         inProgress: { type: integer }
         failed: { type: integer }
         totalSize: { type: integer, description: bytes }
+        sizeByKind: { type: object }
+        storageLimit: { type: integer, nullable: true }
+        atOnce: { type: integer }
+        freeBytes: { type: integer, nullable: true }
 
     SourceSummary:
       type: object
@@ -3659,6 +3758,10 @@ components:
         lang: { type: string }
         base_url: { type: string }
         isNSFW: { type: boolean }
+        provider: { type: string }
+        kind: { type: string, enum: [manga, anime] }
+        icon_url: { type: string, nullable: true }
+        repo: { type: string, nullable: true }
 
     CacheStatus:
       type: object

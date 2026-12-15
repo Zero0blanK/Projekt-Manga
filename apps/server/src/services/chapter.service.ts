@@ -61,15 +61,14 @@ export async function shareReadState(
     const others = [primary_id, ...links.map((link) => link.linked.id)].filter(
       (id) => id !== manga_id,
     );
-    for (const chapter of await chapterRepository.chaptersByNumber(others, shared)) {
-      if (user_id)
-        await userChapterStateRepository.upsert(user_id, chapter.id, {
-          is_read,
-          ...(is_read ? {} : { last_page_read: 0, last_position_sec: 0 }),
-        });
-      else if (is_read)
-        await chapterRepository.markChapterAsRead(chapter.manga_id ?? '', chapter.id);
-      else await chapterRepository.markChapterAsUnread(chapter.manga_id ?? '', chapter.id);
+    const matched = await chapterRepository.chaptersByNumber(others, shared);
+    if (matched.length === 0) return;
+    const ids = matched.map((chapter) => chapter.id);
+    if (user_id) {
+      if (is_read) await userChapterStateRepository.markManyRead(user_id, ids);
+      else await userChapterStateRepository.markManyUnread(user_id, ids);
+    } else {
+      await chapterRepository.setReadMany('', ids, is_read);
     }
   } catch (error) {
     console.error('[chapter.service] Sharing read state with linked sources failed:', error);
@@ -178,7 +177,8 @@ const setEpisodePosition = async (
 ) => {
   try {
     const chapter = await resolveForWrite(manga_slug, source_chapter_key, chapter_data);
-    const watched = isEpisodeWatched(position_sec, duration_sec);
+    const effectiveDuration = duration_sec ?? chapter.duration_sec ?? undefined;
+    const watched = isEpisodeWatched(position_sec, effectiveDuration);
 
     if (user_id) {
       await chapterRepository.setEpisodeDuration(chapter.id, duration_sec);
@@ -254,7 +254,7 @@ const resolveBulkRows = async (slice: BulkChapter[], manga_id: string, manga_slu
 
 /** Read state and history for one slice. All or nothing: the caller reports the slice. */
 const writeBulkSlice = async (
-  resolved: Array<{ chapter: BulkChapter; row: { id: string } }>,
+  resolved: Array<{ chapter: BulkChapter; row: { id: string; source?: string | null } }>,
   manga_id: string,
   manga_slug: string,
   markAsRead: boolean,
@@ -272,7 +272,7 @@ const writeBulkSlice = async (
 
   const bySource = new Map<string, typeof resolved>();
   for (const entry of resolved) {
-    const { source } = entry.chapter;
+    const source = entry.row.source || entry.chapter.source;
     if (source) bySource.set(source, [...(bySource.get(source) ?? []), entry]);
   }
   for (const [source, entries] of bySource) {
@@ -310,7 +310,7 @@ const markChaptersBulk = async (
     }
 
     const validChapters = chapters.filter((c): c is BulkChapter => !!c?.id);
-    const written: BulkChapter[] = [];
+    const written: Array<{ chapter: BulkChapter; chapter_number: number }> = [];
     const failed_source_chapter_keys: string[] = [];
     for (let start = 0; start < validChapters.length; start += BULK_MARK_SLICE) {
       const { resolved, failed } = await resolveBulkRows(
@@ -321,7 +321,15 @@ const markChaptersBulk = async (
       failed_source_chapter_keys.push(...failed);
       try {
         await writeBulkSlice(resolved, manga_id, manga_slug, markAsRead, mangaMeta, user_id);
-        written.push(...resolved.map(({ chapter }) => chapter));
+        written.push(
+          ...resolved.map(({ chapter, row }) => ({
+            chapter,
+            chapter_number:
+              typeof row.chapter_number === 'number' && Number.isFinite(row.chapter_number)
+                ? row.chapter_number
+                : Number(chapter.chapter_number),
+          })),
+        );
       } catch {
         failed_source_chapter_keys.push(...resolved.map(({ chapter }) => chapter.id));
       }
@@ -330,7 +338,7 @@ const markChaptersBulk = async (
     const count = written.length;
     await shareReadState(
       manga_id,
-      written.map((chapter) => Number(chapter.chapter_number)),
+      written.map((item) => item.chapter_number),
       markAsRead,
       user_id,
     );

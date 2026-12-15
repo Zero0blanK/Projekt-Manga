@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
 import { SelectMenu } from '@/components/ui/select-menu';
 import {
   ApiError,
@@ -104,10 +104,19 @@ export function ExternalImport({
   const [customOrders, setCustomOrders] = useState<Map<string, string[]>>(new Map());
   const [busy, setBusy] = useState<string | null>(null);
   const searching = useRef<AbortController | null>(null);
+  const previewController = useRef<AbortController | null>(null);
   const [migration] = useMigrationPreferences();
+
+  useEffect(() => {
+    return () => {
+      searching.current?.abort();
+      previewController.current?.abort();
+    };
+  }, []);
 
   const close = () => {
     if (busy) return;
+    previewController.current?.abort();
     setStep({ kind: 'closed' });
   };
 
@@ -187,14 +196,24 @@ export function ExternalImport({
           preview: null,
           previewError: null,
         });
-        return previewRestore({ ...built.payload, mode: 'merge', expectedUserId }).then(
-          (preview) =>
+        setBusy(null);
+        previewController.current?.abort();
+        const nextPreviewController = new AbortController();
+        previewController.current = nextPreviewController;
+        void previewRestore(
+          { ...built.payload, mode: 'merge', expectedUserId },
+          nextPreviewController.signal,
+        ).then(
+          (preview) => {
+            if (nextPreviewController.signal.aborted) return;
             setStep((current) =>
               current.kind === 'review' && current.built === built
                 ? { ...current, preview }
                 : current,
-            ),
-          (error: unknown) =>
+            );
+          },
+          (error: unknown) => {
+            if (nextPreviewController.signal.aborted) return;
             setStep((current) =>
               current.kind === 'review' && current.built === built
                 ? {
@@ -203,7 +222,8 @@ export function ExternalImport({
                       error instanceof Error ? error.message : 'Server comparison failed.',
                   }
                 : current,
-            ),
+            );
+          },
         );
       })
       .catch((error: unknown) =>
@@ -294,20 +314,27 @@ export function ExternalImport({
    */
   const refreshInstalled = async () => {
     if (step.kind !== 'map') return;
-    const installed = await getSources();
-    const sources = summariseSources(step.backup, installed);
-    setStep((current) =>
-      current.kind === 'map' && current.backup === step.backup
-        ? { ...current, installed, sources }
-        : current,
-    );
-    setChoices((current) => {
-      const next = new Map(current);
-      for (const source of sources)
-        if (!next.get(source.id) && source.match.kind === 'matched')
-          next.set(source.id, source.match.sourceId);
-      return next;
-    });
+    try {
+      const installed = await getSources();
+      const sources = summariseSources(step.backup, installed);
+      setStep((current) =>
+        current.kind === 'map' && current.backup === step.backup
+          ? { ...current, installed, sources }
+          : current,
+      );
+      setChoices((current) => {
+        const next = new Map(current);
+        for (const source of sources)
+          if (!next.get(source.id) && source.match.kind === 'matched')
+            next.set(source.id, source.match.sourceId);
+        return next;
+      });
+    } catch {
+      toast({
+        variant: 'destructive',
+        description: "Couldn't refresh the installed source list.",
+      });
+    }
   };
 
   return (

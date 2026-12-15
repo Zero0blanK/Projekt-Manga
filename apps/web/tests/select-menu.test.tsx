@@ -15,11 +15,11 @@ describe('SelectMenu', () => {
     render(<SelectMenu label="Letter" value="a" options={options} onChange={onChange} />);
 
     await user.click(screen.getByRole('button', { name: 'Letter: Alpha' }));
-    expect(await screen.findByRole('menuitem', { name: 'Alpha' })).toHaveAttribute(
-      'aria-current',
+    expect(await screen.findByRole('menuitemradio', { name: 'Alpha' })).toHaveAttribute(
+      'aria-checked',
       'true',
     );
-    await user.click(screen.getByRole('menuitem', { name: 'Beta' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Beta' }));
     expect(onChange).toHaveBeenCalledWith('b');
   });
 
@@ -35,7 +35,7 @@ describe('SelectMenu', () => {
       />,
     );
     await user.click(screen.getByRole('button', { name: 'Genre: Any' }));
-    expect(await screen.findAllByRole('menuitem')).toHaveLength(3);
+    expect(await screen.findAllByRole('menuitemradio')).toHaveLength(3);
     expect(errors.mock.calls.some((call) => String(call[0]).includes('same key'))).toBe(false);
     errors.mockRestore();
   });
@@ -74,7 +74,7 @@ describe('SelectMenu', () => {
     await user.click(screen.getByRole('button', { name: 'Move titles to: Reading' }));
     expect(await screen.findByText('Shelves')).toBeInTheDocument();
     expect(screen.getByText('Custom categories')).toBeInTheDocument();
-    await user.click(screen.getByRole('menuitem', { name: 'Favorites' }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Favorites' }));
     expect(onChange).toHaveBeenCalledWith('c1');
   });
 });

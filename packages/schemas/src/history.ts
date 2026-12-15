@@ -15,3 +15,8 @@ export const addHistoryBodySchema = z.object({
   time_read: z.number().int().nonnegative().optional(),
 });
 export type AddHistoryBody = z.infer<typeof addHistoryBodySchema>;
+
+export const bulkDeleteHistoryBodySchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(1000),
+});
+export type BulkDeleteHistoryBody = z.infer<typeof bulkDeleteHistoryBodySchema>;

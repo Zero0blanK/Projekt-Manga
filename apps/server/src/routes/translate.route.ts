@@ -121,6 +121,7 @@ router.get(
 );
 router.put(
   '/saved',
+  anonymousNeedsAdmin,
   validateBody(savePageTranslationBodySchema),
   run(async (req) => {
     await pageTranslations.save(owner(req), req.validated as SavePageTranslationBody);
@@ -129,6 +130,7 @@ router.put(
 );
 router.patch(
   '/saved/visibility',
+  anonymousNeedsAdmin,
   validateBody(savedTranslationVisibilityBodySchema),
   run(async (req) => ({
     saved: await pageTranslations.setShown(
@@ -139,6 +141,7 @@ router.patch(
 );
 router.delete(
   '/saved',
+  anonymousNeedsAdmin,
   validateQuery(clearSavedTranslationsQuerySchema),
   run(async (req) => ({
     removed: await pageTranslations.clear(owner(req), req.validated as ClearSavedTranslationsQuery),
@@ -157,7 +160,16 @@ router.post(
     checkReadRate(identity);
     const { image } = req.validated as TranslatePageBody;
     const [page] = decodeImages([image]);
-    return { regions: await localTranslation.readPage(page) };
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!req.complete || !req.res?.writableEnded) controller.abort();
+    };
+    req.on('close', onClose);
+    try {
+      return { regions: await localTranslation.readPage(page, controller.signal) };
+    } finally {
+      req.off('close', onClose);
+    }
   }),
 );
 
@@ -169,7 +181,16 @@ router.post(
     const identity = req.user?.id ?? `ip:${req.ip ?? 'unknown'}`;
     checkReadRate(identity);
     const { images } = req.validated as TranslateReadBody;
-    return { texts: await localTranslation.read(decodeImages(images)) };
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!req.complete || !req.res?.writableEnded) controller.abort();
+    };
+    req.on('close', onClose);
+    try {
+      return { texts: await localTranslation.read(decodeImages(images), controller.signal) };
+    } finally {
+      req.off('close', onClose);
+    }
   }),
 );
 

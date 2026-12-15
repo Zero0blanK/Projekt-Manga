@@ -13,7 +13,13 @@ import {
 } from '@/lib/page-image';
 import { cn } from '@/lib/utils';
 import { measurePanels } from '@/lib/panel-detect';
-import { READER_ENHANCE, enhancedPageUrl, shouldEnhance } from '@/lib/enhance';
+import {
+  READER_ENHANCE,
+  enhancedPageUrl,
+  releaseEnhancedPageUrl,
+  retainEnhancedPageUrl,
+  shouldEnhance,
+} from '@/lib/enhance';
 import {
   READER_AUTO_TRANSLATE,
   READER_TRANSLATE_TARGET,
@@ -25,6 +31,32 @@ import {
 } from '@/lib/page-translation';
 import { FittedText } from '@/components/reader/fitted-text';
 import type { Manga } from '@/lib/manga-data';
+
+type BoxSize = { width: number; height: number };
+const resizeCallbacks = new WeakMap<Element, (box: BoxSize) => void>();
+let sharedResizeObserver: ResizeObserver | null = null;
+let sharedResizeCtor: typeof ResizeObserver | null = null;
+
+function observeElementResize(element: Element, callback: (box: BoxSize) => void): () => void {
+  if (typeof ResizeObserver === 'undefined') return () => {};
+  if (!sharedResizeObserver || sharedResizeCtor !== ResizeObserver) {
+    sharedResizeCtor = ResizeObserver;
+    sharedResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        resizeCallbacks.get(entry.target)?.({
+          width: entry.contentRect.width,
+          height: entry.contentRect.height,
+        });
+      }
+    });
+  }
+  resizeCallbacks.set(element, callback);
+  sharedResizeObserver.observe(element);
+  return () => {
+    resizeCallbacks.delete(element);
+    sharedResizeObserver?.unobserve(element);
+  };
+}
 
 export function MangaPage({
   manga,
@@ -82,6 +114,26 @@ export function MangaPage({
   const enhance = useSetting(READER_ENHANCE, false) as boolean;
   // The enhanced copy of a low-resolution page, once made (lib/enhance.ts).
   const [enhancedSrc, setEnhancedSrc] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const leasedEnhancedRef = useRef<string | null>(null);
+  const setLeasedEnhancedSrc = (next: string | null) => {
+    const prev = leasedEnhancedRef.current;
+    if (prev === next) return;
+    if (next) retainEnhancedPageUrl(next);
+    if (prev) releaseEnhancedPageUrl(prev);
+    leasedEnhancedRef.current = next;
+    setEnhancedSrc(next);
+  };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (leasedEnhancedRef.current) {
+        releaseEnhancedPageUrl(leasedEnhancedRef.current);
+        leasedEnhancedRef.current = null;
+      }
+    };
+  }, []);
   const pageKey = useRef('');
   pageKey.current = `${manga.id}:${pageNumber}:${imageUrl}`;
   // Reading pixels needs a CORS-approved image. Should the server not allow this origin,
@@ -116,22 +168,18 @@ export function MangaPage({
     setCorsRefused(false);
     setNatural(null);
     setContent(FULL_VIEW);
-    setEnhancedSrc(null);
+    setLeasedEnhancedSrc(null);
   }, [manga.id, pageNumber, imageUrl]);
   useEffect(() => {
-    if (!enhance) setEnhancedSrc(null);
+    if (!enhance) setLeasedEnhancedSrc(null);
   }, [enhance]);
   // The page's box, for fitting a cropped page inside it (see `stage` below).
   const wrapper = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ width: number; height: number } | null>(null);
   useEffect(() => {
     const element = wrapper.current;
-    if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry) setBox({ width: entry.contentRect.width, height: entry.contentRect.height });
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
+    if (!element) return;
+    return observeElementResize(element, setBox);
   }, [imageUrl]);
 
   if (!imageUrl) {
@@ -281,7 +329,9 @@ export function MangaPage({
             ) {
               const key = pageKey.current;
               void enhancedPageUrl(img).then((url) => {
-                if (url && pageKey.current === key) setEnhancedSrc(url);
+                if (url && mountedRef.current && pageKey.current === key) {
+                  setLeasedEnhancedSrc(url);
+                }
               });
             }
             setLoaded(true);

@@ -404,6 +404,7 @@ export function SourceCatalog({
     return (
       <ExtensionCard
         key={row.key}
+        headingLevel="h5"
         name={row.name}
         iconUrl={iconUrl}
         iconCacheKey={row.kind === 'repository' ? row.item.entry.source_key : undefined}

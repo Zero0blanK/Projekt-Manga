@@ -768,7 +768,7 @@ describe('MyAnimeList tracker (PKCE)', () => {
 describe('access-token refresh', () => {
   it('refreshes an expired MyAnimeList access token transparently before use (MAL supports refresh grants)', async () => {
     process.env.MAL_CLIENT_ID = 'mal-client-id';
-    prismaMock.tracker_account.findUnique.mockResolvedValueOnce({
+    const expiredAccount = {
       user_id: 'user-1',
       tracker: 'MYANIMELIST',
       access_token: encryptToken('old-access'),
@@ -776,12 +776,16 @@ describe('access-token refresh', () => {
       expires_at: new Date(Date.now() - 1000),
       tracker_user_id: '7',
       tracker_username: 'MalUser',
-    });
+    };
+    // Initial lookup + re-read inside the refresh lock.
+    prismaMock.tracker_account.findUnique
+      .mockResolvedValueOnce(expiredAccount)
+      .mockResolvedValueOnce(expiredAccount);
     vi.mocked(axios.post).mockResolvedValueOnce({
       data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 },
     });
     vi.mocked(axios.get).mockResolvedValueOnce({ data: { data: [] } });
-    prismaMock.tracker_account.upsert.mockResolvedValueOnce({});
+    prismaMock.tracker_account.updateMany.mockResolvedValueOnce({ count: 1 });
 
     const results = await trackerService.searchMedia('user-1', 'MYANIMELIST', 'One Piece');
 
@@ -790,10 +794,10 @@ describe('access-token refresh', () => {
     expect(refreshBody.get('grant_type')).toBe('refresh_token');
     expect(refreshBody.get('refresh_token')).toBe('old-refresh');
 
-    const upsertCall = prismaMock.tracker_account.upsert.mock.calls[0][0] as {
-      update: { access_token: string };
+    const updateCall = prismaMock.tracker_account.updateMany.mock.calls[0][0] as {
+      data: { access_token: string };
     };
-    expect(decryptToken(upsertCall.update.access_token)).toBe('new-access');
+    expect(decryptToken(updateCall.data.access_token)).toBe('new-access');
     delete process.env.MAL_CLIENT_ID;
   });
 
@@ -808,15 +812,16 @@ describe('access-token refresh', () => {
       tracker_user_id: '7',
       tracker_username: 'MalUser',
     };
-    // Two independent callers (e.g. a chapter mark-read's push and the poll job's pull)
-    // each fetch their own copy of the same still-expired account row.
-    prismaMock.tracker_account.findUnique.mockResolvedValueOnce(expiredAccount);
-    prismaMock.tracker_account.findUnique.mockResolvedValueOnce(expiredAccount);
+    // Two independent callers plus the single re-read inside the refresh lock.
+    prismaMock.tracker_account.findUnique
+      .mockResolvedValueOnce(expiredAccount)
+      .mockResolvedValueOnce(expiredAccount)
+      .mockResolvedValueOnce(expiredAccount);
     vi.mocked(axios.post).mockResolvedValueOnce({
       data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 },
     });
     vi.mocked(axios.get).mockResolvedValue({ data: { data: [] } });
-    prismaMock.tracker_account.upsert.mockResolvedValue({});
+    prismaMock.tracker_account.updateMany.mockResolvedValue({ count: 1 });
 
     const [first, second] = await Promise.all([
       trackerService.searchMedia('user-1', 'MYANIMELIST', 'One Piece'),
@@ -829,6 +834,33 @@ describe('access-token refresh', () => {
     // first's in-flight refresh instead of racing its own exchange of the same
     // refresh_token (which MyAnimeList would reject as already-used on the loser).
     expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(1);
+    delete process.env.MAL_CLIENT_ID;
+  });
+
+  it('does not resurrect a tracker account that was disconnected mid-refresh', async () => {
+    process.env.MAL_CLIENT_ID = 'mal-client-id';
+    const expiredAccount = {
+      user_id: 'user-1',
+      tracker: 'MYANIMELIST',
+      access_token: encryptToken('old-access'),
+      refresh_token: encryptToken('old-refresh'),
+      expires_at: new Date(Date.now() - 1000),
+      tracker_user_id: '7',
+      tracker_username: 'MalUser',
+    };
+    prismaMock.tracker_account.findUnique
+      .mockResolvedValueOnce(expiredAccount)
+      .mockResolvedValueOnce(expiredAccount);
+    vi.mocked(axios.post).mockResolvedValueOnce({
+      data: { access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600 },
+    });
+    // Row was deleted before updateMany ran → count: 0, never upsert!
+    prismaMock.tracker_account.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    await expect(trackerService.searchMedia('user-1', 'MYANIMELIST', 'One Piece')).rejects.toThrow(
+      /disconnected/i,
+    );
+    expect(prismaMock.tracker_account.upsert).not.toHaveBeenCalled();
     delete process.env.MAL_CLIENT_ID;
   });
 

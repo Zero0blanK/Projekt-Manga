@@ -13,6 +13,8 @@ const DIRECTION_THRESHOLD_PX = 24;
 // Scroll events fire asynchronously after scrollTop assignment, so ignore them for this window.
 const PROGRAMMATIC_SCROLL_WINDOW_MS = 150;
 const SMOOTH_SCROLL_LERP = 0.12;
+/** Keep chapters within ±2 of the active chapter mounted; collapse far-off ones to height-preserving placeholders. */
+const CHAPTER_WINDOW_RADIUS = 2;
 
 /** Continuous vertical webtoon/long-strip viewer that auto-appends subsequent chapters. */
 export function LongStripViewer({
@@ -35,6 +37,7 @@ export function LongStripViewer({
   getTranslationScope,
   releaseVersion,
   onScrollDirection,
+  onVisiblePageUrl,
   scrollSpeed = 1,
   autoScrollPixelsPerSecond = 0,
 }: {
@@ -58,14 +61,18 @@ export function LongStripViewer({
   getTranslationScope?: (chapter: number) => string | undefined;
   releaseVersion?: string | null;
   onScrollDirection?: (direction: 'up' | 'down') => void;
+  onVisiblePageUrl?: (url: string | undefined) => void;
   scrollSpeed?: number;
   autoScrollPixelsPerSecond?: number;
 }) {
   const [loadedChapters, setLoadedChapters] = useState<number[]>([startChapter]);
+  const [activeChapter, setActiveChapter] = useState<number>(startChapter);
   const [pagesByChapter, setPagesByChapter] = useState<Record<number, ChapterPages>>({});
   const [retryToken, setRetryToken] = useState(0);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const pageEls = useRef(new Map<string, HTMLDivElement>());
+  const chapterEls = useRef(new Map<number, HTMLDivElement>());
+  const chapterHeights = useRef(new Map<number, number>());
   const programmaticUntil = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -140,19 +147,24 @@ export function LongStripViewer({
     }
   }, [loadedChapters, ready, retryToken, releaseVersion, identityRef, pagesRef, fetchPagesRef]);
 
-  // Rescale scrollTop with zoom so the current reading position stays in view.
+  // Rescale scrollTop and cached virtualized chapter heights with zoom so the reading position stays anchored.
   useLayoutEffect(() => {
     const el = scrollRef.current;
     const prevZoom = prevZoomRef.current;
     if (el && prevZoom !== zoom) {
+      const ratio = zoom / prevZoom;
+      for (const [chapterNum, height] of chapterHeights.current) {
+        chapterHeights.current.set(chapterNum, height * ratio);
+      }
       programmaticUntil.current = performance.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
-      jumpToRef.current((el.scrollTop * zoom) / prevZoom);
+      jumpToRef.current(el.scrollTop * ratio);
     }
     prevZoomRef.current = zoom;
   }, [zoom, jumpToRef]);
 
   // Only reset when jumping to a chapter not already in the streamed strip.
   useEffect(() => {
+    setActiveChapter(startChapter);
     setLoadedChapters((prev) => (prev.includes(startChapter) ? prev : [startChapter]));
   }, [manga.id, startChapter]);
 
@@ -206,25 +218,48 @@ export function LongStripViewer({
   // Ref avoids stale closure in the scroll listener, which only rebinds when loadedChapters changes.
   const onPositionChangeRef = useRef(onPositionChange);
   onPositionChangeRef.current = onPositionChange;
+  const onVisiblePageUrlRef = useLatest(onVisiblePageUrl);
 
   const lastReported = useRef<string | null>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
     let frame = 0;
+    const measureMountedChapters = () => {
+      for (const [chapterNum, node] of chapterEls.current) {
+        if (node.dataset.virtualizedChapter) continue;
+        const height = node.offsetHeight || node.getBoundingClientRect().height;
+        if (height > 0) chapterHeights.current.set(chapterNum, height);
+      }
+    };
     const report = () => {
       frame = 0;
       if (pendingInitialJump.current) return;
+      measureMountedChapters();
       const box = el.getBoundingClientRect();
-      const key = pageAtLine(pageEls.current, box.top + el.clientHeight * READING_LINE);
+      const lineY = box.top + el.clientHeight * READING_LINE;
+      for (const [chapterNum, node] of chapterEls.current) {
+        if (!node.dataset.virtualizedChapter) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.top <= lineY && rect.bottom >= lineY) {
+          setActiveChapter((prev) => (prev === chapterNum ? prev : chapterNum));
+          return;
+        }
+      }
+      const key = pageAtLine(pageEls.current, lineY);
       if (!key) return;
       const [chapterStr, pageStr] = key.split(':');
       const visibleChapter = Number(chapterStr);
-      const total = pagesByChapter[visibleChapter]?.urls.length ?? 0;
-      const signature = `${key}:${total}`;
+      const visiblePage = Number(pageStr);
+      setActiveChapter((prev) => (prev === visibleChapter ? prev : visibleChapter));
+      const urls = pagesByChapter[visibleChapter]?.urls ?? [];
+      const total = urls.length;
+      const visibleUrl = urls[visiblePage - 1];
+      const signature = `${key}:${total}:${visibleUrl ?? ''}`;
       if (signature === lastReported.current) return;
       lastReported.current = signature;
-      onPositionChangeRef.current(visibleChapter, Number(pageStr), total);
+      onVisiblePageUrlRef.current?.(visibleUrl);
+      onPositionChangeRef.current(visibleChapter, visiblePage, total);
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(report);
@@ -238,7 +273,7 @@ export function LongStripViewer({
       window.removeEventListener('resize', schedule);
       if (frame) cancelAnimationFrame(frame);
     };
-  }, [loadedChapters, pagesByChapter]);
+  }, [loadedChapters, pagesByChapter, onVisiblePageUrlRef]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -342,13 +377,37 @@ export function LongStripViewer({
         className="mx-auto flex flex-col"
         style={{ maxWidth: `${36 * zoom}rem` }}
       >
-        {loadedChapters.map((chapterNum) => {
+        {loadedChapters.map((chapterNum, chapterIdx) => {
+          const activeIdx = Math.max(0, loadedChapters.indexOf(activeChapter));
+          const preservedHeight = chapterHeights.current.get(chapterNum) ?? 0;
+          const isVirtualized =
+            Math.abs(chapterIdx - activeIdx) > CHAPTER_WINDOW_RADIUS && preservedHeight > 0;
+          if (isVirtualized) {
+            return (
+              <div
+                key={chapterNum}
+                ref={(el) => {
+                  if (el) chapterEls.current.set(chapterNum, el);
+                  else chapterEls.current.delete(chapterNum);
+                }}
+                data-virtualized-chapter={chapterNum}
+                style={{ height: `${preservedHeight}px` }}
+                aria-hidden="true"
+              />
+            );
+          }
           const entry = pagesByChapter[chapterNum];
           const pages = entry?.urls ?? [];
           const skeletonCount = getChapterPageCount(chapterNum) || 3;
           const pageCount = pages.length || skeletonCount;
           return (
-            <div key={chapterNum}>
+            <div
+              key={chapterNum}
+              ref={(el) => {
+                if (el) chapterEls.current.set(chapterNum, el);
+                else chapterEls.current.delete(chapterNum);
+              }}
+            >
               <div className="py-3 text-center text-[11px] uppercase tracking-[0.2em] text-white/60">
                 {[getChapterLabel(chapterNum), getChapterTitle(chapterNum)]
                   .filter(Boolean)

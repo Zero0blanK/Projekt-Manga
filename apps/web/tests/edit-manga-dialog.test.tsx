@@ -70,7 +70,7 @@ it('sends only the fields that changed', async () => {
 
   fireEvent.change(screen.getByLabelText('Title'), { target: { value: '  My Title  ' } });
   fireEvent.keyDown(screen.getByLabelText('Status'), { key: 'Enter' });
-  fireEvent.click(await screen.findByRole('menuitem', { name: 'Completed' }));
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Completed' }));
   fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
   await waitFor(() => expect(refresh).toHaveBeenCalled());

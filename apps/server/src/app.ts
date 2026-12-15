@@ -89,8 +89,8 @@ app.use(express.json({ limit: '5mb' }));
 // Not a constant: this decides req.ip, which is the auth rate limiter's counting key. See
 // resolveTrustProxy for why the default is `loopback` rather than a hop count.
 app.set('trust proxy', resolveTrustProxy(process.env.TRUST_PROXY));
-app.use(captureUserAgent);
 app.use(attachUser);
+app.use(captureUserAgent);
 app.use(announceLibraryWrites);
 
 app.use('/api/auth', authRoutes);

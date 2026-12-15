@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
@@ -9,9 +9,10 @@ import {
   type RegisterBody,
   type LoginBody,
 } from '@projekt-manga/schemas';
-import { ApiError } from '@projekt-manga/api-client';
+import { ApiError, updateProfile } from '@projekt-manga/api-client';
 import { useSetting } from '@/lib/app-store';
 import { useMangaLibrary } from '@/lib/library-store';
+import { queryClient, queryKeys } from '@/lib/query-client';
 import { useCurrentUser, sessionActions } from '@/lib/session-resource';
 import { AyaAvatar } from '@/components/floating-nav';
 import { Panel, Field, Group, TextInput, ActionButton } from '@/components/settings/field-controls';
@@ -27,6 +28,7 @@ import {
 import { Input, PasswordInput } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/hooks/use-toast';
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -210,47 +212,35 @@ function SignedOutAccount() {
           server, it takes over your existing library and history.
         </p>
       </div>
-      <div
-        role="tablist"
-        aria-label="Create account or sign in"
-        className="inline-flex items-center gap-1 rounded-full bg-muted p-1"
+      <Tabs
+        value={mode}
+        onValueChange={(next) => setMode(next as 'register' | 'login')}
+        className="space-y-4"
       >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'register'}
-          aria-controls="account-auth-panel"
-          onClick={() => setMode('register')}
-          className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition pointer-coarse:min-h-9 ${
-            mode === 'register'
-              ? 'bg-primary text-primary-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
+        <TabsList
+          aria-label="Create account or sign in"
+          className="h-auto rounded-full bg-muted p-1"
         >
-          Create account
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={mode === 'login'}
-          aria-controls="account-auth-panel"
-          onClick={() => setMode('login')}
-          className={`rounded-full px-3.5 py-1.5 text-xs font-medium transition pointer-coarse:min-h-9 ${
-            mode === 'login'
-              ? 'bg-primary text-primary-foreground shadow-sm'
-              : 'text-muted-foreground hover:text-foreground'
-          }`}
-        >
-          Sign in
-        </button>
-      </div>
-      <div id="account-auth-panel" role="tabpanel" className="pt-1">
-        {mode === 'register' ? (
+          <TabsTrigger
+            value="register"
+            className="rounded-full px-3.5 py-1.5 text-xs font-medium pointer-coarse:min-h-9 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+          >
+            Create account
+          </TabsTrigger>
+          <TabsTrigger
+            value="login"
+            className="rounded-full px-3.5 py-1.5 text-xs font-medium pointer-coarse:min-h-9 data-[state=active]:bg-primary data-[state=active]:text-primary-foreground"
+          >
+            Sign in
+          </TabsTrigger>
+        </TabsList>
+        <TabsContent value="register" className="pt-1">
           <RegisterForm onSuccess={refresh} />
-        ) : (
+        </TabsContent>
+        <TabsContent value="login" className="pt-1">
           <LoginForm onSuccess={refresh} />
-        )}
-      </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
@@ -302,6 +292,34 @@ export function RestoreAccountRecovery() {
 function SignedInAccount({ email, displayName }: { email: string; displayName: string | null }) {
   const [signingOut, setSigningOut] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [draftName, setDraftName] = useState(displayName ?? '');
+  const [savingName, setSavingName] = useState(false);
+
+  useEffect(() => {
+    setDraftName(displayName ?? '');
+  }, [displayName]);
+
+  const trimmedDraft = draftName.trim();
+  const normalizedCurrent = (displayName ?? '').trim();
+  const nameDirty = trimmedDraft !== normalizedCurrent;
+
+  const handleSaveDisplayName = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!nameDirty || savingName) return;
+    setSavingName(true);
+    try {
+      const { user } = await updateProfile(trimmedDraft || null);
+      queryClient.setQueryData(queryKeys.session, user);
+      toast({ description: 'Display name saved.' });
+    } catch (error) {
+      toast({
+        variant: 'destructive',
+        description: errorMessage(error, "Couldn't save your display name — try again."),
+      });
+    } finally {
+      setSavingName(false);
+    }
+  };
 
   const handleLogout = () => {
     setSigningOut(true);
@@ -339,13 +357,20 @@ function SignedInAccount({ email, displayName }: { email: string; displayName: s
       <Field label="Email" hint="Used to sign in on other devices">
         <span className="font-mono text-xs text-foreground">{email}</span>
       </Field>
-      {/* Local-only: there is no PATCH /api/auth/me to update the account's display_name. */}
-      <Field label="Display name" hint="Stored on this device only">
-        <TextInput
-          settingKey="displayName"
-          ariaLabel="Display name"
-          placeholder={displayName || 'Reader'}
-        />
+      <Field label="Display name" hint="Synced to your account across devices">
+        <form onSubmit={(e) => void handleSaveDisplayName(e)} className="flex items-center gap-2">
+          <input
+            value={draftName}
+            onChange={(e) => setDraftName(e.target.value)}
+            aria-label="Display name"
+            placeholder="Reader"
+            maxLength={100}
+            className="w-56 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
+          />
+          <Button type="submit" size="sm" variant="outline" disabled={!nameDirty || savingName}>
+            {savingName ? 'Saving…' : 'Save'}
+          </Button>
+        </form>
       </Field>
 
       <Group label="Session & security" />
@@ -373,7 +398,9 @@ export function AccountPanel() {
   const displayName = useSetting('displayName', '') as string;
   const { manga } = useMangaLibrary();
   const { user, loading: userLoading } = useCurrentUser();
-  const resolvedName = user?.display_name || displayName.trim() || 'Reader';
+  const resolvedName = user
+    ? user.display_name?.trim() || 'Reader'
+    : displayName.trim() || 'Reader';
 
   return (
     <div className="space-y-6">
@@ -429,12 +456,6 @@ export function AccountPanel() {
         ) : (
           <SignedOutAccount />
         )}
-
-        <Group label="Preferences" />
-        {/* TODO: wire up once translated strings exist; there is nothing to switch to. */}
-        <Field label="Interface language" hint="Only English strings ship today" disabled>
-          <span className="text-xs text-muted-foreground">English</span>
-        </Field>
       </Panel>
     </div>
   );

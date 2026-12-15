@@ -249,7 +249,11 @@ const updateScore = async (
   assertMangaOnly(kind);
   const path = `/series/${encodeURIComponent(String(seriesId(mediaId)))}/rating`;
   if (score <= 0) {
-    await api('delete', accessToken, path);
+    try {
+      await api('delete', accessToken, path);
+    } catch (error) {
+      if (statusOf(error) !== 404) throw error;
+    }
     return;
   }
   // 1-10 is the accepted range; 0-100 → one decimal place.

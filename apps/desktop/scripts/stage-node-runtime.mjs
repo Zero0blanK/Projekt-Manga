@@ -35,21 +35,32 @@ function tarBinary(platform) {
   );
 }
 
+const DOWNLOAD_TIMEOUT_MS = 120_000;
+const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+
 async function download(url) {
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!response.ok) {
     throw new Error(`Downloading ${url} failed with HTTP ${response.status}`);
   }
   return Buffer.from(await response.arrayBuffer());
 }
 
+/**
+ * Fetches and validates the expected SHA-256 digest for `fileName` from Node.js's
+ * official HTTPS `SHASUMS256.txt` release manifest before archive extraction.
+ */
 async function publishedChecksum(fileName) {
   const text = (await download(`${BASE_URL}/SHASUMS256.txt`)).toString('utf-8');
   const line = text.split('\n').find((l) => l.trim().endsWith(` ${fileName}`));
   if (!line) {
     throw new Error(`SHASUMS256.txt for v${NODE_VERSION} has no entry for ${fileName}`);
   }
-  return line.trim().split(/\s+/)[0];
+  const checksum = line.trim().split(/\s+/)[0].toLowerCase();
+  if (!SHA256_PATTERN.test(checksum)) {
+    throw new Error(`SHASUMS256.txt for v${NODE_VERSION} has an invalid SHA-256 for ${fileName}`);
+  }
+  return checksum;
 }
 
 /** Downloads and SHA-256 verifies the pinned Node binary into `cacheDir` if not already cached. */

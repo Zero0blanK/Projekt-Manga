@@ -33,6 +33,7 @@ import { useSourceIncognito } from '@/lib/incognito';
 import { useAutoAdvanceCountdown } from '@/lib/auto-advance';
 import { useReaderZoom, ZOOM_MAX, ZOOM_MIN } from '@/lib/reader-zoom';
 import { useReaderInput } from '@/components/reader/use-reader-input';
+import { useReaderChrome } from '@/components/reader/use-reader-chrome';
 import { ReaderShortcuts } from '@/components/reader/reader-shortcuts';
 import { ReaderContextMenu } from '@/components/reader/reader-context-menu';
 
@@ -63,11 +64,12 @@ export function SourceReaderClient({
     parsePreferredGroup,
     '',
   );
-  const [chromeShown, setChromeShown] = useState(true);
 
   const {
     effectiveLayout,
     readingDirection,
+    immersiveMode: immersiveSetting,
+    hideChromeOnScroll,
     pagePrefetchAhead,
     offsetFirstPage,
     showPageNumber,
@@ -82,6 +84,26 @@ export function SourceReaderClient({
     tint,
     tintStrength,
   } = useReaderSettings(sourceId, details.id);
+  const [immersive, setImmersive] = useState(immersiveSetting);
+  useEffect(() => {
+    setImmersive(immersiveSetting);
+  }, [immersiveSetting]);
+  const [chapterListOpen, setChapterListOpen] = useState(false);
+  const [stripPageImageUrl, setStripPageImageUrl] = useState<string | undefined>(undefined);
+  const {
+    shown: chromeShown,
+    toggle: toggleChrome,
+    onScrollDirection,
+    interaction: chromeInteraction,
+  } = useReaderChrome({
+    immersive,
+    hideChromeOnScroll,
+    longStrip: effectiveLayout === 'Long strip',
+  });
+  const chromeHidden = immersive && !chromeShown;
+  const chromeWrap = immersive
+    ? `fixed inset-x-0 z-30 transition-opacity duration-300 ${chromeShown ? 'opacity-100' : 'pointer-events-none opacity-0'}`
+    : '';
   const panelInset = useReaderPanelInset();
 
   useWakeLock(keepScreenAwake);
@@ -112,7 +134,6 @@ export function SourceReaderClient({
   const [chapter, setChapter] = useState(requestedChapter);
   const [page, setPage] = useState(requestedPage ?? 1);
   const { zoom, setZoom, zoomIn, zoomOut, zoomReset } = useReaderZoom();
-  const [chapterListOpen, setChapterListOpen] = useState(false);
   const [observedTotal, setObservedTotal] = useState<{ chapter: number; total: number } | null>(
     null,
   );
@@ -203,14 +224,18 @@ export function SourceReaderClient({
       : null,
   );
 
-  // Only the URL is authoritative here; streamed chapter updates have their own path.
+  // Only the URL is authoritative here; deduplicate so programmatic chapter switches don't reset page.
+  const addressKey = `${requestedChapter}:${requestedPage ?? ''}:${requestedChapterId ?? ''}`;
+  const appliedAddress = useRef(addressKey);
   const addressState = useRef({ chapter, flush });
   addressState.current = { chapter, flush };
   useEffect(() => {
+    if (appliedAddress.current === addressKey) return;
+    appliedAddress.current = addressKey;
     if (addressState.current.chapter !== requestedChapter) addressState.current.flush();
     setChapter(requestedChapter);
     setPage(requestedPage ?? 1);
-  }, [requestedChapter, requestedPage]);
+  }, [addressKey, requestedChapter, requestedPage]);
 
   const finishedRecord = canSave && !invalidChapterId && page >= knownTotal ? currentRecord : null;
   useAutoMarkRead(finishedRecord?.id ?? null, () => {
@@ -243,6 +268,7 @@ export function SourceReaderClient({
           (item) =>
             item.chapter_number === target && preferredGroup && item.scanlator === preferredGroup,
         ) ?? chapters.find((item) => item.chapter_number === target));
+    appliedAddress.current = `${target}:${atPage}:${record?.id ?? ''}`;
     router.replace(
       `${basePath}/read?ch=${target}&page=${atPage}${record ? `&chapterId=${encodeURIComponent(record.id)}` : ''}`,
     );
@@ -351,10 +377,15 @@ export function SourceReaderClient({
           </div>
         )}
         <div
+          {...chromeInteraction}
+          inert={chromeHidden}
+          aria-hidden={chromeHidden || undefined}
           className={
-            chromeShown
-              ? 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
-              : 'hidden'
+            immersive
+              ? `${chromeWrap} top-0 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl`
+              : chromeShown
+                ? 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
+                : 'hidden'
           }
         >
           <ExitReaderButton
@@ -414,7 +445,7 @@ export function SourceReaderClient({
               </button>
             </div>
             <PageImageActions
-              imageUrl={pageUrls[page - 1]}
+              imageUrl={effectiveLayout === 'Long strip' ? stripPageImageUrl : pageUrls[page - 1]}
               mangaTitle={manga.title}
               chapter={chapter}
               page={page}
@@ -450,13 +481,18 @@ export function SourceReaderClient({
                         setChapterListOpen(false);
                       }}
                       className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition hover:bg-white/5 ${
-                        c.chapter_number === chapter ? 'text-primary' : 'text-white/70'
+                        c.id === currentRecord?.id ? 'text-primary' : 'text-white/70'
                       }`}
                     >
                       <span className="truncate">
                         Ch. {c.chapter_number}
                         {c.name ? ` · ${c.name}` : ''}
                       </span>
+                      {c.scanlator && (
+                        <span className="shrink-0 truncate text-[10px] text-white/45">
+                          {c.scanlator}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>
@@ -486,8 +522,14 @@ export function SourceReaderClient({
               fetchPages={fetchPages}
               onPositionChange={(streamChapter, streamPage, streamTotal) => {
                 if (streamChapter !== chapter) {
+                  flush();
                   setChapter(streamChapter);
-                  router.replace(`${basePath}/read?ch=${streamChapter}&page=${streamPage}`);
+                  const nextRecord = chapterByNumber.get(streamChapter);
+                  const nextId = nextRecord?.id;
+                  appliedAddress.current = `${streamChapter}:${streamPage}:${nextId ?? ''}`;
+                  router.replace(
+                    `${basePath}/read?ch=${streamChapter}&page=${streamPage}${nextId ? `&chapterId=${encodeURIComponent(nextId)}` : ''}`,
+                  );
                 }
                 setPage(streamPage);
                 if (streamTotal > 0)
@@ -497,6 +539,8 @@ export function SourceReaderClient({
               pageGap={stripGap}
               autoAdvance={autoAdvance}
               onPageReady={onPageReady}
+              onScrollDirection={onScrollDirection}
+              onVisiblePageUrl={setStripPageImageUrl}
               getChapterIdentity={(number) => chapterByNumber.get(number)?.id ?? ''}
               getTranslationScope={(n) => translationScopeOf(chapterByNumber.get(n))}
               releaseVersion={requestedChapterId}
@@ -527,7 +571,7 @@ export function SourceReaderClient({
               offsetFirstPage={offsetFirstPage}
               onPageReady={(p) => onPageReady(chapter, p)}
               tapActions={tapActions}
-              onToggleControls={() => setChromeShown((value) => !value)}
+              onToggleControls={toggleChrome}
               completionActions={completionActions}
               fitOverride={zoomBehavior}
               autoAdvanceSecondsLeft={autoAdvanceCountdown.secondsLeft}
@@ -542,7 +586,14 @@ export function SourceReaderClient({
           </div>
         )}
 
-        <div className="relative z-30 shrink-0">
+        <div
+          {...chromeInteraction}
+          inert={chromeHidden}
+          aria-hidden={chromeHidden || undefined}
+          className={
+            immersive ? `${chromeWrap} bottom-0` : chromeShown ? 'relative z-30 shrink-0' : 'hidden'
+          }
+        >
           <ReaderProgressBar
             page={page}
             totalPages={totalPages}

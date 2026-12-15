@@ -1,6 +1,7 @@
 import express from 'express';
 import chapterController from '../controllers/chapter.controller.js';
 import { validateBody } from '../middleware/validate.middleware.js';
+import { requireWriteIdentity } from '../middleware/admin.middleware.js';
 import {
   chapterMetaSchema,
   chaptersBulkBodySchema,
@@ -15,36 +16,43 @@ const router = express.Router();
 
 router.post(
   '/:manga_slug/:source_chapter_key/mark-read',
+  requireWriteIdentity,
   validateBody(chapterMetaSchema),
   chapterController.markChapterAsRead,
 );
 router.post(
   '/:manga_slug/:source_chapter_key/mark-unread',
+  requireWriteIdentity,
   validateBody(chapterMetaSchema),
   chapterController.markChapterAsUnread,
 );
 router.post(
   '/:manga_slug/:source_chapter_key/:last_page_read/mark-by-page',
+  requireWriteIdentity,
   validateBody(chapterMetaSchema),
   chapterController.markChapterByLastPage,
 );
 router.post(
   '/:manga_slug/:source_chapter_key/position',
+  requireWriteIdentity,
   validateBody(episodePositionBodySchema),
   chapterController.setEpisodePosition,
 );
 router.post(
   '/:manga_slug/bulk-mark-read',
+  requireWriteIdentity,
   validateBody(chaptersBulkBodySchema),
   chapterController.markPreviousChaptersAsRead,
 );
 router.post(
   '/:manga_slug/bulk-mark-unread',
+  requireWriteIdentity,
   validateBody(chaptersBulkBodySchema),
   chapterController.markPreviousChaptersAsUnread,
 );
 router.post(
   '/add-history',
+  requireWriteIdentity,
   validateBody(addChapterAsHistoryBodySchema),
   chapterController.addChapterAsHistory,
 );

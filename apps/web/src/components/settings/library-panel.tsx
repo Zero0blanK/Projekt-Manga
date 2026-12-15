@@ -22,6 +22,7 @@ import { Button } from '@/components/ui/button';
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -244,6 +245,7 @@ function CategoriesSettingsPanel() {
                   type="button"
                   size="sm"
                   variant="outline"
+                  aria-label={`Edit ${s.label}`}
                   onClick={() => {
                     setEditing({ type: 'shelf', status: s.value, label: s.label });
                     setEditName(s.label);
@@ -255,6 +257,7 @@ function CategoriesSettingsPanel() {
                   type="button"
                   size="sm"
                   variant="outline"
+                  aria-label={`Delete ${s.label}`}
                   className="text-destructive hover:text-destructive"
                   onClick={() => setDeleting({ type: 'shelf', status: s.value, label: s.label })}
                 >
@@ -283,6 +286,7 @@ function CategoriesSettingsPanel() {
                   type="button"
                   size="sm"
                   variant="outline"
+                  aria-label={`Edit ${category}`}
                   onClick={() => {
                     setEditing({ type: 'category', name: category });
                     setEditName(category);
@@ -294,6 +298,7 @@ function CategoriesSettingsPanel() {
                   type="button"
                   size="sm"
                   variant="outline"
+                  aria-label={`Delete ${category}`}
                   className="text-destructive hover:text-destructive"
                   onClick={() => setDeleting({ type: 'category', name: category })}
                 >
@@ -317,9 +322,13 @@ function CategoriesSettingsPanel() {
             <DialogTitle>
               {editing?.type === 'shelf' ? 'Rename shelf' : 'Rename category'}
             </DialogTitle>
+            <DialogDescription className="sr-only">
+              Enter a new name and save your changes.
+            </DialogDescription>
           </DialogHeader>
           <Input
             autoFocus
+            aria-label={editing?.type === 'shelf' ? 'Shelf name' : 'Category name'}
             value={editName}
             onChange={(event) => setEditName(event.target.value)}
             onKeyDown={(event) => {

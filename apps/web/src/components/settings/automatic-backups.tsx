@@ -124,14 +124,14 @@ export function AutomaticBackups({
 
   const download = (name: string) =>
     run(
-      name,
+      `download:${name}`,
       async () => onDownload(await getBackupFile(name, owner), name),
       "Couldn't download that backup.",
     );
 
   const restore = (name: string) =>
     run(
-      name,
+      `restore:${name}`,
       async () => onRestore(await getBackupFile(name, owner)),
       "Couldn't read that backup.",
     );
@@ -213,13 +213,13 @@ export function AutomaticBackups({
               </span>
               <span className="flex gap-2">
                 <ActionButton onClick={() => download(file.name)} disabled={busy !== null}>
-                  {busy === file.name ? 'Working…' : 'Download'}
+                  {busy === `download:${file.name}` ? 'Working…' : 'Download'}
                 </ActionButton>
                 <ActionButton
                   onClick={() => restore(file.name)}
                   disabled={disabled || busy !== null}
                 >
-                  Restore…
+                  {busy === `restore:${file.name}` ? 'Loading…' : 'Restore…'}
                 </ActionButton>
               </span>
             </li>

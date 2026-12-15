@@ -22,6 +22,7 @@ import { CoverFan, YearCover } from '@/components/year/year-cover';
 import { PeriodTimeline, type Scope } from '@/components/year/period-timeline';
 import { ReadingCalendar } from '@/components/year/reading-calendar';
 import { useCoverBlurCheck } from '@/components/discover/cover-privacy-provider';
+import { toast } from '@/hooks/use-toast';
 import { cn } from '@/lib/utils';
 
 const monthName = (year: number, month: number) =>
@@ -130,7 +131,7 @@ export function YearInMangaClient() {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const raw = params.get('kind');
-    if (isContentKind(raw)) setKind(raw);
+    setKind(isContentKind(raw) ? raw : CONTENT_KIND_VALUES[0]);
     const month = Number(params.get('month'));
     setYear(Number(params.get('year')) || null);
     setScope(Number.isInteger(month) && month >= 1 && month <= 12 ? month - 1 : 'year');
@@ -233,7 +234,14 @@ export function YearInMangaClient() {
   const save = () => {
     if (!stats) return;
     setSaving(true);
-    void saveYearCard(stats, { isBlurred, content: kind }).finally(() => setSaving(false));
+    void saveYearCard(stats, { isBlurred, content: kind })
+      .catch(() =>
+        toast({
+          variant: 'destructive',
+          description: "Couldn't save the recap image — try again.",
+        }),
+      )
+      .finally(() => setSaving(false));
   };
 
   const shelf = period === 'year';

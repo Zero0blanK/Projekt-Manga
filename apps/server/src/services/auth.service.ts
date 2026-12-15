@@ -322,12 +322,14 @@ const registerDevice = async (user_id: string, label: string, platform: DevicePl
   return await deviceRepository.create({ user_id, label, platform });
 };
 
-/** Changes password and revokes all other sessions for the user. */
-const changePassword = async (
-  user_id: string,
-  currentSessionId: string,
-  body: ChangePasswordBody,
-) => {
+/** Updates the signed-in user's server-stored display name. */
+const updateProfile = async (user_id: string, display_name: string | null) => {
+  const updated = await userRepository.setDisplayName(user_id, display_name);
+  return toPublicUser(updated);
+};
+
+/** Changes password after verifying the current password. */
+const changePassword = async (user_id: string, body: ChangePasswordBody) => {
   const user = await userRepository.getById(user_id);
   if (!user) {
     throw new NotFoundError('Account not found');
@@ -339,7 +341,13 @@ const changePassword = async (
     user_id,
     await bcrypt.hash(body.new_password, BCRYPT_COST_FACTOR),
   );
-  return await sessionRepository.deleteAllExcept(user_id, currentSessionId);
+};
+
+/** Issues a fresh session and revokes all prior sessions for the account. */
+const rotateSession = async (user_id: string, userAgent?: string) => {
+  const { session, token } = await createSession(user_id, userAgent);
+  const revoked = await sessionRepository.deleteAllExcept(user_id, session.id);
+  return { revoked, token };
 };
 
 const deleteAccount = async (user_id: string, password: string) => {
@@ -363,7 +371,9 @@ const authService = {
   signOutOtherDevices,
   getSessionUser,
   registerDevice,
+  updateProfile,
   changePassword,
+  rotateSession,
   deleteAccount,
   toPublicUser,
 };

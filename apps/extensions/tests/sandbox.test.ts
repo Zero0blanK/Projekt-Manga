@@ -712,7 +712,7 @@ describe('spawnSandboxedSource (hostile fixture)', () => {
         bundlePath,
         allowedNetHosts: ['manga.test', 'evil.test', 'mixed.test', 'nowhere.test'],
         timeoutMs: 15000,
-        validateOutboundUrl: publicLiteralOnly,
+        validateOutboundUrl: (url: URL) => url.hostname === 'doh.test' || publicLiteralOnly(url),
         fetchImpl: async (url: URL, init: RequestInit, pin?: unknown) => {
           if (url.hostname === 'doh.test') {
             dohQueries.push(url.searchParams.get('name') ?? '');
@@ -765,6 +765,26 @@ describe('spawnSandboxedSource (hostile fixture)', () => {
       });
       const [result] = (await sandboxed.fetchManga()) as unknown as ProbeResult[];
       expect(result.error).toMatch(/DNS over HTTPS needs outbound URL validation/);
+    }, 20000);
+
+    it('blocks a DoH resolver URL rejected by validateOutboundUrl before contacting it', async () => {
+      const bundlePath = await writeProbe({ urls: ['http://manga.test/'] });
+      let fetchCalls = 0;
+      sandboxed = spawnSandboxedSource(probeMetadata, {
+        bundlePath,
+        allowedNetHosts: ['manga.test'],
+        timeoutMs: 15000,
+        validateOutboundUrl: (url: URL) => url.hostname !== 'internal-doh.test',
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          return new Response('ok');
+        },
+        networkSettings: () => ({ dohUrl: 'https://internal-doh.test/dns-query' }),
+      });
+      const [result] = (await sandboxed.fetchManga()) as unknown as ProbeResult[];
+      expect(result.error).toMatch(/DNS over HTTPS resolver URL was blocked/);
+      expect(result.error).not.toContain('internal-doh.test');
+      expect(fetchCalls).toBe(0);
     }, 20000);
   });
 });

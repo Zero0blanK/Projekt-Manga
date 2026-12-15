@@ -423,15 +423,33 @@ async function runWindow(
     },
   });
   windowsBySource.set(source.source_key, win);
+  const closed = new Promise<void>((resolve) => win.once('closed', () => resolve()));
   hardenWindow(win, source.allowed_hosts);
   const stopHeaders = rewriteIdentityHeaders(ses, identity);
-  const stopDisguise = await disguiseWindow(win, identity, hidden);
-  if (!hidden && !win.isDestroyed()) win.show();
-  win.once('closed', () => {
+  let stopDisguise: () => void = () => {};
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    windowsBySource.delete(source.source_key);
     ses.off('will-download', preventDownload);
     stopHeaders();
     stopDisguise();
-  });
+  };
+  win.once('closed', cleanup);
+
+  stopDisguise = await disguiseWindow(win, identity, hidden);
+  if (win.isDestroyed()) {
+    stopDisguise();
+    cleanup();
+    return {
+      saved: false,
+      passed: false,
+      cookieCount: 0,
+      message: `${source.name}'s browser window closed before loading.`,
+    };
+  }
+  if (!hidden) win.show();
 
   let passedOnItsOwn = false;
   let gaveUp = false;
@@ -451,13 +469,12 @@ async function runWindow(
     });
   }
 
-  const closed = new Promise<void>((resolve) => win.once('closed', () => resolve()));
   void win.loadURL(startUrl, { userAgent: identity.userAgent }).catch(() => {
     // A failed load leaves the error page up; closing the window still saves whatever
     // the partition holds.
   });
   await closed;
-  windowsBySource.delete(source.source_key);
+  cleanup();
   if (gaveUp) {
     return {
       saved: false,

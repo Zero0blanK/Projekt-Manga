@@ -73,13 +73,45 @@ type Translator = (
   options: Record<string, unknown>,
 ) => Promise<Array<{ translation_text?: string }>>;
 
+const MAX_QUEUE_DEPTH = 8;
 let ocrModel: Promise<MangaOcr> | null = null;
 let translator: Promise<Translator> | null = null;
 let queue: Promise<unknown> = Promise.resolve();
+let queuedJobs = 0;
 
-/** Runs `work` after everything already queued, so jobs never compete for the CPU. */
-function serially<T>(work: () => Promise<T>): Promise<T> {
-  const run = queue.then(work, work);
+/** Runs `work` after everything already queued, bounded by depth and caller cancellation. */
+function serially<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(new ServiceUnavailableError('Translation request was cancelled'));
+  }
+  if (queuedJobs >= MAX_QUEUE_DEPTH) {
+    return Promise.reject(
+      new ServiceUnavailableError('Local translation queue is full — please try again shortly'),
+    );
+  }
+  queuedJobs++;
+  const run = queue.then(
+    async () => {
+      try {
+        if (signal?.aborted) {
+          throw new ServiceUnavailableError('Translation request was cancelled');
+        }
+        return await work();
+      } finally {
+        queuedJobs = Math.max(0, queuedJobs - 1);
+      }
+    },
+    async () => {
+      try {
+        if (signal?.aborted) {
+          throw new ServiceUnavailableError('Translation request was cancelled');
+        }
+        return await work();
+      } finally {
+        queuedJobs = Math.max(0, queuedJobs - 1);
+      }
+    },
+  );
   queue = run.catch(() => undefined);
   return run;
 }
@@ -514,6 +546,7 @@ const localTranslation = {
    */
   async readPage(
     image: Buffer,
+    signal?: AbortSignal,
   ): Promise<Array<{ text: string; x: number; y: number; w: number; h: number }>> {
     requireEnabled();
     await requireModels((await readConfig()).activeModel);
@@ -525,8 +558,12 @@ const localTranslation = {
       const page = sharp(image, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate();
       const regions: Array<{ text: string; x: number; y: number; w: number; h: number }> = [];
       for (const { crops, place, free } of placeText(boxes, width, height)) {
+        if (signal?.aborted) throw new ServiceUnavailableError('Translation request was cancelled');
         let text = '';
         for (const crop of crops) {
+          if (signal?.aborted) {
+            throw new ServiceUnavailableError('Translation request was cancelled');
+          }
           const cropWidth = crop.x1 - crop.x0;
           const cropHeight = crop.y1 - crop.y0;
           if (cropWidth < 4 || cropHeight < 4) continue;
@@ -547,19 +584,22 @@ const localTranslation = {
         });
       }
       return regions;
-    });
+    }, signal);
   },
 
   /** The Japanese text in each bubble image, in the same order. */
-  async read(images: readonly Buffer[]): Promise<string[]> {
+  async read(images: readonly Buffer[], signal?: AbortSignal): Promise<string[]> {
     requireEnabled();
     await requireModels((await readConfig()).activeModel);
     return serially(async () => {
       const model = await loadOcr();
       const texts: string[] = [];
-      for (const image of images) texts.push(await recognise(model, image));
+      for (const image of images) {
+        if (signal?.aborted) throw new ServiceUnavailableError('Translation request was cancelled');
+        texts.push(await recognise(model, image));
+      }
       return texts;
-    });
+    }, signal);
   },
 
   /** The active model, and whether it reads a page as a whole (and so uses context). */
