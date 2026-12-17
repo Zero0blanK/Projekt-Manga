@@ -44,6 +44,7 @@ const envSchema = z.object({
   ),
   ALLOW_ANONYMOUS_REMOTE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
   ENABLE_API_DOCS: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
+  COOKIE_SECURE: z.preprocess(blankAsUnset, z.enum(['true', 'false']).optional()),
 });
 
 export interface DatabaseConfig {
@@ -111,6 +112,17 @@ export function loadEnv(): Env {
   return cached;
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    /^127\.\d+\.\d+\.\d+$/.test(host)
+  );
+}
+
 // Warn rather than fail closed: the desktop installer intentionally omits CLIENT_URL and
 // proxies requests locally without sending an Origin header.
 function warnAboutSuspectProductionConfig(env: Env): void {
@@ -123,6 +135,21 @@ function warnAboutSuspectProductionConfig(env: Env): void {
         'login will appear to succeed and then do nothing. Set CLIENT_URL to the exact origin the web app is ' +
         'served from. (Expected and harmless in the desktop installer, which reaches the API through its own proxy.)',
     );
+    return;
+  }
+
+  if (env.COOKIE_SECURE === 'false') return;
+  try {
+    const parsed = new URL(env.CLIENT_URL);
+    if (parsed.protocol === 'http:' && !isLoopbackHostname(parsed.hostname)) {
+      console.warn(
+        `[config] NODE_ENV=production with plain-HTTP CLIENT_URL (${env.CLIENT_URL}), so browsers on non-localhost HTTP ` +
+          'origins will drop the Secure session cookie and sign-in will silently fail. Serve over HTTPS, or set ' +
+          'COOKIE_SECURE=false only on a trusted private LAN.',
+      );
+    }
+  } catch {
+    // CLIENT_URL is already schema-validated as a URL above.
   }
 }
 

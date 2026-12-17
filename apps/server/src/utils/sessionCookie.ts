@@ -1,10 +1,17 @@
 import type { Response } from 'express';
 import { SESSION_COOKIE_NAME, SESSION_TTL_MS } from '../services/auth.service.js';
 
+/** Returns whether session cookies carry the `Secure` attribute (defaults to true in production). */
+export function isSessionCookieSecure(): boolean {
+  if (process.env.COOKIE_SECURE === 'false') return false;
+  if (process.env.COOKIE_SECURE === 'true') return true;
+  return process.env.NODE_ENV === 'production';
+}
+
 function baseCookieOptions() {
   return {
     httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSessionCookieSecure(),
     sameSite: 'lax' as const,
     path: '/',
   };

@@ -4,6 +4,7 @@ import {
   assertValidEnv,
   resetEnvCacheForTests,
 } from '../../src/configs/env.js';
+import { isSessionCookieSecure } from '../../src/utils/sessionCookie.js';
 
 /**
  * A hosted deployment that forgets CLIENT_URL has no symptom to debug from: CORS accepts
@@ -20,6 +21,7 @@ describe('production configuration warnings', () => {
     resetEnvCacheForTests();
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     delete process.env.CLIENT_URL;
+    delete process.env.COOKIE_SECURE;
     delete process.env.DATABASE_URL;
   });
 
@@ -65,5 +67,26 @@ describe('production configuration warnings', () => {
     assertValidEnv();
 
     expect(warnings()).not.toContain('CLIENT_URL');
+  });
+
+  it('warns when production uses a non-loopback plain-HTTP CLIENT_URL without COOKIE_SECURE=false', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CLIENT_URL = 'http://192.168.1.50:3000';
+
+    assertValidEnv();
+
+    expect(warnings()).toContain('COOKIE_SECURE=false');
+    expect(isSessionCookieSecure()).toBe(true);
+  });
+
+  it('allows explicit COOKIE_SECURE=false for plain-HTTP LAN deployments without warning', () => {
+    process.env.NODE_ENV = 'production';
+    process.env.CLIENT_URL = 'http://192.168.1.50:3000';
+    process.env.COOKIE_SECURE = 'false';
+
+    assertValidEnv();
+
+    expect(warnings()).not.toContain('COOKIE_SECURE');
+    expect(isSessionCookieSecure()).toBe(false);
   });
 });

@@ -3,7 +3,7 @@
   "releases": [
     {
       "version": "2.0.0",
-      "date": "2026-12-15",
+      "date": "2026-12-17",
       "summary": "Anime support with a built-in player and engine, a reader settings panel, page translations that stay saved, a Linux app, smaller signed updates, Aya's new look, and a comprehensive security, performance, and accessibility hardening pass.",
       "changes": [
         {
