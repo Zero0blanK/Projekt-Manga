@@ -29,6 +29,7 @@ function requireAdminForNamedFolder(req: Request, res: Response, next: NextFunct
 // POST /api/downloads/chapter - Initiate chapter download
 router.post(
   '/chapter',
+  requireAccountOrHost,
   validateBody(initiateDownloadBodySchema),
   downloadController.initiateDownload,
 );
@@ -58,12 +59,14 @@ router.post(
 // Downloads left by an earlier install, found on disk and added back.
 router.get(
   '/restore/scan',
+  requireAccountOrHost,
   requireAdminForNamedFolder,
   validateQuery(scanDownloadsQuerySchema),
   downloadController.scanForDownloads,
 );
 router.post(
   '/restore',
+  requireAccountOrHost,
   requireAdminForNamedFolder,
   validateBody(restoreDownloadsBodySchema),
   downloadController.restoreDownloads,

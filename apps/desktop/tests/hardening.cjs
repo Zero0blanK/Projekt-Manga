@@ -1218,6 +1218,9 @@ test('window hardening routes will-redirect tracker OAuth to popup, registers se
   const packagedCsp = extractCsp(packaged.headersHandler);
   assert.doesNotMatch(packagedCsp, /'unsafe-eval'/);
   assert.match(packagedCsp, /script-src[^;]*'wasm-unsafe-eval'/);
+  assert.match(packagedCsp, /base-uri 'self'/);
+  assert.match(packagedCsp, /frame-ancestors 'none'/);
+  assert.match(packagedCsp, /form-action 'self' http:\/\/localhost:3000/);
   const packagedConnect = packagedCsp.match(/connect-src[^;]*/)?.[0] ?? '';
   assert.doesNotMatch(packagedConnect, /(?:^|\s)https?:(?:\s|$)/);
   assert.doesNotMatch(packagedConnect, /(?:^|\s)wss?:(?:\s|$)/);

@@ -374,6 +374,8 @@ function applyContentSecurityPolicy(webUrl: string): void {
       callback({
         responseHeaders: {
           ...responseHeaders,
+          // Next.js App Router emits inline RSC flight scripts plus our pre-paint theme/splash
+          // boot scripts, so script-src keeps 'unsafe-inline' while hardening every other surface.
           'Content-Security-Policy': [
             `default-src 'self' ${origin}`,
             `script-src 'self' ${origin} 'unsafe-inline' ${scriptEval}`,
@@ -385,6 +387,9 @@ function applyContentSecurityPolicy(webUrl: string): void {
             `worker-src 'self' ${origin} blob:`,
             `frame-src 'none'`,
             `object-src 'none'`,
+            `base-uri 'self'`,
+            `frame-ancestors 'none'`,
+            `form-action 'self' ${origin}`,
           ].join('; '),
         },
       });

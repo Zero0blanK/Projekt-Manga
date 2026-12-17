@@ -142,6 +142,28 @@ describe('POST /api/downloads/orphans/cleanup', () => {
 describe('PATCH /api/downloads/:downloadId/pause', () => {
   it('refuses someone who only reached the server, without signing in', async () => {
     const remote = { 'X-Forwarded-For': '203.0.113.7' };
+    expect(
+      (
+        await request(app)
+          .post('/api/downloads/chapter')
+          .set(remote)
+          .send({
+            sourceId: 'mangadex',
+            mangaSlug: 'one-piece',
+            mangaTitle: 'One Piece',
+            chapter: { id: 'ch-1', chapter_number: 1 },
+          })
+      ).status,
+    ).toBe(403);
+    expect((await request(app).get('/api/downloads/restore/scan').set(remote)).status).toBe(403);
+    expect(
+      (
+        await request(app)
+          .post('/api/downloads/restore')
+          .set(remote)
+          .send({ ids: ['t-1'] })
+      ).status,
+    ).toBe(403);
     expect((await request(app).patch('/api/downloads/dl-1/pause').set(remote)).status).toBe(403);
     expect((await request(app).patch('/api/downloads/dl-1/resume').set(remote)).status).toBe(403);
     expect((await request(app).delete('/api/downloads/dl-1').set(remote)).status).toBe(403);
