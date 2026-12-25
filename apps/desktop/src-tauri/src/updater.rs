@@ -36,6 +36,7 @@ struct InnerState {
     checksums_sig_url: Option<String>,
     download_bytes: Option<u64>,
     downloaded_file: Option<PathBuf>,
+    install_on_quit: bool,
 }
 
 #[derive(Clone)]
@@ -262,6 +263,7 @@ impl DesktopUpdater {
                 checksums_sig_url: None,
                 download_bytes: None,
                 downloaded_file: None,
+                install_on_quit: false,
             })),
         }
     }
@@ -454,7 +456,14 @@ impl DesktopUpdater {
 
         let set_error = |msg: String| async {
             let mut s = self.inner.lock().await;
-            s.status = "error".to_string();
+            // Match Electron updater.ts: keep status "available" when a release is known
+            // so UpdatePrompt resets its updating spinner and re-opens to show the error.
+            s.status = if s.available_version.is_some() {
+                "available".to_string()
+            } else {
+                "error".to_string()
+            };
+            s.download_percent = None;
             s.error = Some(msg);
             drop(s);
             self.state_json().await
@@ -573,14 +582,51 @@ impl DesktopUpdater {
         self.state_json().await
     }
 
+    pub async fn arm_install_on_quit(&self) {
+        let mut s = self.inner.lock().await;
+        if s.downloaded_file.is_some() {
+            s.install_on_quit = true;
+        }
+    }
+
+    pub fn maybe_install_on_quit_blocking(&self, rt: &tokio::runtime::Runtime) {
+        let should = rt.block_on(async {
+            let mut s = self.inner.lock().await;
+            if s.install_on_quit && s.downloaded_file.is_some() {
+                s.install_on_quit = false;
+                true
+            } else {
+                false
+            }
+        });
+        if should {
+            let _ = rt.block_on(self.install_now());
+        }
+    }
+
+    pub async fn maybe_install_on_quit(&self) {
+        let should = {
+            let mut s = self.inner.lock().await;
+            if s.install_on_quit && s.downloaded_file.is_some() {
+                s.install_on_quit = false;
+                true
+            } else {
+                false
+            }
+        };
+        if should {
+            let _ = self.install_now().await;
+        }
+    }
+
     pub async fn install_now(&self) -> Result<(), String> {
-        let path = self
-            .inner
-            .lock()
-            .await
-            .downloaded_file
-            .clone()
-            .ok_or("No downloaded update ready to install.")?;
+        let path = {
+            let mut s = self.inner.lock().await;
+            s.install_on_quit = false;
+            s.downloaded_file
+                .clone()
+                .ok_or("No downloaded update ready to install.")?
+        };
         #[cfg(target_os = "windows")]
         {
             let is_msi = path
@@ -611,6 +657,18 @@ impl DesktopUpdater {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let is_appimage = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("appimage"));
+            if is_appimage {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = std::fs::metadata(&path) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(perms.mode() | 0o755);
+                    let _ = std::fs::set_permissions(&path, perms);
+                }
+            }
             let mut child = std::process::Command::new("xdg-open")
                 .arg(&path)
                 .spawn()

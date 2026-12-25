@@ -7,6 +7,7 @@ mod source_browser;
 mod updater;
 
 use app_lock::AppLockManager;
+use base64::Engine;
 use pm_server::{bind_server_with_handle, ServerConfig, ServerHandle, DESKTOP_COOKIE};
 use prefs::{
     apply_os_autostart, load_prefs, restorable_bounds, save_prefs, DesktopPrefs, LogBuffer,
@@ -22,7 +23,7 @@ use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     window::{ProgressBarState, ProgressBarStatus},
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    AppHandle, Emitter, Manager, State, WebviewUrl,
     WebviewWindowBuilder, WindowEvent,
 };
 use updater::DesktopUpdater;
@@ -50,7 +51,7 @@ pub(crate) struct ShellState {
     pub(crate) lock: Arc<AppLockManager>,
     updater: DesktopUpdater,
     logs: LogBuffer,
-    pending_open: Mutex<Option<PathBuf>>,
+    pending_open: Mutex<std::collections::VecDeque<PathBuf>>,
     allowed_drops: Mutex<HashSet<PathBuf>>,
     last_bounds_save: Mutex<Option<Instant>>,
 }
@@ -95,6 +96,7 @@ impl ShellState {
         if self.quitting.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.updater.maybe_install_on_quit_blocking(&self._rt);
         self.shutdown_children();
         app.exit(0);
     }
@@ -103,6 +105,7 @@ impl ShellState {
         if self.quitting.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.updater.maybe_install_on_quit().await;
         self.shutdown_children_async().await;
         app.exit(0);
     }
@@ -615,6 +618,161 @@ fn desktop_window_set_always_on_top(
     json!({ "success": true, "data": enabled })
 }
 
+fn is_archive_or_folder_path(p: &Path) -> bool {
+    if p.is_dir() {
+        return true;
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    matches!(ext.as_deref(), Some("cbz" | "zip" | "epub"))
+}
+
+fn push_pending_open(queue: &mut std::collections::VecDeque<PathBuf>, path: PathBuf) {
+    if queue.len() >= 10 {
+        queue.pop_front();
+    }
+    queue.push_back(path);
+}
+
+#[cfg(target_os = "windows")]
+fn write_native_clipboard_text(text: &str) -> Result<(), String> {
+    use std::ffi::c_void;
+    const CF_UNICODETEXT: u32 = 13;
+    const GMEM_MOVEABLE: u32 = 0x0002;
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn EmptyClipboard() -> i32;
+        fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
+        fn CloseClipboard() -> i32;
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
+        fn GlobalLock(mem: *mut c_void) -> *mut c_void;
+        fn GlobalUnlock(mem: *mut c_void) -> i32;
+        fn GlobalFree(mem: *mut c_void) -> *mut c_void;
+    }
+    let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+    let byte_len = wide.len() * std::mem::size_of::<u16>();
+    unsafe {
+        if OpenClipboard(std::ptr::null_mut()) == 0 {
+            return Err("Could not open system clipboard".to_string());
+        }
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, byte_len);
+        if hmem.is_null() {
+            let _ = CloseClipboard();
+            return Err("Could not allocate clipboard buffer".to_string());
+        }
+        let dst = GlobalLock(hmem) as *mut u16;
+        if dst.is_null() {
+            let _ = GlobalFree(hmem);
+            let _ = CloseClipboard();
+            return Err("Could not lock clipboard buffer".to_string());
+        }
+        std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+        let _ = GlobalUnlock(hmem);
+        let _ = EmptyClipboard();
+        let placed = SetClipboardData(CF_UNICODETEXT, hmem);
+        let _ = CloseClipboard();
+        if placed.is_null() {
+            let _ = GlobalFree(hmem);
+            return Err("Could not write to system clipboard".to_string());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn write_native_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("pbcopy failed: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("pbcopy exited with an error".to_string())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn write_native_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    for (bin, args) in [
+        ("wl-copy", &[][..]),
+        ("xclip", &["-selection", "clipboard"][..]),
+        ("xsel", &["--clipboard", "--input"][..]),
+    ] {
+        if let Ok(mut child) = std::process::Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+        {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(text.as_bytes());
+            }
+            if child.wait().is_ok_and(|s| s.success()) {
+                return Ok(());
+            }
+        }
+    }
+    Err("No system clipboard tool available".to_string())
+}
+
+#[tauri::command]
+fn desktop_clipboard_write_text(
+    state: State<'_, ShellState>,
+    text: String,
+) -> Result<Value, String> {
+    if state.lock.is_locked() {
+        return Err("App is locked".to_string());
+    }
+    write_native_clipboard_text(&text)?;
+    Ok(json!({ "success": true, "message": "OK", "data": Value::Null }))
+}
+
+#[tauri::command]
+fn desktop_window_set_badge(
+    app: AppHandle,
+    state: State<'_, ShellState>,
+    count: u32,
+    data_url: Option<String>,
+) -> Value {
+    if state.lock.is_locked() {
+        return locked_json();
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        #[cfg(target_os = "windows")]
+        {
+            if count == 0 {
+                let _ = win.set_overlay_icon(None);
+            } else if let Some(raw_url) = data_url.as_deref() {
+                if let Some(b64) = raw_url.strip_prefix("data:image/png;base64,") {
+                    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                        if let Ok(img) = tauri::image::Image::from_bytes(&bytes) {
+                            let _ = win.set_overlay_icon(Some(img));
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = data_url;
+            let _ = win.set_badge_count(if count > 0 { Some(count as i64) } else { None });
+        }
+    }
+    json!({ "success": true })
+}
+
 #[tauri::command]
 fn desktop_window_set_progress(
     app: AppHandle,
@@ -940,22 +1098,16 @@ async fn desktop_update_install_now(
 
 #[tauri::command]
 async fn desktop_update_now(
-    app: AppHandle,
     state: State<'_, ShellState>,
 ) -> Result<Value, String> {
     if state.lock.is_locked() {
         return Ok(locked_json());
     }
+    // Match Electron updater.ts: download in the background, stop at `status: "downloaded"` so
+    // AppUpdateDial lets the user choose "Restart to update" or "Later", and arm install-on-quit.
     let st = state.updater.download().await;
     if st.get("status").and_then(|v| v.as_str()) == Some("downloaded") {
-        match state.updater.install_now().await {
-            Ok(()) => {
-                state.shutdown_and_exit_async(&app).await;
-            }
-            Err(msg) => {
-                return Ok(json!({ "success": false, "message": msg, "data": st }));
-            }
-        }
+        state.updater.arm_install_on_quit().await;
     }
     Ok(json!({ "success": true, "data": st }))
 }
@@ -1042,7 +1194,7 @@ async fn desktop_archives_import(
 async fn desktop_archives_open_pending(
     state: State<'_, ShellState>,
 ) -> Result<Option<archives::LocalArchiveRecord>, String> {
-    let pending = state.pending_open.lock().unwrap().take();
+    let pending = state.pending_open.lock().unwrap().pop_front();
     let Some(path) = pending else {
         return Ok(None);
     };
@@ -1059,16 +1211,32 @@ async fn desktop_archives_import_dropped(
     file_path: String,
 ) -> Result<archives::LocalArchiveRecord, String> {
     let data_dir = archive_data_dir(&state)?;
-    let requested = PathBuf::from(file_path.trim());
-    let canonical = std::fs::canonicalize(&requested)
-        .map_err(|_| "Dropped file does not exist or cannot be accessed".to_string())?;
-    let authorized = {
+    let trimmed = file_path.trim();
+    let canonical = if !trimmed.is_empty() {
+        let requested = PathBuf::from(trimmed);
+        let canon = std::fs::canonicalize(&requested)
+            .map_err(|_| "Dropped file does not exist or cannot be accessed".to_string())?;
+        let authorized = {
+            let mut drops = state.allowed_drops.lock().unwrap();
+            drops.remove(&canon) || drops.remove(&requested)
+        };
+        if !authorized {
+            return Err("File was not dropped onto the application window".to_string());
+        }
+        canon
+    } else {
+        // WebView2 DOM File objects omit `.path`; fall back to the OS path captured by
+        // Tauri's native `DragDropEvent::Drop` listener.
         let mut drops = state.allowed_drops.lock().unwrap();
-        drops.remove(&canonical) || drops.remove(&requested)
+        let next = drops
+            .iter()
+            .next()
+            .cloned()
+            .ok_or_else(|| "File was not dropped onto the application window".to_string())?;
+        drops.remove(&next);
+        std::fs::canonicalize(&next)
+            .map_err(|_| "Dropped file does not exist or cannot be accessed".to_string())?
     };
-    if !authorized {
-        return Err("File was not dropped onto the application window".to_string());
-    }
     let copy_in = canonical.is_file();
     tokio::task::spawn_blocking(move || archives::import_path(&data_dir, &canonical, copy_in))
         .await
@@ -1183,27 +1351,7 @@ fn build_bridge_init_script(port: u16) -> String {
     openPath: (targetPath) => invoke('desktop_open_path', {{ targetPath }}),
     pickFolder: (title) => invoke('desktop_pick_folder', {{ title: title || null }}),
     clipboard: {{
-      writeText: (text) => {{
-        const str = String(text || '');
-        const fallback = () => {{
-          try {{
-            const ta = document.createElement('textarea');
-            ta.value = str;
-            ta.style.position = 'fixed';
-            ta.style.opacity = '0';
-            document.body.appendChild(ta);
-            ta.select();
-            const ok = document.execCommand('copy');
-            document.body.removeChild(ta);
-            return {{ success: !!ok, message: ok ? 'OK' : 'Copy failed', data: null }};
-          }} catch {{
-            return {{ success: false, message: 'Clipboard unavailable', data: null }};
-          }}
-        }};
-        return navigator.clipboard
-          ? navigator.clipboard.writeText(str).then(() => ({{ success: true, message: 'OK', data: null }}), fallback)
-          : Promise.resolve(fallback());
-      }},
+      writeText: (text) => invoke('desktop_clipboard_write_text', {{ text: String(text || '') }}),
     }},
     init: {{
       getState: () => invoke('desktop_init_get_state'),
@@ -1245,7 +1393,10 @@ fn build_bridge_init_script(port: u16) -> String {
       setProgress: (fraction) => invoke('desktop_window_set_progress', {{
         fraction: typeof fraction === 'number' ? fraction : null,
       }}),
-      setBadge: () => Promise.resolve({{ success: true }}),
+      setBadge: (count, dataUrl) => invoke('desktop_window_set_badge', {{
+        count: Math.max(0, Math.floor(Number(count) || 0)),
+        dataUrl: typeof dataUrl === 'string' ? dataUrl : null,
+      }}),
     }},
     lock: {{
       getState: () => invoke('desktop_lock_get_state'),
@@ -1312,7 +1463,7 @@ fn build_bridge_init_script(port: u16) -> String {
       return;
     }}
     if (e.shiftKey) return;
-    const routes = {{ '1': '/library', '2': '/discover', '3': '/history', '4': '/downloads', '5': '/upcoming', ',': '/settings' }};
+    const routes = {{ '1': '/', '2': '/discover', '3': '/history', '4': '/downloads', '5': '/upcoming', ',': '/settings' }};
     const dest = routes[e.key];
     if (dest) {{
       e.preventDefault();
@@ -1412,9 +1563,11 @@ fn main() {
             desktop_init_get_state,
             desktop_open_path,
             desktop_pick_folder,
+            desktop_clipboard_write_text,
             desktop_window_get_always_on_top,
             desktop_window_set_always_on_top,
             desktop_window_set_progress,
+            desktop_window_set_badge,
             desktop_window_toggle_fullscreen,
             desktop_capture_get_hidden,
             desktop_capture_set_hidden,
@@ -1542,7 +1695,7 @@ fn main() {
                 while let Ok(sig) = activate_rx.recv().await {
                     if let Some(p) = sig.archive_path {
                         if let Some(shell) = app_for_activate.try_state::<ShellState>() {
-                            *shell.pending_open.lock().unwrap() = Some(p);
+                            push_pending_open(&mut shell.pending_open.lock().unwrap(), p);
                         }
                         dispatch_renderer_command(&app_for_activate, json!({ "type": "open-pending" }));
                     }
@@ -1596,7 +1749,9 @@ fn main() {
                 lock: lock_mgr,
                 updater: updater_mgr,
                 logs,
-                pending_open: Mutex::new(pending_cli_archive),
+                pending_open: Mutex::new(
+                    pending_cli_archive.into_iter().collect::<std::collections::VecDeque<PathBuf>>(),
+                ),
                 allowed_drops: Mutex::new(HashSet::new()),
                 last_bounds_save: Mutex::new(None),
             });
@@ -1615,14 +1770,15 @@ fn main() {
             }).to_string())?;
             let bridge_init = build_bridge_init_script(port);
 
-            // Validate saved bounds against connected monitors (unplugged-display safety).
+            // Validate saved logical bounds against connected monitors (unplugged-display safety).
             let monitors: Vec<(i32, i32, u32, u32)> = app
                 .available_monitors()
                 .unwrap_or_default()
                 .into_iter()
                 .map(|m| {
-                    let pos = m.position();
-                    let sz = m.size();
+                    let scale = m.scale_factor().max(0.5);
+                    let pos = m.position().to_logical::<i32>(scale);
+                    let sz = m.size().to_logical::<u32>(scale);
                     (pos.x, pos.y, sz.width, sz.height)
                 })
                 .collect();
@@ -1692,11 +1848,20 @@ fn main() {
                         if drops.len() > 256 {
                             drops.clear();
                         }
-                        for p in paths {
+                        let mut queued_any = false;
+                        for p in paths.iter().take(10) {
                             if let Ok(canon) = std::fs::canonicalize(p) {
-                                drops.insert(canon);
+                                drops.insert(canon.clone());
+                                if is_archive_or_folder_path(&canon) {
+                                    push_pending_open(&mut state.pending_open.lock().unwrap(), canon);
+                                    queued_any = true;
+                                }
                             }
                             drops.insert(p.clone());
+                        }
+                        drop(drops);
+                        if queued_any {
+                            dispatch_renderer_command(&app_handle, json!({ "type": "open-pending" }));
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -1714,16 +1879,19 @@ fn main() {
                         let maximized = win_clone.is_maximized().unwrap_or(false);
                         let mut updated = false;
                         if !maximized {
-                            if let (Ok(PhysicalPosition { x, y }), Ok(PhysicalSize { width, height })) =
+                            let scale = win_clone.scale_factor().unwrap_or(1.0).max(0.5);
+                            if let (Ok(phys_pos), Ok(phys_size)) =
                                 (win_clone.outer_position(), win_clone.inner_size())
                             {
-                                if width >= 640 && height >= 480 {
+                                let pos = phys_pos.to_logical::<i32>(scale);
+                                let sz = phys_size.to_logical::<u32>(scale);
+                                if sz.width >= 640 && sz.height >= 480 {
                                     let mut p = state.prefs.lock().unwrap();
                                     p.window_bounds = Some(WindowBounds {
-                                        x,
-                                        y,
-                                        width,
-                                        height,
+                                        x: pos.x,
+                                        y: pos.y,
+                                        width: sz.width,
+                                        height: sz.height,
                                         maximized,
                                     });
                                     updated = true;

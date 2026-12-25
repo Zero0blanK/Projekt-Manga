@@ -10,6 +10,7 @@ import {
   type PublicUser,
 } from '@projekt-manga/api-client';
 import { queryClient, queryKeys } from './query-client';
+import { desktopBridge } from './desktop-bridge';
 import { ownerOf, storedOwner } from './offline-library';
 
 /**
@@ -59,7 +60,14 @@ let installed = false;
 
 /** Installs the outbox and keeps sending what waits in it. Browser only. */
 export function installProgressOutbox(): () => void {
-  if (installed || typeof window === 'undefined' || hasLocalDataBridge()) return () => {};
+  if (
+    installed ||
+    typeof window === 'undefined' ||
+    hasLocalDataBridge() ||
+    desktopBridge() !== null
+  ) {
+    return () => {};
+  }
   installed = true;
   setProgressOutboxStore({ read, write, owner });
 

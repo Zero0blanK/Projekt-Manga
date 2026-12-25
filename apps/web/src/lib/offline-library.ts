@@ -2,6 +2,7 @@
 
 import type { QueryClient } from '@tanstack/react-query';
 import { hasLocalDataBridge, type LibraryState, type PublicUser } from '@projekt-manga/api-client';
+import { desktopBridge } from './desktop-bridge';
 import type { Manga } from './manga-data';
 import { queryKeys } from './query-client';
 import { clearOfflineDataCaches } from './service-worker';
@@ -37,7 +38,7 @@ interface Snapshot {
 }
 
 function available(): boolean {
-  return typeof indexedDB !== 'undefined' && !hasLocalDataBridge();
+  return typeof indexedDB !== 'undefined' && !hasLocalDataBridge() && desktopBridge() === null;
 }
 
 function openDb(): Promise<IDBDatabase> {
