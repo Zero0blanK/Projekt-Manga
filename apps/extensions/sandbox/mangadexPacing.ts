@@ -8,6 +8,14 @@ const dispatchTimes = new Map([
   ['api.mangadex.dev', { api: 0, atHome: 0 }],
 ]);
 
+/** Resets shared MangaDex dispatch timestamps so unit tests stay isolated. */
+export function resetMangaDexPacingForTests(): void {
+  for (const times of dispatchTimes.values()) {
+    times.api = 0;
+    times.atHome = 0;
+  }
+}
+
 function wait(delay: number, signal: AbortSignal): Promise<void> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {

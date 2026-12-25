@@ -1,5 +1,7 @@
-// Parent-side sandbox host: forks runner.ts under --permission without --allow-net and proxies fetch.
-import { fork, type ChildProcess } from 'node:child_process';
+// Parent-side sandbox host: forks runner.ts under --permission without --allow-net (or spawns
+// the Rust QuickJS-NG `pm-sandbox` binary when configured) and proxies fetch.
+import { fork, spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -47,9 +49,48 @@ const DEFAULT_TIMEOUT_MS = 30000;
 
 // Cap buffered proxy responses in the parent so an allowlisted host can't OOM the API process.
 const MAX_PROXIED_RESPONSE_BYTES = 32 * 1024 * 1024;
+const MAX_INFLIGHT_PROXY_BYTES = 64 * 1024 * 1024;
+const MAX_PROXIED_REQUEST_BODY_BYTES = 1 * 1024 * 1024;
+const MAX_PROXIED_REQUEST_HEADERS = 64;
+const MAX_PROXIED_REQUEST_HEADER_BYTES = 64 * 1024;
+const MAX_STDOUT_LINE_BYTES = 48 * 1024 * 1024;
+const MAX_CONCURRENT_ONESHOT_KEYS = 2;
+
+function attachBoundedJsonLines(
+  stream: NodeJS.ReadableStream,
+  onLine: (line: string) => void,
+  onOverflow: () => void,
+): void {
+  let buffered: Buffer = Buffer.alloc(0);
+  stream.on('data', (chunk: Buffer) => {
+    buffered = buffered.length === 0 ? chunk : Buffer.concat([buffered, chunk]);
+    for (;;) {
+      const nl = buffered.indexOf(0x0a);
+      if (nl === -1) {
+        if (buffered.length > MAX_STDOUT_LINE_BYTES) {
+          buffered = Buffer.alloc(0);
+          onOverflow();
+        }
+        return;
+      }
+      if (nl > MAX_STDOUT_LINE_BYTES) {
+        buffered = Buffer.alloc(0);
+        onOverflow();
+        return;
+      }
+      const line = buffered.subarray(0, nl).toString('utf8').replace(/\r$/, '');
+      buffered = buffered.subarray(nl + 1);
+      if (line.trim()) onLine(line);
+    }
+  });
+}
 
 // Check declared content-length first, then enforce actual streamed byte count.
-async function readBodyWithCap(response: Response, maxBytes: number): Promise<Buffer> {
+async function readBodyWithCap(
+  response: Response,
+  maxBytes: number,
+  onChunkBytes?: (delta: number) => void,
+): Promise<Buffer> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) {
     throw new Error(`Response declares ${declared} bytes, over the ${maxBytes}-byte proxy limit`);
@@ -69,6 +110,7 @@ async function readBodyWithCap(response: Response, maxBytes: number): Promise<Bu
       if (total > maxBytes) {
         throw new Error(`Response exceeded the ${maxBytes}-byte proxy limit`);
       }
+      onChunkBytes?.(value.byteLength);
       chunks.push(Buffer.from(value));
     }
   } catch (error) {
@@ -78,7 +120,8 @@ async function readBodyWithCap(response: Response, maxBytes: number): Promise<Bu
   return Buffer.concat(chunks);
 }
 
-const DEFAULT_MAX_OLD_SPACE_MB = 256;
+const DEFAULT_MAX_OLD_SPACE_MB = 96;
+const DEFAULT_IDLE_TIMEOUT_MS = 60_000;
 
 export interface SandboxedSourceMetadata {
   id: string;
@@ -96,6 +139,14 @@ export interface SandboxedSourceOptions {
   /** Allowed outbound hostnames (exact or subdomain); empty blocks all network access. */
   allowedNetHosts: string[];
   timeoutMs?: number;
+  /** Terminate idle child processes after this many milliseconds (0 disables auto-sleep). */
+  idleTimeoutMs?: number;
+  /** V8 --max-old-space-size cap in MiB for the child process. */
+  maxOldSpaceMb?: number;
+  /** Invoked right before spawning a fresh child process (used by LRU pool eviction). */
+  onSpawn?: () => void;
+  /** Optional path to the Rust `pm-sandbox` QuickJS-NG binary (defaults to env `PROJEKT_MANGA_SANDBOX_BIN`). */
+  rustSandboxBinary?: string;
   /** Extra SSRF/URL guard run on every proxied hop before fetching. */
   validateOutboundUrl?: (url: URL) => Promise<boolean> | boolean;
   /** Custom fetch used for connection pinning to a DoH-validated IP. */
@@ -272,9 +323,17 @@ function assertNodeSupportsNetworkPermission(): void {
   }
 }
 
-/** Sandboxed `Source` wrapper with `dispose()` and batched `keysFromUrls()`. */
+/** Sandboxed `Source` wrapper with `dispose()`, idle lifecycle controls, and batched `keysFromUrls()`. */
 export type SandboxedSource = Source & {
   dispose(): void;
+  /** Gracefully stops the child process if no calls are in flight; returns true if stopped. */
+  sleep(): boolean;
+  /** True while the child process is alive. */
+  isRunning(): boolean;
+  /** True when the child process is alive and has no in-flight calls. */
+  isIdle(): boolean;
+  /** Epoch milliseconds of the last call start or completion (0 if never called). */
+  lastUsedAt(): number;
   keysFromUrls(request: UrlKeysRequest): Promise<UrlKeysResult>;
 };
 
@@ -284,7 +343,15 @@ export function spawnSandboxedSource(
   options: SandboxedSourceOptions,
 ): SandboxedSource {
   let child: ChildProcess | null = null;
+  let childUsesStdioJson = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastActivityAt = 0;
+  const idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+  const maxOldSpaceMb = options.maxOldSpaceMb ?? DEFAULT_MAX_OLD_SPACE_MB;
   const oneShotChildren = new Set<ChildProcess>();
+  let activeOneShots = 0;
+  const oneShotWaiters: Array<() => void> = [];
+  let inflightProxyBytes = 0;
   let nextRequestId = 0;
   const pending = new Map<number, PendingCall>();
   const inflightFetches = new Map<number, AbortController>();
@@ -292,8 +359,51 @@ export function spawnSandboxedSource(
   let lastUnattributedChallengeAt = 0;
   let lastUnattributedChallengeUrl: string | undefined;
 
-  // Pass a callback to proc.send() so closed-channel errors don't emit uncaught 'error'.
+  function clearIdleTimer(): void {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  }
+
+  function scheduleIdleSleep(): void {
+    clearIdleTimer();
+    if (idleTimeoutMs <= 0 || !child || pending.size > 0) {
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      if (child && pending.size === 0) {
+        killChild(`idle for ${idleTimeoutMs}ms`);
+      }
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  }
+
+  function resolveRustSandboxBinary(): string | null {
+    const candidate = options.rustSandboxBinary ?? process.env.PROJEKT_MANGA_SANDBOX_BIN?.trim();
+    if (!candidate) return null;
+    try {
+      return fs.existsSync(candidate) ? candidate : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Pass a callback to proc.send() (or write newline-delimited JSON to stdin for Rust pm-sandbox)
+  // so closed-channel errors never emit uncaught 'error'.
   function sendToChild(proc: ChildProcess, message: ParentMessage | SourceCallRequest): boolean {
+    if (childUsesStdioJson) {
+      if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) {
+        return false;
+      }
+      proc.stdin.write(`${JSON.stringify(message)}\n`, (error) => {
+        if (error) {
+          console.warn(`[sandbox] Dropped a message to source "${metadata.id}": ${error.message}`);
+        }
+      });
+      return true;
+    }
     if (!proc.connected) {
       return false;
     }
@@ -328,6 +438,7 @@ export function spawnSandboxedSource(
   }
 
   function killChild(reason: string): void {
+    clearIdleTimer();
     const dying = child;
     child = null;
 
@@ -432,8 +543,53 @@ export function spawnSandboxedSource(
       });
       return;
     }
+    if (
+      typeof request.body === 'string' &&
+      Buffer.byteLength(request.body, 'utf8') > MAX_PROXIED_REQUEST_BODY_BYTES
+    ) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: `Request body exceeds ${MAX_PROXIED_REQUEST_BODY_BYTES} bytes`,
+      });
+      return;
+    }
+    const headerEntries = Object.entries(request.headers);
+    if (headerEntries.length > MAX_PROXIED_REQUEST_HEADERS) {
+      sendToChild(proc, {
+        kind: 'fetch',
+        id: request.id,
+        ok: false,
+        error: 'Too many request headers',
+      });
+      return;
+    }
+    let headerBytes = 0;
+    for (const [k, v] of headerEntries) {
+      if (typeof v !== 'string') {
+        sendToChild(proc, {
+          kind: 'fetch',
+          id: request.id,
+          ok: false,
+          error: 'Invalid header value',
+        });
+        return;
+      }
+      headerBytes += k.length + v.length;
+      if (headerBytes > MAX_PROXIED_REQUEST_HEADER_BYTES) {
+        sendToChild(proc, {
+          kind: 'fetch',
+          id: request.id,
+          ok: false,
+          error: 'Request headers exceed size limit',
+        });
+        return;
+      }
+    }
     const controller = new AbortController();
     inflightFetches.set(request.id, controller);
+    let accountedBytes = 0;
     try {
       let url = new URL(request.url);
       let method = request.method;
@@ -514,7 +670,13 @@ export function spawnSandboxedSource(
         }
       }
 
-      const bodyBuffer = await readBodyWithCap(response, MAX_PROXIED_RESPONSE_BYTES);
+      const bodyBuffer = await readBodyWithCap(response, MAX_PROXIED_RESPONSE_BYTES, (delta) => {
+        if (inflightProxyBytes + delta > MAX_INFLIGHT_PROXY_BYTES) {
+          throw new Error('Aggregate in-flight proxied response size limit exceeded');
+        }
+        inflightProxyBytes += delta;
+        accountedBytes += delta;
+      });
       if (
         isCloudflareChallenge(
           response.status,
@@ -555,7 +717,35 @@ export function spawnSandboxedSource(
       };
       sendToChild(proc, reply);
     } finally {
+      inflightProxyBytes = Math.max(0, inflightProxyBytes - accountedBytes);
       if (inflightFetches.get(request.id) === controller) inflightFetches.delete(request.id);
+    }
+  }
+
+  function handleChildMessage(message: unknown, proc: ChildProcess): void {
+    if (!isChildMessage(message)) {
+      console.warn(`[sandbox] Source "${metadata.id}" sent a malformed message`);
+      return;
+    }
+    if (message.kind === 'fetch-abort') {
+      inflightFetches.get(message.id)?.abort();
+      return;
+    }
+    if (message.kind === 'fetch') {
+      handleFetchProxyRequest(message, proc).catch(() => {
+        console.warn(`[sandbox] Source "${metadata.id}" fetch could not be handled`);
+      });
+      return;
+    }
+    const call = pending.get(message.id);
+    if (!call) {
+      return;
+    }
+    pending.delete(message.id);
+    if (message.ok) {
+      call.resolve(message.result);
+    } else {
+      call.reject(reviveCallError(message.error, metadata.id));
     }
   }
 
@@ -564,57 +754,66 @@ export function spawnSandboxedSource(
       return child;
     }
 
-    assertNodeSupportsNetworkPermission();
+    const rustBin = resolveRustSandboxBinary();
+    if (!rustBin) {
+      assertNodeSupportsNetworkPermission();
+    }
+    options.onSpawn?.();
 
-    const bundleDir = path.dirname(options.bundlePath);
-    const execArgv = [
-      '--permission',
-      `--allow-fs-read=${bundleDir}/*`,
-      `--max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`,
-      // Omit --allow-net so all outbound requests go through the parent fetch proxy.
-    ];
-
-    const proc = fork(RUNNER_PATH, [options.bundlePath], {
-      execArgv,
-      // Empty env prevents leaking parent secrets (e.g. DATABASE_URL) to the child.
-      env: {},
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    });
-
+    let proc: ChildProcess;
     const forward = limitedOutput(metadata.id);
-    proc.stdout?.on('data', (chunk: Buffer) => forward(console.log, chunk));
-    proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
 
-    proc.on('message', (message: unknown) => {
-      if (!isChildMessage(message)) {
-        console.warn(`[sandbox] Source "${metadata.id}" sent a malformed message`);
-        return;
+    if (rustBin) {
+      childUsesStdioJson = true;
+      proc = spawn(rustBin, [options.bundlePath], {
+        env: {},
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+      if (proc.stdout) {
+        attachBoundedJsonLines(
+          proc.stdout,
+          (line) => {
+            try {
+              handleChildMessage(JSON.parse(line), proc);
+            } catch {
+              console.warn(`[sandbox] Source "${metadata.id}" emitted non-JSON line on stdout`);
+            }
+          },
+          () => {
+            console.error(`[sandbox] Source "${metadata.id}" exceeded stdout line size limit`);
+            rejectAllPending(`Sandboxed source "${metadata.id}" exceeded stdout line size limit`);
+            killChild('exceeding stdout line size limit');
+          },
+        );
       }
-      if (message.kind === 'fetch-abort') {
-        inflightFetches.get(message.id)?.abort();
-        return;
-      }
-      if (message.kind === 'fetch') {
-        handleFetchProxyRequest(message, proc).catch(() => {
-          console.warn(`[sandbox] Source "${metadata.id}" fetch could not be handled`);
-        });
-        return;
-      }
-      const call = pending.get(message.id);
-      if (!call) {
-        return;
-      }
-      pending.delete(message.id);
-      if (message.ok) {
-        call.resolve(message.result);
-      } else {
-        call.reject(reviveCallError(message.error, metadata.id));
-      }
-    });
+    } else {
+      childUsesStdioJson = false;
+      const bundleDir = path.dirname(options.bundlePath);
+      const execArgv = [
+        '--permission',
+        `--allow-fs-read=${bundleDir}/*`,
+        `--max-old-space-size=${maxOldSpaceMb}`,
+        // Omit --allow-net so all outbound requests go through the parent fetch proxy.
+      ];
+
+      proc = fork(RUNNER_PATH, [options.bundlePath], {
+        execArgv,
+        // Empty env prevents leaking parent secrets (e.g. DATABASE_URL) to the child.
+        env: {},
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+
+      proc.stdout?.on('data', (chunk: Buffer) => forward(console.log, chunk));
+      proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+      proc.on('message', (message: unknown) => handleChildMessage(message, proc));
+    }
 
     // Measured from outside, since nothing inside the child can be trusted to report it.
+    // Skip polling while idle so Windows never spawns `tasklist.exe` + `conhost.exe` for sleeping workers.
     const memoryWatch = setInterval(() => {
-      if (proc.pid === undefined) return;
+      if (proc.pid === undefined || pending.size === 0) return;
       void residentBytes(proc.pid).then((bytes) => {
         if (bytes === null || bytes <= MAX_CHILD_RESIDENT_BYTES || child !== proc) return;
         console.error(`[sandbox] Source "${metadata.id}" used too much memory; stopping it`);
@@ -623,7 +822,12 @@ export function spawnSandboxedSource(
       });
     }, MEMORY_CHECK_INTERVAL_MS);
     memoryWatch.unref?.();
-    proc.once('exit', () => clearInterval(memoryWatch));
+    proc.once('exit', () => {
+      clearInterval(memoryWatch);
+      if (child === proc) {
+        clearIdleTimer();
+      }
+    });
 
     // Unhandled ChildProcess 'error' crashes the parent process.
     proc.on('error', (error) => {
@@ -672,15 +876,18 @@ export function spawnSandboxedSource(
   }
 
   function call(method: SandboxedMethod, args: unknown[]): Promise<unknown> {
+    clearIdleTimer();
+    const startedAt = Date.now();
+    lastActivityAt = startedAt;
     const proc = ensureChild();
     const id = nextRequestId++;
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-    const startedAt = Date.now();
 
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id);
         challengedCalls.delete(id);
+        lastActivityAt = Date.now();
         // Kill wedged child so subsequent calls spawn a clean process.
         killChild(`timed out after ${timeoutMs}ms`);
         reject(
@@ -700,10 +907,14 @@ export function spawnSandboxedSource(
         resolve: (value) => {
           clearTimeout(timer);
           challengedCalls.delete(id);
+          lastActivityAt = Date.now();
+          scheduleIdleSleep();
           resolve(value);
         },
         reject: (error) => {
           clearTimeout(timer);
+          lastActivityAt = Date.now();
+          scheduleIdleSleep();
           reject(withChallenge(error, id, startedAt));
         },
       });
@@ -713,6 +924,7 @@ export function spawnSandboxedSource(
         // The child died between ensureChild() and here; fail now instead of waiting out the timeout.
         pending.delete(id);
         clearTimeout(timer);
+        scheduleIdleSleep();
         reject(new Error(`Sandboxed source "${metadata.id}" is not running`));
       }
     });
@@ -721,27 +933,64 @@ export function spawnSandboxedSource(
   // Run keysFromUrls in a dedicated one-shot child with all network access disabled so concurrent
   // normal calls are never disrupted and the child is guaranteed killed afterwards.
   async function runKeysFromUrlsOneShot(request: UrlKeysRequest): Promise<UrlKeysResult> {
-    assertNodeSupportsNetworkPermission();
+    if (activeOneShots >= MAX_CONCURRENT_ONESHOT_KEYS) {
+      await new Promise<void>((resolve) => oneShotWaiters.push(resolve));
+    }
+    activeOneShots += 1;
 
-    const bundleDir = path.dirname(options.bundlePath);
-    const execArgv = [
-      '--permission',
-      `--allow-fs-read=${bundleDir}/*`,
-      `--max-old-space-size=${DEFAULT_MAX_OLD_SPACE_MB}`,
-    ];
+    const rustBin = resolveRustSandboxBinary();
+    if (!rustBin) {
+      assertNodeSupportsNetworkPermission();
+    }
 
-    const proc = fork(RUNNER_PATH, [options.bundlePath], {
-      execArgv,
-      env: {},
-      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    });
+    const usesStdioJson = Boolean(rustBin);
+    let proc: ChildProcess;
+    const forward = limitedOutput(metadata.id);
+
+    if (rustBin) {
+      proc = spawn(rustBin, [options.bundlePath], {
+        env: {},
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+      proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+    } else {
+      const bundleDir = path.dirname(options.bundlePath);
+      const execArgv = [
+        '--permission',
+        `--allow-fs-read=${bundleDir}/*`,
+        `--max-old-space-size=${maxOldSpaceMb}`,
+      ];
+      proc = fork(RUNNER_PATH, [options.bundlePath], {
+        execArgv,
+        env: {},
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      });
+      proc.stdout?.on('data', (chunk: Buffer) => forward(console.log, chunk));
+      proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+    }
     oneShotChildren.add(proc);
 
-    const forward = limitedOutput(metadata.id);
-    proc.stdout?.on('data', (chunk: Buffer) => forward(console.log, chunk));
-    proc.stderr?.on('data', (chunk: Buffer) => forward(console.error, chunk));
+    const sendOneShot = (message: ParentMessage | SourceCallRequest): boolean => {
+      if (usesStdioJson) {
+        if (!proc.stdin || proc.stdin.destroyed || !proc.stdin.writable) return false;
+        proc.stdin.write(`${JSON.stringify(message)}\n`, () => {});
+        return true;
+      }
+      if (!proc.connected) return false;
+      return proc.send(message, () => {});
+    };
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    const memoryWatch = setInterval(() => {
+      if (proc.pid === undefined) return;
+      void residentBytes(proc.pid).then((bytes) => {
+        if (bytes === null || bytes <= MAX_CHILD_RESIDENT_BYTES) return;
+        console.error(`[sandbox] Source "${metadata.id}" one-shot exceeded memory limit`);
+        terminateProcess(proc, 'exceeding one-shot memory limit');
+      });
+    }, MEMORY_CHECK_INTERVAL_MS);
+    memoryWatch.unref?.();
 
     try {
       return await new Promise<UrlKeysResult>((resolve, reject) => {
@@ -773,7 +1022,7 @@ export function spawnSandboxedSource(
           );
         }, timeoutMs);
 
-        proc.on('message', (message: unknown) => {
+        const onMessage = (message: unknown) => {
           if (!isChildMessage(message)) {
             console.warn(`[sandbox] Source "${metadata.id}" sent a malformed message`);
             return;
@@ -782,7 +1031,7 @@ export function spawnSandboxedSource(
             return;
           }
           if (message.kind === 'fetch') {
-            sendToChild(proc, {
+            sendOneShot({
               kind: 'fetch',
               id: message.id,
               ok: false,
@@ -798,7 +1047,28 @@ export function spawnSandboxedSource(
           } else {
             finishReject(reviveCallError(message.error, metadata.id));
           }
-        });
+        };
+
+        if (usesStdioJson && proc.stdout) {
+          attachBoundedJsonLines(
+            proc.stdout,
+            (line) => {
+              try {
+                onMessage(JSON.parse(line));
+              } catch {
+                console.warn(`[sandbox] Source "${metadata.id}" emitted non-JSON line on stdout`);
+              }
+            },
+            () => {
+              finishReject(
+                new Error(`Sandboxed source "${metadata.id}" exceeded stdout line size limit`),
+              );
+              terminateProcess(proc, 'exceeding stdout line size limit');
+            },
+          );
+        } else {
+          proc.on('message', onMessage);
+        }
 
         proc.on('error', (error) => {
           finishReject(new Error(`Sandboxed source "${metadata.id}" failed: ${error.message}`));
@@ -818,13 +1088,16 @@ export function spawnSandboxedSource(
           method: 'keysFromUrls',
           args: [request],
         };
-        if (!sendToChild(proc, callRequest)) {
+        if (!sendOneShot(callRequest)) {
           finishReject(new Error(`Sandboxed source "${metadata.id}" is not running`));
         }
       });
     } finally {
+      clearInterval(memoryWatch);
       oneShotChildren.delete(proc);
       terminateProcess(proc, 'post-keysFromUrls isolation');
+      activeOneShots -= 1;
+      oneShotWaiters.shift()?.();
     }
   }
 
@@ -873,7 +1146,28 @@ export function spawnSandboxedSource(
     keysFromUrls: (request: UrlKeysRequest): Promise<UrlKeysResult> =>
       runKeysFromUrlsOneShot(request),
 
+    sleep(): boolean {
+      if (!child || pending.size > 0) {
+        return false;
+      }
+      killChild('pool eviction');
+      return true;
+    },
+
+    isRunning(): boolean {
+      return child !== null;
+    },
+
+    isIdle(): boolean {
+      return child !== null && pending.size === 0;
+    },
+
+    lastUsedAt(): number {
+      return lastActivityAt;
+    },
+
     dispose() {
+      clearIdleTimer();
       rejectAllPending(`Sandboxed source "${metadata.id}" was disposed`);
       killChild('disposed');
       for (const proc of oneShotChildren) {

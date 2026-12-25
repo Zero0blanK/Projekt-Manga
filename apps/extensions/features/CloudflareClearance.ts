@@ -317,3 +317,12 @@ export function getCloudflareCookiesForBrowser(
 export function clearCloudflareClearance(targetUrl: string, proxyUrl?: string | null): void {
   clearanceStore.delete(getKey(targetUrl, proxyUrl));
 }
+
+/** Clears every cached clearance and stops the background sweep timer (for test isolation). */
+export function clearAllCloudflareClearancesForTests(): void {
+  clearanceStore.clear();
+  if (sweepTimer) {
+    clearInterval(sweepTimer);
+    sweepTimer = null;
+  }
+}
