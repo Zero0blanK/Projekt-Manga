@@ -53,6 +53,12 @@ pub struct StoredCookie {
     pub path: String,
     #[serde(default)]
     pub expires: Option<f64>,
+    #[serde(default, rename = "hostOnly", alias = "host_only")]
+    pub host_only: bool,
+    #[serde(default, rename = "httpOnly", alias = "http_only")]
+    pub http_only: bool,
+    #[serde(default)]
+    pub secure: bool,
 }
 
 fn default_path() -> String {
@@ -309,6 +315,65 @@ impl SandboxPool {
         }
         let mut guard = self.sessions.lock().await;
         guard.remove(source_key);
+    }
+
+    /// Returns unexpired `cf_clearance` session cookies and the matching User-Agent for `url`,
+    /// searching both in-memory sessions and persisted SQLite browser sessions.
+    pub async fn clearance_for_url(&self, raw_url: &str) -> Option<(Vec<StoredCookie>, String)> {
+        let parsed = Url::parse(raw_url).ok()?;
+        let host = parsed.host_str()?.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return None;
+        }
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+
+        let mut candidates: HashMap<String, BrowserSessionRecord> =
+            if let Some(ref db_path) = self.db_path {
+                load_all_sessions_from_sqlite(db_path, &self.data_dir)
+            } else {
+                HashMap::new()
+            };
+        for (k, v) in self.sessions.lock().await.iter() {
+            candidates.insert(k.clone(), v.clone());
+        }
+
+        let mut ordered: Vec<BrowserSessionRecord> = candidates.into_values().collect();
+        ordered.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        let fallback_ua = self.network_ua.lock().await.clone();
+
+        for session in ordered {
+            let matching: Vec<StoredCookie> = session
+                .cookies
+                .into_iter()
+                .filter(|cookie| {
+                    cookie_matches_host(cookie, &host)
+                        && cookie
+                            .expires
+                            .is_none_or(|exp| exp <= 0.0 || exp > now_secs)
+                })
+                .collect();
+            let has_clearance = matching
+                .iter()
+                .any(|c| c.name.eq_ignore_ascii_case("cf_clearance") && !c.value.trim().is_empty());
+            if !has_clearance {
+                continue;
+            }
+            let ua = session
+                .user_agent
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| fallback_ua.clone())
+                .unwrap_or_else(|| {
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36".to_string()
+                });
+            return Some((matching, ua));
+        }
+        None
     }
 
     pub async fn dispose_source(&self, source_key: &str) {
@@ -970,6 +1035,63 @@ fn load_sessions_from_disk(data_dir: &Path) -> HashMap<String, BrowserSessionRec
         .ok()
         .and_then(|r| serde_json::from_str(&r).ok())
         .unwrap_or_default()
+}
+
+fn cookie_matches_host(cookie: &StoredCookie, host: &str) -> bool {
+    let raw_dom = cookie.domain.trim();
+    let dom = raw_dom.trim_start_matches('.').to_ascii_lowercase();
+    if dom.is_empty() {
+        return false;
+    }
+    if cookie.host_only {
+        host == dom
+    } else {
+        host == dom || host.ends_with(&format!(".{dom}"))
+    }
+}
+
+fn load_all_sessions_from_sqlite(
+    db_path: &Path,
+    data_dir: &Path,
+) -> HashMap<String, BrowserSessionRecord> {
+    let mut out: HashMap<String, BrowserSessionRecord> = HashMap::new();
+    let Ok(conn) = db::open_db(db_path) else {
+        return out;
+    };
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT source_key, cookies_encrypted, user_agent, updated_at
+         FROM source_browser_sessions
+         ORDER BY updated_at DESC",
+    ) else {
+        return out;
+    };
+    let rows: Vec<(String, String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .collect();
+    for (source_key, enc, ua, upd) in rows {
+        let Ok(dec) = crypto::decrypt_secret(data_dir, &enc) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Vec<StoredCookie>>(&dec) else {
+            continue;
+        };
+        if parsed.is_empty() {
+            continue;
+        }
+        let entry = out.entry(source_key).or_default();
+        if entry.user_agent.is_none() && !ua.is_empty() {
+            entry.user_agent = Some(ua);
+        }
+        if entry.updated_at.is_none() && !upd.is_empty() {
+            entry.updated_at = Some(upd);
+        }
+        entry.cookies.extend(parsed);
+    }
+    out
 }
 
 fn load_session_from_sqlite(

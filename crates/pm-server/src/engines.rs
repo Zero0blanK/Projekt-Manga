@@ -331,6 +331,7 @@ pub struct EngineManager {
     anime: Arc<Mutex<ManagedProc>>,
     filter_cache: Arc<std::sync::Mutex<HashMap<String, (Instant, Vec<engine_filters::RawFilter>)>>>,
     pub solver: crate::solver::ProMaSolverManager,
+    pub clearance: crate::clearance::ClearanceServer,
 }
 
 fn find_file_recursive(dir: &Path, max_depth: usize, pred: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
@@ -1226,6 +1227,21 @@ impl EngineManager {
             http.clone(),
             download_http.clone(),
         );
+        let clearance = crate::clearance::ClearanceServer::new(http.clone());
+        {
+            let solver_for_clearance = solver.clone();
+            clearance.set_upstream_solver(Arc::new(move || {
+                let solver = solver_for_clearance.clone();
+                Box::pin(async move {
+                    let (provider, url, timeout_secs, _) = solver.ensure_active_solver().await;
+                    if provider == "off" {
+                        None
+                    } else {
+                        url.map(|u| (u, timeout_secs))
+                    }
+                })
+            }));
+        }
 
         let mgr = Self {
             data_dir,
@@ -1236,6 +1252,7 @@ impl EngineManager {
             anime: Arc::new(Mutex::new(ManagedProc::new(ani_installed))),
             filter_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             solver,
+            clearance,
         };
 
         // Idle reaper: puts unused JVM engines (and managed FlareSolverr) to sleep after IDLE_SLEEP_SECS (10 min).
@@ -1255,6 +1272,43 @@ impl EngineManager {
 
     pub fn suwayomi_dir(&self) -> PathBuf {
         self.data_dir.join("suwayomi-engine")
+    }
+
+    /// Connects the local `ClearanceServer` bridge to `SandboxPool`'s persisted WebView2 browser
+    /// sessions so Suwayomi and ProMa-Engines automatically receive captured `cf_clearance` cookies.
+    pub fn attach_browser_sessions(&self, sandbox: crate::sandbox_pool::SandboxPool) {
+        self.clearance.set_lookup(Arc::new(move |url| {
+            let sandbox = sandbox.clone();
+            Box::pin(async move {
+                sandbox
+                    .clearance_for_url(&url)
+                    .await
+                    .map(|(cookies, user_agent)| crate::clearance::SiteClearance {
+                        cookies,
+                        user_agent,
+                    })
+            })
+        }));
+    }
+
+    /// Returns true if an engine recently requested Cloudflare clearance for `source_id`'s site.
+    pub async fn engine_asked_for_clearance_for_source(&self, source_id: &str) -> bool {
+        let sources = if source_id.starts_with("suwayomi-") {
+            self.list_suwayomi_sources().await
+        } else if source_id.starts_with("aniyomi-") {
+            self.list_anime_sources().await
+        } else {
+            return false;
+        };
+        let Some(base_url) = sources
+            .iter()
+            .find(|s| s.get("id").and_then(|v| v.as_str()) == Some(source_id))
+            .and_then(|s| s.get("base_url").and_then(|v| v.as_str()))
+            .filter(|u| !u.is_empty())
+        else {
+            return false;
+        };
+        self.clearance.engine_asked_for_clearance(base_url)
     }
 
     pub fn anime_dir(&self) -> PathBuf {
@@ -1935,6 +1989,7 @@ impl EngineManager {
     ) -> Result<(String, Option<String>), String> {
         let target_port = read_suwayomi_conf_port(dir).unwrap_or(SUWAYOMI_PORT);
         let enable_kcef = settings.cloudflare_bypass && !cfg!(target_os = "macos");
+        let clearance_url = self.clearance.start().await.ok();
         let xmx_flag = format!(
             "-Xmx{}m",
             settings.memory_mb.clamp(MIN_SUWAYOMI_MEMORY_MB, MAX_SUWAYOMI_MEMORY_MB)
@@ -1961,8 +2016,15 @@ impl EngineManager {
                 "-Dsuwayomi.tachidesk.config.server.systemTrayEnabled=false",
                 "-Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false",
                 &format!("-Dsuwayomi.tachidesk.config.server.kcefEnabled={enable_kcef}"),
-                "-jar",
-            ])
+            ]);
+        if let Some(ref url) = clearance_url {
+            cmd.args([
+                "-Dsuwayomi.tachidesk.config.server.flareSolverrEnabled=true",
+                &format!("-Dsuwayomi.tachidesk.config.server.flareSolverrUrl={url}"),
+                "-Dsuwayomi.tachidesk.config.server.flareSolverrTimeout=120",
+            ]);
+        }
+        cmd.arg("-jar")
             .arg(jar)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -2851,8 +2913,18 @@ impl EngineManager {
         let _ = std::fs::create_dir_all(&data_root);
         cleanup_stale_pid_file(&dir.join("anime-engine.pid"));
         let token = random_hex_token();
-        let (solver_provider, solver_url, solver_timeout, solver_fallback) =
+        let (configured_provider, configured_url, solver_timeout, configured_fallback) =
             self.solver.ensure_active_solver().await;
+        let clearance_url = self.clearance.start().await.ok();
+        let (solver_provider, solver_url, solver_fallback) = if let Some(ref bridge_url) = clearance_url {
+            if configured_provider == "off" || configured_url.is_none() {
+                ("flaresolverr".to_string(), Some(bridge_url.clone()), false)
+            } else {
+                (configured_provider, Some(bridge_url.clone()), configured_fallback)
+            }
+        } else {
+            (configured_provider, configured_url, configured_fallback)
+        };
 
         let mut cmd = if let Some(ref bin) = rust_bin {
             let mut c = Command::new(bin);
@@ -3172,10 +3244,20 @@ impl EngineManager {
     /// Hot-pushes the current FlareSolverr/Byparr configuration to a running ProMa-Engines host
     /// (which recycles its ephemeral micro-JVM worker so the change applies immediately).
     pub async fn sync_solver_to_running_proma(&self) {
-        let (provider, url, timeout_secs, as_response_fallback) =
+        let (configured_provider, configured_url, timeout_secs, configured_fallback) =
             self.solver.ensure_active_solver().await;
         let Some((base, token)) = self.anime_engine_connection().await else {
             return;
+        };
+        let clearance_url = self.clearance.start().await.ok();
+        let (provider, url, as_response_fallback) = if let Some(ref bridge_url) = clearance_url {
+            if configured_provider == "off" || configured_url.is_none() {
+                ("flaresolverr".to_string(), Some(bridge_url.clone()), false)
+            } else {
+                (configured_provider, Some(bridge_url.clone()), configured_fallback)
+            }
+        } else {
+            (configured_provider, configured_url, configured_fallback)
         };
         let payload = if provider == "off" || url.is_none() {
             json!({
@@ -4551,6 +4633,7 @@ impl EngineManager {
         let _ = self.stop_suwayomi().await;
         let _ = self.stop_anime_engine().await;
         self.solver.stop_managed_flaresolverr().await;
+        self.clearance.stop().await;
     }
 }
 

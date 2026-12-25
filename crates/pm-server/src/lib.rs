@@ -3,6 +3,7 @@
 pub mod anilist;
 pub mod auth;
 pub mod backup;
+pub mod clearance;
 pub mod crypto;
 pub mod db;
 mod desktop_access;
@@ -1510,20 +1511,39 @@ fn build_page_request(cursor: Option<&str>, limit: Option<i64>) -> Value {
     Value::Object(map)
 }
 
-fn engine_err_response(msg: &str) -> Response {
+async fn engine_err_response(state: &AppState, source_id: &str, op: &str, msg: &str) -> Response {
     let lower = msg.to_ascii_lowercase();
-    let (status, code) = if lower.contains("cloudflare") || lower.contains("webview (kcef)") || lower.contains("challenge") {
-        (StatusCode::FORBIDDEN, "BLOCKED")
+    let explicit_challenge = lower.contains("cloudflare")
+        || lower.contains("webview (kcef)")
+        || lower.contains("challenge")
+        || lower.contains("no browser check has been passed")
+        || lower.contains("cf_clearance");
+    let mut promoted_from_clearance = false;
+    let (status, code) = if explicit_challenge {
+        (StatusCode::FORBIDDEN, "CHALLENGE_REQUIRED")
     } else if lower.contains("timed out") || lower.contains("timeout") {
         (StatusCode::GATEWAY_TIMEOUT, "TIMEOUT")
     } else if lower.contains("429") || lower.contains("rate limit") {
         (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")
     } else if lower.contains("no longer has this source") || lower.contains("not found") {
         (StatusCode::NOT_FOUND, "NOT_FOUND")
+    } else if state
+        .engines
+        .engine_asked_for_clearance_for_source(source_id)
+        .await
+    {
+        promoted_from_clearance = true;
+        (StatusCode::FORBIDDEN, "CHALLENGE_REQUIRED")
     } else {
         (StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR")
     };
-    err_json(status, msg, Some(code), None)
+    state.source_health.record_outcome(source_id, op, Some(code));
+    let out_msg = if promoted_from_clearance {
+        "This site wants a Cloudflare check. Pass it once in the browser window the app opens, and try again."
+    } else {
+        msg
+    };
+    err_json(status, out_msg, Some(code), None)
 }
 
 async fn source_catalogue_page(
@@ -1540,8 +1560,11 @@ async fn source_catalogue_page(
             .anime_source_page(raw_id, mode, None, q.cursor.as_deref(), Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => engine_err_response(&msg),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1551,8 +1574,11 @@ async fn source_catalogue_page(
             .suwayomi_source_browse(raw_id, mode, None, q.cursor.as_deref(), Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => engine_err_response(&msg),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1590,8 +1616,11 @@ async fn source_search_page(
             .anime_source_page(raw_id, "search", Some(query), q.cursor.as_deref(), Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => engine_err_response(&msg),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1600,8 +1629,11 @@ async fn source_search_page(
             .suwayomi_source_browse(raw_id, "SEARCH", Some(query), q.cursor.as_deref(), Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => engine_err_response(&msg),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1639,8 +1671,11 @@ async fn source_manga_legacy(
             .anime_source_page(raw_id, mode, None, None, Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1650,8 +1685,11 @@ async fn source_manga_legacy(
             .suwayomi_source_browse(raw_id, mode, None, None, Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1681,8 +1719,11 @@ async fn source_search_legacy(
             .anime_source_page(raw_id, "search", q.query.as_deref(), None, Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1691,8 +1732,11 @@ async fn source_search_legacy(
             .suwayomi_source_browse(raw_id, "SEARCH", q.query.as_deref(), None, Some(&filters))
             .await
         {
-            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1716,14 +1760,20 @@ async fn source_manga_details(
 ) -> Response {
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state.engines.anime_source_details(raw_id, &manga_id).await {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
         return match state.engines.suwayomi_source_details(raw_id, &manga_id).await {
-            Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Ok(v) => {
+                state.source_health.record_outcome(&source_id, "browse", None);
+                ok_json(v).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1773,7 +1823,7 @@ async fn source_chapter_pages(
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
         return match state.engines.suwayomi_source_pages(raw_id, &chapter_id).await {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1817,7 +1867,7 @@ async fn source_episode_streams(
             .await
         {
             Ok(v) => v,
-            Err(msg) => return err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => return engine_err_response(&state, &source_id, "browse", &msg).await,
         }
     } else {
         let spec = match state.resolve_source(&source_id).await {
@@ -2334,13 +2384,13 @@ async fn source_filters(
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state.engines.anime_source_filters(raw_id).await {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
         return match state.engines.suwayomi_source_filters(raw_id).await {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -2574,15 +2624,17 @@ async fn put_browser_session(
     AxumPath(source_id): AxumPath<String>,
     Json(body): Json<Value>,
 ) -> Json<Value> {
-    let cookies: Vec<StoredCookie> = body
-        .get("cookies")
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default();
+    let existing = state.sandbox.get_browser_session(&source_id).await;
+    let cookies: Vec<StoredCookie> = match body.get("cookies") {
+        Some(v) => serde_json::from_value(v.clone()).unwrap_or_default(),
+        None => existing.as_ref().map(|s| s.cookies.clone()).unwrap_or_default(),
+    };
     let user_agent = body
         .get("userAgent")
         .or_else(|| body.get("user_agent"))
         .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+        .map(ToString::to_string)
+        .or_else(|| existing.and_then(|s| s.user_agent));
     let now = db::now_iso();
     let rec = BrowserSessionRecord {
         user_agent: user_agent.clone(),
@@ -4263,6 +4315,7 @@ fn try_build_router(config: ServerConfig, port: u16) -> std::io::Result<(Router,
     .with_db_path(config.db_path.clone());
     let anilist = AniListClient::new(http.clone());
     let engines = engines::EngineManager::new(config.data_dir.clone(), http.clone());
+    engines.attach_browser_sessions(sandbox.clone());
     let downloads = DownloadManager::new(
         config.db_path.clone(),
         config.data_dir.clone(),
