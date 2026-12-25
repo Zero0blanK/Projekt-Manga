@@ -1254,3 +1254,118 @@ async fn batch_2_linked_read_propagation_sync_conflicts_and_komga_tracker() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn batch_3_hls_compat_metadata_torrents_and_translation() {
+    use crate::{anilist, media_proxy, torrents, translate};
+
+    // 1. Metadata title cleaning & HTML description stripping.
+    assert_eq!(
+        anilist::clean_search_title("[Sub] Chainsaw Man (Uncensored) 1080p"),
+        "Chainsaw Man"
+    );
+    assert_eq!(
+        anilist::clean_html_description("Line 1<br /><b>Line 2</b> &amp; &quot;quoted&quot;"),
+        "Line 1\nLine 2 & \"quoted\""
+    );
+
+    // 2. HLS compat playlist rewriting & master audio track parsing.
+    let master_url = url::Url::parse("https://cdn.example.com/hls/master.m3u8").unwrap();
+    let master_m3u8 = concat!(
+        "#EXTM3U\n",
+        "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Japanese\",URI=\"audio/ja.m3u8\"\n",
+        "#EXT-X-STREAM-INF:BANDWIDTH=2000000,CODECS=\"avc1.64001f,mp4a.40.2\",AUDIO=\"aud\"\n",
+        "video/1080.m3u8\n",
+    );
+    let tracks = media_proxy::parse_hls_master_audio_tracks(master_m3u8, &master_url);
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].0, "https://cdn.example.com/hls/audio/ja.m3u8");
+    assert_eq!(tracks[0].1, "Japanese");
+
+    let mut counter = 0usize;
+    let rewritten = media_proxy::rewrite_hls_playlist_compat(master_m3u8, &master_url, true, |_| {
+        counter += 1;
+        format!("tok{counter}")
+    });
+    assert!(rewritten.contains("mp4a.40.34"), "AAC codec should rewrite to MP3 in compat mode");
+    assert!(rewritten.contains("/api/source/media-proxy?t=tok1&audio=compat"));
+    assert!(rewritten.contains("/api/source/media-proxy?t=tok2&audio=compat"));
+
+    // 3. Torrent HMAC stream token verification & Torrent-as-Source RSS browsing.
+    let tok = torrents::sign_stream_token("ABCDEF123456", 2);
+    assert!(torrents::verify_stream_token("abcdef123456", 2, &tok));
+    assert!(!torrents::verify_stream_token("abcdef123456", 3, &tok));
+    assert!(!torrents::verify_stream_token("deadbeef", 2, &tok));
+    assert!(!torrents::verify_stream_token("abcdef123456", 2, "0.invalid"));
+
+    let dir = temp_dir("batch-3");
+    let rss_app = axum::Router::new().route(
+        "/rss",
+        axum::routing::get(|| async {
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+                "<rss><channel><item>",
+                "<title><![CDATA[Frieren - 01 [1080p]]]></title>",
+                "<torznab:attr name=\"magneturl\" value=\"magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567\"/>",
+                "</item></channel></rss>",
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, rss_app).await.unwrap();
+    });
+
+    torrents::save_settings(
+        &dir,
+        &torrents::TorrentSettings {
+            enabled: true,
+            engine_url: format!("http://127.0.0.1:{port}"),
+            username: None,
+            password: None,
+            allow_local_indexers: true,
+        },
+    );
+    let idx = torrents::create_indexer(
+        &dir,
+        &json!({
+            "name": "Local Nyaa",
+            "url": format!("http://127.0.0.1:{port}/rss"),
+            "format": "rss",
+            "kind": "anime",
+            "enabled": true,
+        }),
+    )
+    .unwrap();
+    let sources = torrents::list_torrent_sources(&dir);
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["id"], format!("torrent-{}", idx.id));
+    assert_eq!(sources[0]["provider"], "torrent");
+
+    let direct = crate::ssrf::direct_http_builder().build().unwrap();
+    let page = torrents::browse_torrent_indexer(&direct, &direct, &dir, &idx.id, Some("Frieren"))
+        .await
+        .expect("browse rss");
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["title"], "Frieren - 01 [1080p]");
+
+    let ep_streams = torrents::torrent_episode_streams("0123456789abcdef:1").expect("ep streams");
+    let stream_url = ep_streams["streams"][0]["url"].as_str().unwrap();
+    assert!(stream_url.starts_with("/api/torrents/stream/0123456789abcdef/1?t="));
+
+    // 4. Translation status schema parity + real process RSS.
+    let db_path = dir.join("pm.db");
+    {
+        let conn = db::open_db(&db_path).unwrap();
+        crate::migrations::ensure_schema(&conn).unwrap();
+    }
+    let st = translate::status(&db_path, &dir, None);
+    assert!(st.get("enabled").is_some());
+    assert!(st.get("origin").is_some());
+    assert!(st.get("server_configured").is_some());
+    assert!(crate::process_rss_mb() > 0, "process_rss_mb should report real non-zero RSS on Windows/Linux");
+
+    srv.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}

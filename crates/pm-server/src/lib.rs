@@ -91,7 +91,7 @@ pub use desktop_access::{DESKTOP_COOKIE, DESKTOP_HEADER};
 use desktop_access::{launch_token, require_desktop_access, DesktopAccess};
 use raster_image::{secure_image_headers, RasterError, RasterImage, MAX_IMAGE_BYTES};
 use media_proxy::{
-    is_hls_playlist, rewrite_hls_playlist, safe_media_content_type, to_webvtt, MediaTicket,
+    is_hls_playlist, safe_media_content_type, to_webvtt, MediaTicket,
     MediaTicketAudioTrack, MediaTicketKind,
 };
 use parity::SourceHealthTracker;
@@ -1507,6 +1507,7 @@ async fn get_sources(State(state): State<AppState>) -> Response {
 
     list.extend(anime_srcs);
     list.extend(suw_srcs);
+    list.extend(torrents::list_torrent_sources(&state.config.data_dir));
 
     ok_json(Value::Array(list)).into_response()
 }
@@ -1535,18 +1536,20 @@ async fn get_all_capabilities(State(state): State<AppState>) -> Response {
         state.engines.list_anime_sources(),
         state.engines.list_suwayomi_sources()
     );
-    for s in anime_srcs.into_iter().chain(suw_srcs.into_iter()) {
+    let torrent_srcs = torrents::list_torrent_sources(&state.config.data_dir);
+    for s in anime_srcs.into_iter().chain(suw_srcs.into_iter()).chain(torrent_srcs.into_iter()) {
         if let Some(id) = s.get("id").and_then(|v| v.as_str()) {
             let latest = s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true);
+            let is_torrent = id.starts_with("torrent-");
             out.insert(
                 id.to_string(),
                 json!({
                     "latest": latest,
                     "search": true,
-                    "filters": true,
+                    "filters": !is_torrent,
                     "languageFilter": false,
                     "urlSearch": false,
-                    "nativePagination": true,
+                    "nativePagination": !is_torrent,
                 }),
             );
         }
@@ -1558,6 +1561,17 @@ async fn get_source_capabilities(
     State(state): State<AppState>,
     AxumPath(source_id): AxumPath<String>,
 ) -> Response {
+    if source_id.starts_with("torrent-") {
+        return ok_json(json!({
+            "latest": true,
+            "search": true,
+            "filters": false,
+            "languageFilter": false,
+            "urlSearch": false,
+            "nativePagination": false,
+        }))
+        .into_response();
+    }
     if source_id.starts_with("aniyomi-") {
         let srcs = state.engines.list_anime_sources().await;
         let latest = srcs
@@ -1669,6 +1683,20 @@ async fn source_catalogue_page(
 ) -> Response {
     let category = q.category.as_deref().filter(|s| !s.is_empty()).unwrap_or("latest");
     let filters = parse_filters(q.filters);
+    if let Some(idx_id) = source_id.strip_prefix("torrent-") {
+        return match torrents::browse_torrent_indexer(
+            &state.guarded_http,
+            &state.direct_http,
+            &state.config.data_dir,
+            idx_id,
+            None,
+        )
+        .await
+        {
+            Ok(v) => ok_json(v).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
+        };
+    }
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         let mode = if category == "latest" { "latest" } else { "popular" };
         return match state
@@ -1726,6 +1754,20 @@ async fn source_search_page(
 ) -> Response {
     let query = q.query.as_deref().unwrap_or("");
     let filters = parse_filters(q.filters);
+    if let Some(idx_id) = source_id.strip_prefix("torrent-") {
+        return match torrents::browse_torrent_indexer(
+            &state.guarded_http,
+            &state.direct_http,
+            &state.config.data_dir,
+            idx_id,
+            Some(query),
+        )
+        .await
+        {
+            Ok(v) => ok_json(v).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
+        };
+    }
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state
             .engines
@@ -1780,6 +1822,20 @@ async fn source_manga_legacy(
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
     let filters = parse_filters(q.filters);
+    if let Some(idx_id) = source_id.strip_prefix("torrent-") {
+        return match torrents::browse_torrent_indexer(
+            &state.guarded_http,
+            &state.direct_http,
+            &state.config.data_dir,
+            idx_id,
+            None,
+        )
+        .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
+        };
+    }
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         let mode = if q.category.as_deref() == Some("latest") { "latest" } else { "popular" };
         return match state
@@ -1829,6 +1885,20 @@ async fn source_search_legacy(
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
     let filters = parse_filters(q.filters);
+    if let Some(idx_id) = source_id.strip_prefix("torrent-") {
+        return match torrents::browse_torrent_indexer(
+            &state.guarded_http,
+            &state.direct_http,
+            &state.config.data_dir,
+            idx_id,
+            q.query.as_deref(),
+        )
+        .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
+        };
+    }
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state
             .engines
@@ -1874,6 +1944,19 @@ async fn source_manga_details(
     State(state): State<AppState>,
     AxumPath((source_id, manga_id)): AxumPath<(String, String)>,
 ) -> Response {
+    if let Some(idx_id) = source_id.strip_prefix("torrent-") {
+        return match torrents::torrent_source_details(
+            &state.direct_http,
+            &state.config.data_dir,
+            idx_id,
+            &manga_id,
+        )
+        .await
+        {
+            Ok(v) => ok_json(v).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
+        };
+    }
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state.engines.anime_source_details(raw_id, &manga_id).await {
             Ok(v) => {
@@ -2000,7 +2083,12 @@ async fn source_episode_streams(
     AxumPath((source_id, episode_id)): AxumPath<(String, String)>,
     Query(q): Query<EpisodeStreamsQuery>,
 ) -> Response {
-    let mut val = if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+    let mut val = if source_id.starts_with("torrent-") {
+        match torrents::torrent_episode_streams(&episode_id) {
+            Ok(v) => v,
+            Err(msg) => return err_json(StatusCode::BAD_REQUEST, &msg, None, None),
+        }
+    } else if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         match state
             .engines
             .anime_source_videos(raw_id, &episode_id, q.first.as_deref() == Some("1"))
@@ -2159,6 +2247,7 @@ async fn source_episode_streams(
 #[derive(Deserialize)]
 struct MediaProxyQuery {
     t: String,
+    audio: Option<String>,
 }
 
 const DEFAULT_MEDIA_UA: &str =
@@ -2187,6 +2276,8 @@ async fn media_proxy(
         Err(msg) => return err_json(StatusCode::BAD_REQUEST, &msg, None, None),
     };
     let is_head = method == Method::HEAD;
+    let audio_compat = q.audio.as_deref() == Some("compat");
+    let compat_suffix = if audio_compat { "&audio=compat" } else { "" };
 
     // Demuxed HLS stream (video playlist + external audio renditions): synthesize a master playlist.
     if ticket.kind == MediaTicketKind::Stream && !ticket.audio_tracks.is_empty() {
@@ -2232,7 +2323,7 @@ async fn media_proxy(
             );
             let is_default = if i == 0 { "YES" } else { "NO" };
             lines.push(format!(
-                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{label}\",LANGUAGE=\"{label}\",DEFAULT={is_default},AUTOSELECT=YES,URI=\"/api/source/media-proxy?t={audio_tok}\""
+                "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{label}\",LANGUAGE=\"{label}\",DEFAULT={is_default},AUTOSELECT=YES,URI=\"/api/source/media-proxy?t={audio_tok}{compat_suffix}\""
             ));
         }
         let video_tok = db::new_id();
@@ -2249,7 +2340,7 @@ async fn media_proxy(
         );
         drop(tickets);
         lines.push("#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio\"".to_string());
-        lines.push(format!("/api/source/media-proxy?t={video_tok}"));
+        lines.push(format!("/api/source/media-proxy?t={video_tok}{compat_suffix}"));
         let body = format!("{}\n", lines.join("\n"));
         return (StatusCode::OK, out_headers, body).into_response();
     }
@@ -2478,21 +2569,26 @@ async fn media_proxy(
         let text = String::from_utf8_lossy(&prefix);
         let mut tickets = state.media_tickets.lock().await;
         let parent_headers = ticket.headers.clone();
-        let rewritten = rewrite_hls_playlist(&text, &final_url, |abs_url| {
-            let tok = db::new_id();
-            insert_media_ticket(
-                &mut tickets,
-                tok.clone(),
-                MediaTicket {
-                    url: abs_url,
-                    kind: MediaTicketKind::Stream,
-                    headers: parent_headers.clone(),
-                    audio_tracks: vec![],
-                    created_at: Instant::now(),
-                },
-            );
-            tok
-        });
+        let rewritten = media_proxy::rewrite_hls_playlist_compat(
+            &text,
+            &final_url,
+            audio_compat,
+            |abs_url| {
+                let tok = db::new_id();
+                insert_media_ticket(
+                    &mut tickets,
+                    tok.clone(),
+                    MediaTicket {
+                        url: abs_url,
+                        kind: MediaTicketKind::Stream,
+                        headers: parent_headers.clone(),
+                        audio_tracks: vec![],
+                        created_at: Instant::now(),
+                    },
+                );
+                tok
+            },
+        );
         drop(tickets);
         let mut out_headers = HeaderMap::new();
         out_headers.insert(
@@ -2505,6 +2601,56 @@ async fn media_proxy(
     }
 
     let safe_ct = safe_media_content_type(raw_ct.as_deref());
+    if audio_compat && (safe_ct == "video/mp2t" || safe_ct == "video/mp4" || safe_ct == "application/octet-stream") {
+        const MAX_COMPAT_SEG_BYTES: usize = 32 * 1024 * 1024;
+        let mut buf = prefix;
+        let mut within_limit = buf.len() <= MAX_COMPAT_SEG_BYTES;
+        if within_limit {
+            while let Some(next) = byte_stream.next().await {
+                match next {
+                    Ok(chunk) => {
+                        if buf.len() + chunk.len() > MAX_COMPAT_SEG_BYTES {
+                            within_limit = false;
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk);
+                    }
+                    Err(e) => {
+                        return err_json(
+                            StatusCode::BAD_GATEWAY,
+                            &format!("Media segment read failed: {e}"),
+                            None,
+                            None,
+                        );
+                    }
+                }
+            }
+        }
+        if within_limit {
+            let is_mp4 = safe_ct == "video/mp4"
+                || buf.len() >= 8 && &buf[4..8] == b"ftyp";
+            let final_bytes = media_proxy::transcode_compat_audio(&buf, is_mp4)
+                .await
+                .unwrap_or(buf);
+            let mut out_headers = HeaderMap::new();
+            out_headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(if is_mp4 { "video/mp4" } else { "video/mp2t" }),
+            );
+            out_headers.insert(header::CONTENT_LENGTH, HeaderValue::from(final_bytes.len()));
+            out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+            out_headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+            return (status, out_headers, final_bytes).into_response();
+        }
+        // Oversized segment falls through without transcode
+        let mut out_headers = passthrough_headers;
+        out_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(safe_ct));
+        out_headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+        out_headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, HeaderValue::from_static("*"));
+        let prefix_chunk = axum::body::Bytes::from(buf);
+        let combined = stream::once(async move { Ok::<_, reqwest::Error>(prefix_chunk) }).chain(byte_stream);
+        return (status, out_headers, Body::from_stream(combined)).into_response();
+    }
     let mut out_headers = passthrough_headers;
     out_headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(safe_ct));
     if !out_headers.contains_key(header::ACCEPT_RANGES) {
@@ -3148,8 +3294,20 @@ async fn stream_source_image(
         Ok(u) => u,
         Err(message) => return err_json(StatusCode::BAD_REQUEST, &message, None, None),
     };
-    let request = build_image_request(state, url, source, referer).await;
+    let request = build_image_request(state, url.clone(), source, referer.clone()).await;
     match ssrf::send_public_get(&state.guarded_http, request).await {
+        Ok(response) if matches!(response.status().as_u16(), 403 | 503) => {
+            let retry_ref = Some(format!(
+                "{}://{}/",
+                url.scheme(),
+                url.host_str().unwrap_or_default()
+            ));
+            let retry_req = build_image_request(state, url, source, retry_ref).await;
+            match ssrf::send_public_get(&state.guarded_http, retry_req).await {
+                Ok(resp2) => streamed_raster_response(resp2, MAX_IMAGE_BYTES, cache_control).await,
+                Err(_) => streamed_raster_response(response, MAX_IMAGE_BYTES, cache_control).await,
+            }
+        }
         Ok(response) => streamed_raster_response(response, MAX_IMAGE_BYTES, cache_control).await,
         Err(_) => err_json(StatusCode::BAD_GATEWAY, "Upstream image request failed", None, None),
     }
@@ -3209,8 +3367,23 @@ async fn fetch_source_image(
     }
     let url = ssrf::validate_public_http_url(raw_url).await
         .map_err(|message| err_json(StatusCode::BAD_REQUEST, &message, None, None))?;
-    let request = build_image_request(state, url, source, referer).await;
-    fetch_raster_image(&state.guarded_http, request, MAX_IMAGE_BYTES).await
+    let request = build_image_request(state, url.clone(), source, referer).await;
+    match ssrf::send_public_get(&state.guarded_http, request).await {
+        Ok(response) if matches!(response.status().as_u16(), 403 | 503) => {
+            let retry_ref = Some(format!(
+                "{}://{}/",
+                url.scheme(),
+                url.host_str().unwrap_or_default()
+            ));
+            let retry_req = build_image_request(state, url, source, retry_ref).await;
+            match ssrf::send_public_get(&state.guarded_http, retry_req).await {
+                Ok(resp2) => raster_response(resp2, MAX_IMAGE_BYTES).await,
+                Err(_) => raster_response(response, MAX_IMAGE_BYTES).await,
+            }
+        }
+        Ok(response) => raster_response(response, MAX_IMAGE_BYTES).await,
+        Err(_) => Err(err_json(StatusCode::BAD_GATEWAY, "Upstream image request failed", None, None)),
+    }
 }
 
 async fn fetch_raster_image(client: &reqwest::Client, req: reqwest::RequestBuilder, limit: usize) -> Result<RasterImage, Response> {
@@ -3237,14 +3410,81 @@ struct TitleMetaQuery {
     title: String,
     kind: Option<String>,
     anilist_id: Option<i64>,
+    manga_id: Option<String>,
 }
 
 async fn get_anime_metadata(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<TitleMetaQuery>,
 ) -> Json<Value> {
     let kind = q.kind.as_deref().unwrap_or("manga");
-    let meta = state.anilist.fetch_metadata(&q.title, kind, q.anilist_id).await;
+    let mut resolved_anilist_id = q.anilist_id;
+    let mut resolved_mal_id: Option<i64> = None;
+
+    if resolved_anilist_id.is_none() {
+        if let Some(mid) = q.manga_id.clone().filter(|s| !s.trim().is_empty()) {
+            let uid = current_user_id(&state, &headers);
+            let db_path = state.config.db_path.clone();
+            let (ov_id, link_al, link_mal) = tokio::task::spawn_blocking(move || {
+                let Ok(conn) = db::open_db(&db_path) else {
+                    return (None, None, None);
+                };
+                let ov_id: Option<i64> = if let Some(ref u) = uid {
+                    conn.query_row(
+                        "SELECT anilist_id FROM manga_overrides WHERE manga_id = ?1 AND (user_id = ?2 OR user_id IS NULL) ORDER BY user_id DESC LIMIT 1",
+                        rusqlite::params![mid, u],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten()
+                } else {
+                    conn.query_row(
+                        "SELECT anilist_id FROM manga_overrides WHERE manga_id = ?1 AND user_id IS NULL LIMIT 1",
+                        rusqlite::params![mid],
+                        |r| r.get(0),
+                    )
+                    .ok()
+                    .flatten()
+                };
+                let mut link_al: Option<i64> = None;
+                let mut link_mal: Option<i64> = None;
+                if let Some(ref u) = uid {
+                    if let Ok(mut stmt) = conn.prepare(
+                        "SELECT tracker, tracker_media_id FROM tracker_links WHERE user_id = ?1 AND manga_id = ?2",
+                    ) {
+                        if let Ok(rows) = stmt.query_map(rusqlite::params![u, mid], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        }) {
+                            for (tr, tid) in rows.flatten() {
+                                if let Ok(n) = tid.parse::<i64>() {
+                                    if tr.eq_ignore_ascii_case("ANILIST") {
+                                        link_al = Some(n);
+                                    } else if tr.eq_ignore_ascii_case("MYANIMELIST") {
+                                        link_mal = Some(n);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                (ov_id, link_al, link_mal)
+            })
+            .await
+            .unwrap_or((None, None, None));
+
+            if ov_id == Some(0) {
+                return ok_json(Value::Null);
+            }
+            resolved_anilist_id = ov_id.or(link_al);
+            resolved_mal_id = link_mal;
+        }
+    }
+
+    let meta = state
+        .anilist
+        .fetch_metadata_with_mal(&q.title, kind, resolved_anilist_id, resolved_mal_id)
+        .await;
     ok_json(meta.unwrap_or(Value::Null))
 }
 
@@ -4374,12 +4614,134 @@ async fn library_events_sse(
 async fn get_library_release_estimates(State(state): State<AppState>, headers: HeaderMap) -> Json<Value> {
     let uid = current_user_id(&state, &headers);
     let db_path = state.config.db_path.clone();
-    let rows = tokio::task::spawn_blocking(move || {
-        parity::compute_library_release_estimates_for_user(&db_path, uid.as_deref())
+    let uid_clone = uid.clone();
+    let (mut rows, anime_items) = tokio::task::spawn_blocking(move || {
+        let base = parity::compute_library_release_estimates_for_user(&db_path, uid_clone.as_deref());
+        let mut animes: Vec<(String, String, Option<i64>, Option<i64>, Option<String>)> = Vec::new();
+        if let Ok(conn) = db::open_db(&db_path) {
+            let sql = if uid_clone.is_some() {
+                "SELECT m.id, m.title,
+                        (SELECT anilist_id FROM manga_overrides mo WHERE mo.manga_id = m.id AND (mo.user_id = ?1 OR mo.user_id IS NULL) ORDER BY mo.user_id DESC LIMIT 1),
+                        (SELECT MAX(COALESCE(c.release_date, c.created_at)) FROM chapters c WHERE c.manga_id = m.id)
+                 FROM mangas m
+                 JOIN user_library ul ON ul.manga_id = m.id
+                 WHERE ul.user_id = ?1 AND ul.deleted_at IS NULL AND m.kind = 'anime'"
+            } else {
+                "SELECT m.id, m.title,
+                        (SELECT anilist_id FROM manga_overrides mo WHERE mo.manga_id = m.id AND mo.user_id IS NULL LIMIT 1),
+                        (SELECT MAX(COALESCE(c.release_date, c.created_at)) FROM chapters c WHERE c.manga_id = m.id)
+                 FROM mangas m
+                 WHERE m.in_library = 1 AND m.kind = 'anime'"
+            };
+            if let Ok(mut stmt) = conn.prepare(sql) {
+                let mapper = |r: &rusqlite::Row<'_>| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<i64>>(2).ok().flatten(),
+                        r.get::<_, Option<String>>(3).ok().flatten(),
+                    ))
+                };
+                let iter = if let Some(ref u) = uid_clone {
+                    stmt.query_map(rusqlite::params![u], mapper).ok()
+                } else {
+                    stmt.query_map([], mapper).ok()
+                };
+                if let Some(it) = iter {
+                    for (id, title, ov_id, last_at) in it.flatten() {
+                        animes.push((id, title, ov_id, None, last_at));
+                    }
+                }
+            }
+        }
+        (base, animes)
     })
     .await
     .unwrap_or_default();
+
+    let now_secs = chrono::Utc::now().timestamp();
+    for (mid, title, ov_id, mal_id, last_at) in anime_items {
+        if ov_id == Some(0) {
+            continue;
+        }
+        if let Some(airing_at) = state.anilist.peek_next_airing_at(&title, ov_id, mal_id).await {
+            if airing_at > now_secs {
+                let next_iso = chrono::DateTime::<chrono::Utc>::from_timestamp(airing_at, 0)
+                    .map(|d| d.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+                    .unwrap_or_default();
+                if let Some(existing) = rows
+                    .iter_mut()
+                    .find(|r| r.get("manga_id").and_then(|v| v.as_str()) == Some(mid.as_str()))
+                {
+                    if let Some(obj) = existing.as_object_mut() {
+                        obj.insert("next_expected_at".to_string(), json!(next_iso));
+                    }
+                } else {
+                    rows.push(json!({
+                        "manga_id": mid,
+                        "interval_days": 7,
+                        "next_expected_at": next_iso,
+                        "last_chapter_at": last_at.unwrap_or_else(db::now_iso),
+                    }));
+                }
+            }
+        }
+    }
     ok_json(Value::Array(rows))
+}
+
+/// Returns the current process resident set size (RSS) in MiB.
+pub fn process_rss_mb() -> u64 {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct ProcessMemoryCounters {
+            cb: u32,
+            PageFaultCount: u32,
+            PeakWorkingSetSize: usize,
+            WorkingSetSize: usize,
+            QuotaPeakPagedPoolUsage: usize,
+            QuotaPagedPoolUsage: usize,
+            QuotaPeakNonPagedPoolUsage: usize,
+            QuotaNonPagedPoolUsage: usize,
+            PagefileUsage: usize,
+            PeakPagefileUsage: usize,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn K32GetProcessMemoryInfo(
+                process: *mut std::ffi::c_void,
+                ppsmem_counters: *mut ProcessMemoryCounters,
+                cb: u32,
+            ) -> i32;
+        }
+        let mut pmc = std::mem::MaybeUninit::<ProcessMemoryCounters>::zeroed();
+        let size = std::mem::size_of::<ProcessMemoryCounters>() as u32;
+        let ok = unsafe {
+            (*pmc.as_mut_ptr()).cb = size;
+            K32GetProcessMemoryInfo(GetCurrentProcess(), pmc.as_mut_ptr(), size)
+        };
+        if ok != 0 {
+            let ws = unsafe { pmc.assume_init().WorkingSetSize };
+            return (ws as u64) / (1024 * 1024);
+        }
+        0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(statm) = std::fs::read_to_string("/proc/self/statm") {
+            if let Some(rss_pages) = statm.split_whitespace().nth(1).and_then(|s| s.parse::<u64>().ok()) {
+                return (rss_pages * 4096) / (1024 * 1024);
+            }
+        }
+        0
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        0
+    }
 }
 
 async fn get_source_health(State(state): State<AppState>) -> Json<Value> {

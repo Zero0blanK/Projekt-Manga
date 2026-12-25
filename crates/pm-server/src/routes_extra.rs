@@ -457,9 +457,12 @@ async fn tr_status(State(state): State<AppState>, headers: HeaderMap) -> Json<Va
     let local = state.local_translation.status().await;
     if local.get("enabled").and_then(|v| v.as_bool()) == Some(true) {
         return ok_json(json!({
+            "enabled": true,
             "available": true,
             "provider": "local",
-            "source": "local",
+            "origin": "local",
+            "server_configured": false,
+            "source": "ja",
         }));
     }
     ok_json(user_status)
@@ -517,7 +520,12 @@ async fn tr_translate(
         .map(|arr| arr.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
         .unwrap_or_default();
     let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("en");
-    match state.local_translation.translate_locally(&texts, target).await {
+    let context = body.get("context").and_then(|v| v.as_str());
+    match state
+        .local_translation
+        .translate_locally_with_context(&texts, target, context)
+        .await
+    {
         Ok(translations) => ok_json(json!({ "translations": translations })).into_response(),
         Err(msg) => err_json(StatusCode::SERVICE_UNAVAILABLE, &msg, None, None),
     }
@@ -933,9 +941,16 @@ async fn torrent_resolve(State(state): State<AppState>, Json(body): Json<Value>)
     }
 }
 
+#[derive(Deserialize)]
+struct TorrentStreamQuery {
+    t: Option<String>,
+}
+
 async fn torrent_stream(
     State(state): State<AppState>,
+    method: axum::http::Method,
     AxumPath((hash, index)): AxumPath<(String, String)>,
+    Query(q): Query<TorrentStreamQuery>,
     req_headers: HeaderMap,
 ) -> Response {
     let s = torrents::load_settings(&state.config.data_dir);
@@ -951,11 +966,31 @@ async fn torrent_stream(
     let Ok(file_index) = index.parse::<u32>() else {
         return err_json(StatusCode::BAD_REQUEST, "Invalid torrent file index", None, None);
     };
+    if let Some(tok) = q.t.as_deref() {
+        if !torrents::verify_stream_token(&hash, file_index, tok) {
+            return err_json(StatusCode::FORBIDDEN, "Invalid or expired torrent stream token", None, None);
+        }
+    } else {
+        let has_desktop_auth = req_headers.contains_key(crate::DESKTOP_HEADER)
+            || req_headers
+                .get(header::COOKIE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|ck| ck.contains(crate::DESKTOP_COOKIE));
+        let has_user_session = current_user_id(&state, &req_headers).is_some();
+        if !has_desktop_auth && !has_user_session {
+            return err_json(StatusCode::FORBIDDEN, "Signed torrent stream token required", None, None);
+        }
+    }
     let Ok(base_url) = torrents::validate_engine_url(&s.engine_url) else {
         return err_json(StatusCode::BAD_REQUEST, "Invalid TorrServer URL", None, None);
     };
     let stream_url = format!("{}/stream", base_url.as_str().trim_end_matches('/'));
-    let mut req = state.direct_http.get(&stream_url).query(&[
+    let mut req = if method == axum::http::Method::HEAD {
+        state.direct_http.head(&stream_url)
+    } else {
+        state.direct_http.get(&stream_url)
+    }
+    .query(&[
         ("link", hash.as_str()),
         ("index", &file_index.to_string()),
         ("play", ""),
@@ -1458,18 +1493,35 @@ async fn health_runtime(State(state): State<AppState>) -> Json<Value> {
     .await
     .unwrap_or_else(|_| (json!({}), Value::Null));
 
+    let rss_mb = crate::process_rss_mb();
+    let tr_stat = translate::status(&state.config.db_path, &state.config.data_dir, None);
+    let translate_feature = if tr_stat.get("available").and_then(|v| v.as_bool()) == Some(true) {
+        tr_stat.get("provider").cloned().unwrap_or(Value::Null)
+    } else if state
+        .local_translation
+        .status()
+        .await
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        json!("local")
+    } else {
+        Value::Null
+    };
+
     ok_json(json!({
         "node": format!("rust-pm-server-{}", env!("CARGO_PKG_VERSION")),
         "platform": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         "nodeEnv": "production",
         "uptimeSeconds": state.started_at.elapsed().as_secs(),
-        "memoryMb": { "rss": 0, "heapUsed": 0, "heapTotal": 0 },
+        "memoryMb": { "rss": rss_mb, "heapUsed": rss_mb, "heapTotal": rss_mb },
         "features": {
             "adminToken": false,
             "tokenEncryptionKey": true,
             "clientUrl": true,
             "trustProxy": false,
-            "translate": Value::Null
+            "translate": translate_feature
         },
         "migrations": { "applied": 1, "latest": "pm-server-embedded", "failed": 0 },
         "counts": counts,

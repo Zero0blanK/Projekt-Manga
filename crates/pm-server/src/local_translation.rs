@@ -136,7 +136,13 @@ fn llama_asset() -> Option<LlamaAsset> {
         Some(LlamaAsset {
             file: "llama-b13101-bin-ubuntu-vulkan-x64.tar.gz",
             bytes: 36_670_734,
-            sha256: "32d63b73cfcf0192b1008568f0b17500b913f2df225f842b6c2e2b57df5cc71e",
+            sha256: "23e72df0717ae62589f03a8b9e23191dca8ef17d6d7015c733c797e4e48ae9a2",
+        })
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some(LlamaAsset {
+            file: "llama-b13101-bin-ubuntu-vulkan-arm64.tar.gz",
+            bytes: 29_418_507,
+            sha256: "10347cab95ed5d56a7eb36d6e63d195e3b9c157644d9f2959c1b6a34d77e2e4b",
         })
     } else {
         None
@@ -918,6 +924,15 @@ impl LocalTranslationManager {
         texts: &[String],
         target: &str,
     ) -> Result<Vec<String>, String> {
+        self.translate_locally_with_context(texts, target, None).await
+    }
+
+    pub async fn translate_locally_with_context(
+        &self,
+        texts: &[String],
+        target: &str,
+        context: Option<&str>,
+    ) -> Result<Vec<String>, String> {
         let cfg = self.read_config();
         let spec = model_by_id(&cfg.active_model).unwrap_or(&TRANSLATION_MODELS[0]);
         let tgt_lower = target.to_ascii_lowercase();
@@ -936,6 +951,69 @@ impl LocalTranslationManager {
         let port = self.ensure_llama(spec, &cfg.accelerator).await?;
         let endpoint = format!("http://127.0.0.1:{port}/v1/chat/completions");
         let lang_name = language_name(&tgt_lower);
+        let is_plamo = spec.id.starts_with("plamo");
+        let ctx_hint = context
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| format!("Previous manga dialogue context: {s}\n\n"))
+            .unwrap_or_default();
+
+        if !is_plamo && texts.len() > 1 && texts.len() <= 20 {
+            {
+                let mut g = self.inner.lock().await;
+                if let Some(ref mut r) = g.running {
+                    r.last_used = Instant::now();
+                }
+            }
+            let numbered = texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("[{}] {}", i + 1, t.trim()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let prompt = format!(
+                "{ctx_hint}Translate each numbered Japanese manga line into concise, natural {lang_name}. Keep the exact [N] numbering and output ONLY the translated lines:\n\n{numbered}"
+            );
+            if let Ok(resp) = self
+                .http
+                .post(&endpoint)
+                .timeout(Duration::from_secs(90))
+                .json(&json!({
+                    "messages": [{ "role": "user", "content": prompt }],
+                    "temperature": 0.2,
+                    "max_tokens": (texts.len() * 96).clamp(256, 2048),
+                }))
+                .send()
+                .await
+            {
+                if resp.status().is_success() {
+                    if let Ok(data) = resp.json::<Value>().await {
+                        let content = data
+                            .pointer("/choices/0/message/content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let mut parsed = vec![String::new(); texts.len()];
+                        let mut matched = 0usize;
+                        for raw_line in content.lines() {
+                            let l = raw_line.trim();
+                            if let Some(rest) = l.strip_prefix('[') {
+                                if let Some((num_s, body)) = rest.split_once(']') {
+                                    if let Ok(idx) = num_s.trim().parse::<usize>() {
+                                        if idx >= 1 && idx <= texts.len() {
+                                            parsed[idx - 1] = body.trim().to_string();
+                                            matched += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if matched == texts.len() {
+                            return Ok(parsed);
+                        }
+                    }
+                }
+            }
+        }
 
         let mut out = Vec::with_capacity(texts.len());
         for line in texts {
@@ -950,18 +1028,29 @@ impl LocalTranslationManager {
                 out.push(String::new());
                 continue;
             }
-            let prompt = format!(
-                "Translate the following Japanese manga dialogue line into concise, natural {lang_name}. Output ONLY the translation without explanation:\n\n{trimmed}"
-            );
+            let req_body = if is_plamo {
+                json!({
+                    "messages": [{ "role": "user", "content": trimmed }],
+                    "chat_template_kwargs": { "source_lang": "ja", "target_lang": "en" },
+                    "stop": ["<|plamo:tag|>", "<|plamo:bos|>"],
+                    "temperature": 0.1,
+                    "max_tokens": 256,
+                })
+            } else {
+                let prompt = format!(
+                    "{ctx_hint}Translate the following Japanese manga dialogue line into concise, natural {lang_name}. Output ONLY the translation without explanation:\n\n{trimmed}"
+                );
+                json!({
+                    "messages": [{ "role": "user", "content": prompt }],
+                    "temperature": 0.2,
+                    "max_tokens": 256,
+                })
+            };
             let resp = self
                 .http
                 .post(&endpoint)
                 .timeout(Duration::from_secs(60))
-                .json(&json!({
-                    "messages": [{ "role": "user", "content": prompt }],
-                    "temperature": 0.2,
-                    "max_tokens": 256,
-                }))
+                .json(&req_body)
                 .send()
                 .await
                 .map_err(|e| format!("Local translation request failed: {e}"))?;

@@ -539,11 +539,12 @@ pub async fn resolve_magnet(
             arr.iter()
                 .map(|f| {
                     let id = f.get("id").and_then(|v| v.as_i64()).unwrap_or(1);
+                    let tok = sign_stream_token(&hash, id.max(0) as u32);
                     json!({
                         "index": id,
                         "path": f.get("path").and_then(|v| v.as_str()).unwrap_or(""),
                         "length": f.get("length").and_then(|v| v.as_i64()).unwrap_or(0),
-                        "stream_url": format!("/api/torrents/stream/{hash}/{id}"),
+                        "stream_url": format!("/api/torrents/stream/{hash}/{id}?t={tok}"),
                     })
                 })
                 .collect()
@@ -554,5 +555,256 @@ pub async fn resolve_magnet(
         "hash": hash,
         "title": title,
         "files": files,
+    }))
+}
+
+// ─── Signed Stream Tokens & Torrent-as-Source Integration ────────────────────
+
+fn stream_hmac_key() -> &'static [u8; 32] {
+    static KEY: OnceLock<[u8; 32]> = OnceLock::new();
+    KEY.get_or_init(|| {
+        let mut buf = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rng(), &mut buf);
+        buf
+    })
+}
+
+pub fn sign_stream_token(hash: &str, index: u32) -> String {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let exp = chrono::Utc::now().timestamp() + 8 * 3600;
+    let payload = format!("{}:{}:{exp}", hash.to_ascii_lowercase(), index);
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(stream_hmac_key()).expect("hmac key");
+    mac.update(payload.as_bytes());
+    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    format!("{exp}.{sig}")
+}
+
+pub fn verify_stream_token(hash: &str, index: u32, token: &str) -> bool {
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    let Some((exp_str, sig_b64)) = token.split_once('.') else {
+        return false;
+    };
+    let Ok(exp) = exp_str.parse::<i64>() else {
+        return false;
+    };
+    if chrono::Utc::now().timestamp() > exp {
+        return false;
+    }
+    let payload = format!("{}:{}:{exp}", hash.to_ascii_lowercase(), index);
+    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(stream_hmac_key()).expect("hmac key");
+    mac.update(payload.as_bytes());
+    let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    crypto::constant_time_eq(expected.as_bytes(), sig_b64.as_bytes())
+}
+
+pub fn list_torrent_sources(data_dir: &Path) -> Vec<Value> {
+    let settings = load_settings(data_dir);
+    if !settings.enabled || settings.engine_url.trim().is_empty() {
+        return vec![];
+    }
+    load_indexers(data_dir)
+        .into_iter()
+        .filter(|i| i.enabled)
+        .map(|i| {
+            json!({
+                "id": format!("torrent-{}", i.id),
+                "name": i.name,
+                "lang": i.lang,
+                "base_url": i.url,
+                "isNSFW": i.is_nsfw,
+                "kind": i.kind,
+                "provider": "torrent",
+                "icon_url": Value::Null,
+                "supportsLatest": true,
+            })
+        })
+        .collect()
+}
+
+fn extract_xml_tag(block: &str, tag: &str) -> Option<String> {
+    let open = format!("<{tag}");
+    let start_idx = block.find(&open)?;
+    let after_open = &block[start_idx + open.len()..];
+    let gt = after_open.find('>')?;
+    let content = &after_open[gt + 1..];
+    let close = format!("</{tag}>");
+    let end_idx = content.find(&close)?;
+    let raw = content[..end_idx].trim();
+    let un_cdata = raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+        .unwrap_or(raw);
+    Some(
+        un_cdata
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .trim()
+            .to_string(),
+    )
+}
+
+fn extract_xml_attr(block: &str, needle: &str) -> Option<String> {
+    let idx = block.find(needle)?;
+    let after = &block[idx + needle.len()..];
+    let end = after.find('"')?;
+    Some(after[..end].replace("&amp;", "&"))
+}
+
+pub async fn browse_torrent_indexer(
+    http: &reqwest::Client,
+    direct_http: &reqwest::Client,
+    data_dir: &Path,
+    indexer_id: &str,
+    query: Option<&str>,
+) -> Result<Value, String> {
+    let settings = load_settings(data_dir);
+    let indexer = load_indexers(data_dir)
+        .into_iter()
+        .find(|i| i.id == indexer_id && i.enabled)
+        .ok_or_else(|| format!("Torrent indexer \"{indexer_id}\" not found or disabled"))?;
+
+    let mut url = url::Url::parse(&indexer.url).map_err(|_| "Invalid indexer URL".to_string())?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if indexer.format.eq_ignore_ascii_case("torznab") {
+            pairs.append_pair("t", if query.is_some_and(|q| !q.trim().is_empty()) { "search" } else { "tvsearch" });
+            if let Some(ref key) = indexer.api_key {
+                pairs.append_pair("apikey", key);
+            }
+            if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+                pairs.append_pair("q", q);
+            }
+        } else if let Some(q) = query.map(str::trim).filter(|q| !q.is_empty()) {
+            pairs.append_pair("q", q);
+        }
+    }
+
+    let client = if settings.allow_local_indexers {
+        direct_http
+    } else {
+        crate::ssrf::validate_public_http_url(url.as_str()).await?;
+        http
+    };
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Indexer request failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Indexer returned HTTP {}", resp.status().as_u16()));
+    }
+    let xml = resp.text().await.map_err(|e| format!("Indexer read failed: {e}"))?;
+    let mut items = Vec::new();
+    let mut rest = xml.as_str();
+    while let Some(start) = rest.find("<item>") {
+        rest = &rest[start + 6..];
+        let Some(end) = rest.find("</item>") else {
+            break;
+        };
+        let block = &rest[..end];
+        rest = &rest[end + 7..];
+        let Some(title) = extract_xml_tag(block, "title").filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let magnet = extract_xml_attr(block, "name=\"magneturl\" value=\"")
+            .or_else(|| extract_xml_tag(block, "link").filter(|l| l.starts_with("magnet:")))
+            .or_else(|| extract_xml_attr(block, "enclosure url=\""))
+            .or_else(|| extract_xml_tag(block, "link"));
+        let Some(link) = magnet.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        use base64::Engine;
+        let slug = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.as_bytes());
+        items.push(json!({
+            "id": slug,
+            "slug": slug,
+            "title": title,
+            "thumbnail_url": "",
+            "author": indexer.name,
+            "status": "ONGOING",
+            "source": format!("torrent-{}", indexer.id),
+            "kind": indexer.kind,
+        }));
+        if items.len() >= 40 {
+            break;
+        }
+    }
+    Ok(json!({
+        "items": items,
+        "hasMore": false,
+        "nextCursor": Value::Null,
+    }))
+}
+
+pub async fn torrent_source_details(
+    direct_http: &reqwest::Client,
+    data_dir: &Path,
+    indexer_id: &str,
+    slug_b64: &str,
+) -> Result<Value, String> {
+    use base64::Engine;
+    let raw_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(slug_b64.as_bytes())
+        .map_err(|_| "Invalid torrent item slug".to_string())?;
+    let link = String::from_utf8(raw_bytes).map_err(|_| "Invalid UTF-8 torrent link".to_string())?;
+    let settings = load_settings(data_dir);
+    let resolved = resolve_magnet(direct_http, &settings, &json!({ "link": link })).await?;
+    let hash = resolved["hash"].as_str().unwrap_or("");
+    let title = resolved["title"].as_str().filter(|s| !s.is_empty()).unwrap_or("Torrent");
+    let chapters: Vec<Value> = resolved["files"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let idx = f["index"].as_u64().unwrap_or((i + 1) as u64) as u32;
+            let path = f["path"].as_str().unwrap_or("");
+            let ep_key = format!("{hash}:{idx}");
+            json!({
+                "id": ep_key,
+                "source_chapter_key": ep_key,
+                "name": path.rsplit('/').next().unwrap_or(path),
+                "chapter_number": (i + 1) as f64,
+                "url": format!("/api/torrents/stream/{hash}/{idx}?t={}", sign_stream_token(hash, idx)),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "id": slug_b64,
+        "slug": slug_b64,
+        "source": format!("torrent-{indexer_id}"),
+        "title": title,
+        "author": "Torrent",
+        "description": "",
+        "thumbnail_url": "",
+        "status": "ONGOING",
+        "kind": "anime",
+        "chapters": chapters,
+    }))
+}
+
+pub fn torrent_episode_streams(episode_key: &str) -> Result<Value, String> {
+    let (hash, idx_str) = episode_key
+        .split_once(':')
+        .ok_or_else(|| "Invalid torrent episode key".to_string())?;
+    let idx: u32 = idx_str
+        .parse()
+        .map_err(|_| "Invalid torrent file index".to_string())?;
+    let tok = sign_stream_token(hash, idx);
+    Ok(json!({
+        "streams": [{
+            "url": format!("/api/torrents/stream/{hash}/{idx}?t={tok}"),
+            "type": "mp4",
+            "quality": "Torrent",
+        }],
+        "subtitles": [],
     }))
 }

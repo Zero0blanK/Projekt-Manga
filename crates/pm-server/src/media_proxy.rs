@@ -33,12 +33,27 @@ pub fn is_hls_playlist(prefix: &[u8]) -> bool {
     cleaned.starts_with("#EXTM3U")
 }
 
-/// Rewrites every segment URL, sub-playlist URL, and `URI="..."` attribute inside an HLS
-/// playlist to `/api/source/media-proxy?t=<new_token>`, resolving relative paths against `base_url`.
-pub fn rewrite_hls_playlist<F>(text: &str, base_url: &Url, mut issue_ticket: F) -> String
+pub fn rewrite_hls_playlist<F>(text: &str, base_url: &Url, issue_ticket: F) -> String
 where
     F: FnMut(String) -> String,
 {
+    rewrite_hls_playlist_compat(text, base_url, false, issue_ticket)
+}
+
+/// Rewrites every segment URL, sub-playlist URL, and `URI="..."` attribute inside an HLS
+/// playlist to `/api/source/media-proxy?t=<new_token>`, resolving relative paths against `base_url`.
+/// When `audio_compat` is true, rewrites AAC `mp4a.40.2` codecs to MP3 `mp4a.40.34` and appends
+/// `&audio=compat` to proxied URLs for clients without native AAC MSE support.
+pub fn rewrite_hls_playlist_compat<F>(
+    text: &str,
+    base_url: &Url,
+    audio_compat: bool,
+    mut issue_ticket: F,
+) -> String
+where
+    F: FnMut(String) -> String,
+{
+    let suffix = if audio_compat { "&audio=compat" } else { "" };
     let mut resolve_and_proxy = |raw_uri: &str| -> String {
         let trimmed = raw_uri.trim();
         if trimmed.is_empty() {
@@ -51,7 +66,7 @@ where
             return raw_uri.to_string();
         }
         let token = issue_ticket(abs.to_string());
-        format!("/api/source/media-proxy?t={token}")
+        format!("/api/source/media-proxy?t={token}{suffix}")
     };
 
     let mut out = Vec::new();
@@ -62,16 +77,144 @@ where
             continue;
         }
         if trimmed.starts_with('#') {
-            if line.contains("URI=\"") {
-                out.push(rewrite_uri_attributes(line, &mut resolve_and_proxy));
+            let mut rewritten = if line.contains("URI=\"") {
+                rewrite_uri_attributes(line, &mut resolve_and_proxy)
             } else {
-                out.push(line.to_string());
+                line.to_string()
+            };
+            if audio_compat && rewritten.contains("mp4a.40.2") {
+                rewritten = rewritten.replace("mp4a.40.2", "mp4a.40.34");
             }
+            out.push(rewritten);
         } else {
             out.push(resolve_and_proxy(trimmed));
         }
     }
     out.join("\n")
+}
+
+/// Extracts `#EXT-X-MEDIA:TYPE=AUDIO` tracks (`(resolved_url, label)`) from an HLS master playlist.
+pub fn parse_hls_master_audio_tracks(master_text: &str, master_url: &Url) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in master_text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with("#EXT-X-MEDIA:") || !trimmed.contains("TYPE=AUDIO") {
+            continue;
+        }
+        let uri = extract_attr(trimmed, "URI=\"");
+        let Some(raw_uri) = uri.filter(|u| !u.trim().is_empty()) else {
+            continue;
+        };
+        let Ok(abs) = master_url.join(raw_uri.trim()) else {
+            continue;
+        };
+        if !matches!(abs.scheme(), "http" | "https") {
+            continue;
+        }
+        let label = extract_attr(trimmed, "NAME=\"")
+            .or_else(|| extract_attr(trimmed, "LANGUAGE=\""))
+            .unwrap_or_else(|| "Audio".to_string());
+        out.push((abs.to_string(), label));
+    }
+    out
+}
+
+fn extract_attr(line: &str, prefix: &str) -> Option<String> {
+    let idx = line.find(prefix)?;
+    let rest = &line[idx + prefix.len()..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_string())
+}
+
+/// Probes candidate parent `master.m3u8` / `index.m3u8` URLs when a variant playlist lacks
+/// demuxed audio tracks (matching `hlsAudioRecovery.service.ts`).
+pub async fn recover_demuxed_hls_audio(
+    http: &reqwest::Client,
+    variant_url: &str,
+    headers: &HashMap<String, String>,
+) -> Vec<(String, String)> {
+    let Ok(parsed) = Url::parse(variant_url) else {
+        return vec![];
+    };
+    let mut candidates: Vec<Url> = Vec::new();
+    for rel in ["master.m3u8", "index.m3u8", "../master.m3u8", "../index.m3u8"] {
+        if let Ok(u) = parsed.join(rel) {
+            if u.as_str() != variant_url && !candidates.iter().any(|c| c.as_str() == u.as_str()) {
+                candidates.push(u);
+            }
+        }
+    }
+    for cand in candidates {
+        if crate::ssrf::validate_public_http_url(cand.as_str()).await.is_err() {
+            continue;
+        }
+        let mut req = http
+            .get(cand.clone())
+            .timeout(std::time::Duration::from_secs(5));
+        for (k, v) in headers {
+            if matches!(
+                k.to_ascii_lowercase().as_str(),
+                "referer" | "origin" | "user-agent" | "cookie"
+            ) {
+                req = req.header(k.as_str(), v.as_str());
+            }
+        }
+        if let Ok(resp) = req.send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    if text.contains("#EXT-X-MEDIA") && text.contains("TYPE=AUDIO") {
+                        let tracks = parse_hls_master_audio_tracks(&text, &cand);
+                        if !tracks.is_empty() {
+                            return tracks;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    vec![]
+}
+
+/// Optional `ffmpeg` audio compatibility transcode (`audio=compat`) matching `audioTranscode.service.ts`.
+/// Transcodes HLS MPEG-TS/AAC audio to MP3 (`libmp3lame`) or MP4 audio to Opus fMP4.
+/// Returns `None` if `ffmpeg` is not installed or fails, allowing graceful passthrough.
+pub async fn transcode_compat_audio(bytes: &[u8], is_mp4: bool) -> Option<Vec<u8>> {
+    use tokio::io::AsyncWriteExt;
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-i", "pipe:0"]);
+    if is_mp4 {
+        cmd.args([
+            "-map", "0:v?", "-map", "0:a?", "-c:v", "copy", "-c:a", "libopus", "-b:a", "128k",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof", "-f", "mp4", "pipe:1",
+        ]);
+    } else {
+        cmd.args([
+            "-map", "0:v?", "-map", "0:a?", "-c:v", "copy", "-c:a", "libmp3lame", "-b:a", "160k",
+            "-f", "mpegts", "pipe:1",
+        ]);
+    }
+    cmd.stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(bytes).await;
+        drop(stdin);
+    }
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .ok()?
+        .ok()?;
+    if output.status.success() && !output.stdout.is_empty() {
+        Some(output.stdout)
+    } else {
+        None
+    }
 }
 
 fn rewrite_uri_attributes<F>(line: &str, resolve: &mut F) -> String

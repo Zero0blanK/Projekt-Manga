@@ -761,11 +761,30 @@ impl DownloadManager {
             .get("streams")
             .and_then(|v| v.as_array())
             .ok_or("No streams returned")?;
-        // Prefer direct MP4 if present, else first HLS stream.
-        let chosen = streams
+        // Order streams by resolution (highest first), matching Node's `orderStreamsByQuality`.
+        let resolution_rank = |s: &Value| -> u32 {
+            let q = s
+                .get("quality")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mut best = 0u32;
+            for tok in q.split(|c: char| !c.is_ascii_digit()) {
+                if let Ok(n) = tok.parse::<u32>() {
+                    if (240..=4320).contains(&n) {
+                        best = best.max(n);
+                    }
+                }
+            }
+            best
+        };
+        let mut ranked: Vec<&Value> = streams.iter().collect();
+        ranked.sort_by(|a, b| resolution_rank(b).cmp(&resolution_rank(a)));
+        let chosen = ranked
             .iter()
+            .copied()
             .find(|s| s.get("type").and_then(|v| v.as_str()) == Some("mp4"))
-            .or_else(|| streams.first())
+            .or_else(|| ranked.first().copied())
             .ok_or("No playable stream found")?;
         let stream_url = chosen
             .get("url")
@@ -848,8 +867,12 @@ impl DownloadManager {
                 .await
                 .map_err(|e| format!("HLS read failed: {e}"))?;
 
-            // If master playlist, follow the highest-bandwidth variant.
+            // Capture any demuxed `#EXT-X-MEDIA:TYPE=AUDIO` track before switching to variant.
+            let mut master_audio_track: Option<(String, String)> = None;
             if playlist_text.contains("#EXT-X-STREAM-INF") {
+                let audio_tracks = media_proxy::parse_hls_master_audio_tracks(&playlist_text, &playlist_url);
+                master_audio_track = audio_tracks.into_iter().next();
+
                 let mut best_bw = 0u64;
                 let mut best_uri: Option<String> = None;
                 let mut next_bw: Option<u64> = None;
@@ -897,25 +920,92 @@ impl DownloadManager {
                 return Err("Empty HLS playlist".to_string());
             }
 
+            let settings_snap = self.get_settings().await;
+            let limit_bytes = settings_snap.storage_limit_bytes;
+            let root_dir = PathBuf::from(&settings_snap.directory);
+
             let mut rewritten = String::new();
             let mut seg_idx = 0usize;
+            let mut key_idx = 0usize;
+            let mut map_idx = 0usize;
             for line in playlist_text.lines() {
+                if self.is_paused(dl_id).await {
+                    return Err("Download paused".to_string());
+                }
                 let trimmed = line.trim();
+                // Download `#EXT-X-KEY` (AES-128) and `#EXT-X-MAP` (fMP4 init) locally so offline
+                // playback works with zero upstream dependency.
+                if (trimmed.starts_with("#EXT-X-KEY:") || trimmed.starts_with("#EXT-X-MAP:"))
+                    && trimmed.contains("URI=\"")
+                {
+                    if let Some(start_u) = trimmed.find("URI=\"") {
+                        let after = &trimmed[start_u + 5..];
+                        if let Some(end_u) = after.find('"') {
+                            let raw_uri = &after[..end_u];
+                            if let Ok(resolved) = playlist_url.join(raw_uri) {
+                                if let Ok(safe_url) = validate_public_http_url(resolved.as_str()).await {
+                                    if let Ok(resp) = send_public_get(&self.http, upstream(safe_url)).await {
+                                        if resp.status().is_success() {
+                                            if let Ok(bytes) = resp.bytes().await {
+                                                let local_name = if trimmed.starts_with("#EXT-X-KEY:") {
+                                                    let n = format!("key_{key_idx}.key");
+                                                    key_idx += 1;
+                                                    n
+                                                } else {
+                                                    let n = format!("init_{map_idx}.mp4");
+                                                    map_idx += 1;
+                                                    n
+                                                };
+                                                if tokio::fs::write(out_dir.join(&local_name), &bytes).await.is_ok() {
+                                                    let replaced = format!(
+                                                        "{}URI=\"{}\"{}",
+                                                        &trimmed[..start_u],
+                                                        local_name,
+                                                        &after[end_u + 1..]
+                                                    );
+                                                    rewritten.push_str(&replaced);
+                                                    rewritten.push('\n');
+                                                    continue;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    rewritten.push_str(line);
+                    rewritten.push('\n');
+                    continue;
+                }
                 if !trimmed.is_empty() && !trimmed.starts_with('#') {
+                    if limit_bytes > 0 && seg_idx % 20 == 0 && dir_size_bytes(&root_dir) >= limit_bytes {
+                        return Err("Download storage limit reached".to_string());
+                    }
                     let resolved = playlist_url
                         .join(trimmed)
                         .map_err(|e| format!("Segment URL join: {e}"))?;
                     let safe_url = validate_public_http_url(resolved.as_str()).await?;
-                    let resp = send_public_get(&self.http, upstream(safe_url))
-                        .await
-                        .map_err(|e| format!("Segment {seg_idx} failed: {e}"))?;
-                    if !resp.status().is_success() {
-                        return Err(format!("Segment {seg_idx} HTTP {}", resp.status().as_u16()));
+                    // Retry transient segment failures up to 3 times with short backoff.
+                    let mut seg_bytes = None;
+                    let mut last_err = String::new();
+                    for attempt in 0..3u64 {
+                        match send_public_get(&self.http, upstream(safe_url.clone())).await {
+                            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                                Ok(b) => {
+                                    seg_bytes = Some(b);
+                                    break;
+                                }
+                                Err(e) => last_err = format!("Segment {seg_idx} read: {e}"),
+                            },
+                            Ok(resp) => last_err = format!("Segment {seg_idx} HTTP {}", resp.status().as_u16()),
+                            Err(e) => last_err = format!("Segment {seg_idx} failed: {e}"),
+                        }
+                        if attempt < 2 {
+                            tokio::time::sleep(std::time::Duration::from_millis(400 * (attempt + 1))).await;
+                        }
                     }
-                    let bytes = resp
-                        .bytes()
-                        .await
-                        .map_err(|e| format!("Segment {seg_idx} read: {e}"))?;
+                    let bytes = seg_bytes.ok_or(last_err)?;
                     let fname = format!("seg_{seg_idx:05}.ts");
                     tokio::fs::write(out_dir.join(&fname), &bytes)
                         .await
@@ -954,7 +1044,67 @@ impl DownloadManager {
             tokio::fs::write(out_dir.join("playlist.m3u8"), rewritten)
                 .await
                 .map_err(|e| format!("Write playlist.m3u8 failed: {e}"))?;
-            ("hls", "playlist.m3u8", total)
+
+            // If the master playlist had a demuxed audio rendition, download it and emit a local master.m3u8.
+            let mut final_media_file = "playlist.m3u8";
+            if let Some((audio_url_str, audio_label)) = master_audio_track {
+                if let Ok(a_url) = validate_public_http_url(&audio_url_str).await {
+                    if let Ok(a_resp) = send_public_get(&self.http, upstream(a_url.clone())).await {
+                        if a_resp.status().is_success() {
+                            let a_base = a_resp.url().clone();
+                            if let Ok(a_text) = a_resp.text().await {
+                                let mut a_rewritten = String::new();
+                                let mut a_idx = 0usize;
+                                let mut a_ok = true;
+                                for line in a_text.lines() {
+                                    let t = line.trim();
+                                    if !t.is_empty() && !t.starts_with('#') {
+                                        let Ok(r_url) = a_base.join(t) else { a_ok = false; break; };
+                                        let Ok(s_url) = validate_public_http_url(r_url.as_str()).await else { a_ok = false; break; };
+                                        match send_public_get(&self.http, upstream(s_url)).await {
+                                            Ok(r) if r.status().is_success() => {
+                                                if let Ok(b) = r.bytes().await {
+                                                    let af = format!("aud_{a_idx:05}.ts");
+                                                    if tokio::fs::write(out_dir.join(&af), &b).await.is_ok() {
+                                                        a_rewritten.push_str(&af);
+                                                        a_rewritten.push('\n');
+                                                        a_idx += 1;
+                                                    } else {
+                                                        a_ok = false;
+                                                        break;
+                                                    }
+                                                } else {
+                                                    a_ok = false;
+                                                    break;
+                                                }
+                                            }
+                                            _ => {
+                                                a_ok = false;
+                                                break;
+                                            }
+                                        }
+                                    } else {
+                                        a_rewritten.push_str(line);
+                                        a_rewritten.push('\n');
+                                    }
+                                }
+                                if a_ok && a_idx > 0
+                                    && tokio::fs::write(out_dir.join("audio.m3u8"), a_rewritten).await.is_ok()
+                                {
+                                    let safe_label = audio_label.replace('"', "");
+                                    let master = format!(
+                                        "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"{safe_label}\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO=\"audio\"\nplaylist.m3u8\n"
+                                    );
+                                    if tokio::fs::write(out_dir.join("master.m3u8"), master).await.is_ok() {
+                                        final_media_file = "master.m3u8";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ("hls", final_media_file, total)
         };
 
         // Download & convert subtitles to VTT (`sub_0.vtt`, ...).

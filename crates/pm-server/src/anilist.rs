@@ -113,6 +113,16 @@ impl AniListClient {
         kind: &str,
         anilist_id: Option<i64>,
     ) -> Option<Value> {
+        self.fetch_metadata_with_mal(title, kind, anilist_id, None).await
+    }
+
+    pub async fn fetch_metadata_with_mal(
+        &self,
+        title: &str,
+        kind: &str,
+        anilist_id: Option<i64>,
+        mal_id: Option<i64>,
+    ) -> Option<Value> {
         let media_type = if kind == "anime" { "ANIME" } else { "MANGA" };
         if let Some(id) = anilist_id {
             if id <= 0 {
@@ -124,19 +134,221 @@ impl AniListClient {
                 .await?;
             return data.get("Media").map(|m| map_media(m, media_type));
         }
+        if let Some(mid) = mal_id.filter(|&m| m > 0) {
+            let query = format!(
+                "query ($idMal: Int, $type: MediaType) {{ Media(idMal: $idMal, type: $type) {{ {MEDIA_FIELDS} }} }}"
+            );
+            if let Some(data) = self
+                .query_cached(
+                    &format!("mal:{media_type}:{mid}"),
+                    &query,
+                    json!({ "idMal": mid, "type": media_type }),
+                )
+                .await
+            {
+                if let Some(m) = data.get("Media").filter(|v| v.is_object()) {
+                    return Some(map_media(m, media_type));
+                }
+            }
+        }
 
+        let cleaned = clean_search_title(title);
+        if cleaned.is_empty() {
+            return None;
+        }
+        let candidates = self.search_raw_candidates(&cleaned, media_type).await;
+        if let Some(best) = pick_confident_match(&cleaned, &candidates, media_type) {
+            return Some(map_media(best, media_type));
+        }
+        // Retry with season suffix stripped if first pass had no confident match.
+        let stripped = strip_season_suffix(&cleaned);
+        if !stripped.is_empty() && stripped != cleaned {
+            let fallback_cands = self.search_raw_candidates(&stripped, media_type).await;
+            if let Some(best) = pick_confident_match(&stripped, &fallback_cands, media_type) {
+                return Some(map_media(best, media_type));
+            }
+        }
+
+        // Fallback to MangaUpdates (manga) or Kitsu (anime) matching titleMetadataFallback.service.ts.
+        if media_type == "MANGA" {
+            self.fetch_mangaupdates_fallback(&cleaned).await
+        } else {
+            self.fetch_kitsu_fallback(&cleaned).await
+        }
+    }
+
+    async fn search_raw_candidates(&self, cleaned: &str, media_type: &str) -> Vec<Value> {
         let query = format!(
-            "query ($search: String, $type: MediaType) {{ Media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]) {{ {MEDIA_FIELDS} }} }}"
+            "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 8) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]) {{ {MEDIA_FIELDS} }} }} }}"
         );
-        let key = format!("title:{media_type}:{}", title.trim().to_lowercase());
-        let data = self
-            .query_cached(
-                &key,
-                &query,
-                json!({ "search": title.trim(), "type": media_type }),
-            )
-            .await?;
-        data.get("Media").map(|m| map_media(m, media_type))
+        let key = format!("cands:{media_type}:{}", cleaned.to_lowercase());
+        let Some(data) = self
+            .query_cached(&key, &query, json!({ "search": cleaned, "type": media_type }))
+            .await
+        else {
+            return vec![];
+        };
+        data.pointer("/Page/media")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    async fn fetch_mangaupdates_fallback(&self, title: &str) -> Option<Value> {
+        let resp = self
+            .http
+            .post("https://api.mangaupdates.com/v1/series/search")
+            .json(&json!({ "search": title, "stype": "title", "perpage": 5 }))
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let data: Value = resp.json().await.ok()?;
+        let rec = data
+            .get("results")
+            .and_then(|v| v.as_array())?
+            .first()?
+            .get("record")?;
+        let found_title = rec.get("title").and_then(|v| v.as_str())?;
+        if token_overlap(title, found_title) < 0.5 {
+            return None;
+        }
+        let desc = rec
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(clean_html_description)
+            .filter(|s| !s.is_empty());
+        Some(json!({
+            "anilistId": 0,
+            "malId": Value::Null,
+            "siteUrl": rec.get("url").and_then(|v| v.as_str()),
+            "titleEnglish": found_title,
+            "titleRomaji": found_title,
+            "titleNative": Value::Null,
+            "synonyms": [],
+            "format": rec.get("type").and_then(|v| v.as_str()),
+            "status": Value::Null,
+            "season": Value::Null,
+            "seasonYear": rec.get("year").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()),
+            "startYear": rec.get("year").and_then(|v| v.as_str()).and_then(|s| s.parse::<i64>().ok()),
+            "episodes": Value::Null,
+            "chapters": Value::Null,
+            "volumes": Value::Null,
+            "duration": Value::Null,
+            "averageScore": rec.get("bayesian_rating").and_then(|v| v.as_f64()).map(|r| (r * 10.0).round() as i64),
+            "countryOfOrigin": Value::Null,
+            "isAdult": false,
+            "bannerImage": Value::Null,
+            "coverImage": rec.pointer("/image/url/original").or_else(|| rec.pointer("/image/url/thumb")).and_then(|v| v.as_str()),
+            "genres": rec.get("genres").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|g| g.get("genre").and_then(|s| s.as_str())).collect::<Vec<_>>()).unwrap_or_default(),
+            "description": desc,
+            "studios": [],
+            "staff": [],
+            "trailer": Value::Null,
+            "nextAiringEpisode": Value::Null,
+            "metadataSource": "mangaupdates",
+        }))
+    }
+
+    async fn fetch_kitsu_fallback(&self, title: &str) -> Option<Value> {
+        let resp = self
+            .http
+            .get("https://kitsu.io/api/edge/anime")
+            .query(&[("filter[text]", title), ("page[limit]", "5")])
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let data: Value = resp.json().await.ok()?;
+        let item = data.get("data").and_then(|v| v.as_array())?.first()?;
+        let attrs = item.get("attributes")?;
+        let found_title = attrs
+            .pointer("/titles/en")
+            .or_else(|| attrs.get("canonicalTitle"))
+            .and_then(|v| v.as_str())?;
+        if token_overlap(title, found_title) < 0.5 {
+            return None;
+        }
+        let desc = attrs
+            .get("synopsis")
+            .and_then(|v| v.as_str())
+            .map(clean_html_description)
+            .filter(|s| !s.is_empty());
+        Some(json!({
+            "anilistId": 0,
+            "malId": Value::Null,
+            "siteUrl": attrs.get("slug").and_then(|v| v.as_str()).map(|s| format!("https://kitsu.io/anime/{s}")),
+            "titleEnglish": attrs.pointer("/titles/en").and_then(|v| v.as_str()),
+            "titleRomaji": attrs.get("canonicalTitle").and_then(|v| v.as_str()),
+            "titleNative": attrs.pointer("/titles/ja_jp").and_then(|v| v.as_str()),
+            "synonyms": [],
+            "format": attrs.get("subtype").and_then(|v| v.as_str()),
+            "status": attrs.get("status").and_then(|v| v.as_str()),
+            "season": Value::Null,
+            "seasonYear": attrs.get("startDate").and_then(|v| v.as_str()).and_then(|s| s.get(..4)).and_then(|y| y.parse::<i64>().ok()),
+            "startYear": attrs.get("startDate").and_then(|v| v.as_str()).and_then(|s| s.get(..4)).and_then(|y| y.parse::<i64>().ok()),
+            "episodes": attrs.get("episodeCount").and_then(|v| v.as_i64()),
+            "duration": attrs.get("episodeLength").and_then(|v| v.as_i64()),
+            "averageScore": attrs.get("averageRating").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok()).map(|r| r.round() as i64),
+            "isAdult": attrs.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false),
+            "bannerImage": attrs.pointer("/coverImage/large").and_then(|v| v.as_str()),
+            "coverImage": attrs.pointer("/posterImage/large").or_else(|| attrs.pointer("/posterImage/medium")).and_then(|v| v.as_str()),
+            "genres": [],
+            "description": desc,
+            "studios": [],
+            "trailer": Value::Null,
+            "nextAiringEpisode": Value::Null,
+            "metadataSource": "kitsu",
+        }))
+    }
+
+    /// Cache-only lookup for an anime's `nextAiringEpisode.airingAt` (Unix seconds),
+    /// matching Node's `peekTitleMetadata` so `/api/library/release-estimates` never blocks on network.
+    pub async fn peek_next_airing_at(
+        &self,
+        title: &str,
+        anilist_id: Option<i64>,
+        mal_id: Option<i64>,
+    ) -> Option<i64> {
+        let guard = self.cache.lock().await;
+        let check_media = |val: &Value| -> Option<i64> {
+            val.pointer("/Media/nextAiringEpisode/airingAt")
+                .and_then(|v| v.as_i64())
+        };
+        if let Some(id) = anilist_id.filter(|&x| x > 0) {
+            if let Some((at, val)) = guard.get(&format!("id:{id}")) {
+                if at.elapsed() < CACHE_TTL {
+                    return check_media(val);
+                }
+            }
+        }
+        if let Some(mid) = mal_id.filter(|&x| x > 0) {
+            if let Some((at, val)) = guard.get(&format!("mal:ANIME:{mid}")) {
+                if at.elapsed() < CACHE_TTL {
+                    return check_media(val);
+                }
+            }
+        }
+        let cleaned = clean_search_title(title);
+        if cleaned.is_empty() {
+            return None;
+        }
+        if let Some((at, val)) = guard.get(&format!("cands:ANIME:{}", cleaned.to_lowercase())) {
+            if at.elapsed() < CACHE_TTL {
+                if let Some(arr) = val.pointer("/Page/media").and_then(|v| v.as_array()) {
+                    if let Some(best) = pick_confident_match(&cleaned, arr, "ANIME") {
+                        return best
+                            .pointer("/nextAiringEpisode/airingAt")
+                            .and_then(|v| v.as_i64());
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub async fn search_metadata(&self, title: &str, kind: &str) -> Vec<Value> {
@@ -498,7 +710,13 @@ fn map_media(m: &Value, media_type: &str) -> Value {
         "bannerImage": m.get("bannerImage").cloned().unwrap_or(Value::Null),
         "coverImage": cover,
         "genres": m.get("genres").cloned().unwrap_or_else(|| json!([])),
-        "description": m.get("description").cloned().unwrap_or(Value::Null),
+        "description": m
+            .get("description")
+            .and_then(|v| v.as_str())
+            .map(clean_html_description)
+            .filter(|s| !s.is_empty())
+            .map(Value::String)
+            .unwrap_or(Value::Null),
         "studios": studios,
         "trailer": m.get("trailer").cloned().unwrap_or(Value::Null),
         "nextAiringEpisode": m.get("nextAiringEpisode").cloned().unwrap_or(Value::Null),
@@ -549,4 +767,133 @@ fn map_media(m: &Value, media_type: &str) -> Value {
     }
 
     obj
+}
+
+pub fn clean_search_title(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut depth_sq = 0usize;
+    let mut depth_paren = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '[' => depth_sq += 1,
+            ']' if depth_sq > 0 => depth_sq -= 1,
+            '(' => depth_paren += 1,
+            ')' if depth_paren > 0 => depth_paren -= 1,
+            _ if depth_sq == 0 && depth_paren == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned: String = out
+        .split_whitespace()
+        .filter(|tok| {
+            let lower = tok.to_ascii_lowercase();
+            !matches!(
+                lower.as_str(),
+                "dub" | "sub" | "uncensored" | "1080p" | "720p" | "480p" | "4k" | "raw" | "official"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if cleaned.trim().is_empty() {
+        raw.trim().to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn strip_season_suffix(title: &str) -> String {
+    let lower = title.to_ascii_lowercase();
+    for needle in [
+        " season ",
+        " part ",
+        " cour ",
+        " 2nd season",
+        " 3rd season",
+        " 4th season",
+        " final season",
+    ] {
+        if let Some(idx) = lower.find(needle) {
+            let prefix = title[..idx].trim();
+            if prefix.len() >= 3 {
+                return prefix.to_string();
+            }
+        }
+    }
+    title.to_string()
+}
+
+pub fn clean_html_description(raw: &str) -> String {
+    let with_breaks = raw
+        .replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("</p>", "\n");
+    let mut out = String::with_capacity(with_breaks.len());
+    let mut in_tag = false;
+    for ch in with_breaks.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out.replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .trim()
+        .to_string()
+}
+
+fn tokenize_title(s: &str) -> HashSet<String> {
+    s.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn token_overlap(a: &str, b: &str) -> f64 {
+    let ta = tokenize_title(a);
+    let tb = tokenize_title(b);
+    if ta.is_empty() || tb.is_empty() {
+        return 0.0;
+    }
+    let common = ta.intersection(&tb).count() as f64;
+    common / (ta.len().min(tb.len()) as f64)
+}
+
+fn pick_confident_match<'a>(query: &str, candidates: &'a [Value], media_type: &str) -> Option<&'a Value> {
+    let mut best: Option<(f64, &'a Value)> = None;
+    for cand in candidates {
+        let fmt = cand.get("format").and_then(|v| v.as_str()).unwrap_or("");
+        if media_type == "MANGA" && fmt == "NOVEL" {
+            continue;
+        }
+        if media_type == "ANIME" && fmt == "MUSIC" {
+            continue;
+        }
+        let mut names: Vec<&str> = Vec::new();
+        for ptr in ["/title/english", "/title/romaji", "/title/native"] {
+            if let Some(s) = cand.pointer(ptr).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                names.push(s);
+            }
+        }
+        if let Some(syns) = cand.get("synonyms").and_then(|v| v.as_array()) {
+            for s in syns.iter().filter_map(|v| v.as_str()) {
+                names.push(s);
+            }
+        }
+        let score = names
+            .iter()
+            .map(|n| token_overlap(query, n))
+            .fold(0.0_f64, f64::max);
+        if score >= 0.45 && best.is_none_or(|(bs, _)| score > bs) {
+            best = Some((score, cand));
+        }
+    }
+    best.map(|(_, c)| c)
 }

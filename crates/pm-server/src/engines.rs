@@ -4118,7 +4118,7 @@ impl EngineManager {
             if !seen_streams.insert(format!("{url}\0{quality}")) {
                 continue;
             }
-            let audio_tracks: Vec<Value> = v
+            let mut audio_tracks: Vec<Value> = v
                 .get("audioTracks")
                 .or_else(|| v.get("audios"))
                 .and_then(|x| x.as_array())
@@ -4143,6 +4143,24 @@ impl EngineManager {
                 || v.get("type")
                     .and_then(|x| x.as_str())
                     .is_some_and(|t| t.eq_ignore_ascii_case("hls"));
+            if is_hls && audio_tracks.is_empty() {
+                let hdr_map: std::collections::HashMap<String, String> = headers
+                    .as_object()
+                    .map(|m| {
+                        m.iter()
+                            .filter_map(|(k, val)| val.as_str().map(|s| (k.clone(), s.to_string())))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let recovered = crate::media_proxy::recover_demuxed_hls_audio(&self.http, url, &hdr_map).await;
+                for (au, lang) in recovered.into_iter().take(20) {
+                    audio_tracks.push(json!({
+                        "url": au,
+                        "lang": lang,
+                        "headers": headers,
+                    }));
+                }
+            }
             let mut stream_obj = json!({
                 "url": url,
                 "type": if is_hls { "hls" } else { "mp4" },
