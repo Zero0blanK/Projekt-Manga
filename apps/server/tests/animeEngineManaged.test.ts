@@ -5,8 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   animeEngineStatus,
+  bootAnimeEngine,
   checkAnimeEngineUpdates,
   engineEnvironment,
+  ensureAnimeEngineAwake,
+  isAnimeEngineStandby,
   managedAnimeEngineConnection,
   setAnimeEngineLauncherForTests,
   setAnimeEngineRootForTests,
@@ -16,6 +19,15 @@ import {
 } from '../src/services/animeEngine/managed.js';
 import { setEngineDownloadsForTests } from '../src/services/suwayomi/engine/download.js';
 import { animeEngineConnection } from '../src/services/animeEngine/client.js';
+import {
+  normalizeSolverUrl,
+  proMaSolverStatus,
+  updateProMaSolverSettings,
+} from '../src/services/animeEngine/solver.js';
+import {
+  normalizeRepositoryUrl,
+  repositoryIndexCandidates,
+} from '../src/services/extensionRepository.service.js';
 
 let root: string;
 const fakeEngine = path.join(os.tmpdir(), `fake-anime-engine-${process.pid}.mjs`);
@@ -45,7 +57,10 @@ afterEach(async () => {
   setEngineDownloadsForTests(null);
   setAnimeEngineLauncherForTests(null);
   setAnimeEngineRootForTests(null);
+  delete process.env.PROMA_ENGINES_URL;
   delete process.env.ANIME_ENGINE_URL;
+  delete process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT;
+  delete process.env.PROJEKT_MANGA_ENGINE_IDLE_MS;
   await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
@@ -192,7 +207,12 @@ describe('the managed anime engine', { timeout: 30_000 }, () => {
       ENCRYPTION_KEY: 'k',
       SystemRoot: 'C:\\Windows',
     });
-    expect(env).toMatchObject({ PATH: '/bin', SystemRoot: 'C:\\Windows', ANIME_ENGINE_TOKEN: 't' });
+    expect(env).toMatchObject({
+      PATH: '/bin',
+      SystemRoot: 'C:\\Windows',
+      PROMA_ENGINES_TOKEN: 't',
+      ANIME_ENGINE_TOKEN: 't',
+    });
     expect(env).not.toHaveProperty('DATABASE_URL');
     expect(env).not.toHaveProperty('ENCRYPTION_KEY');
   });
@@ -356,8 +376,8 @@ describe('the managed anime engine', { timeout: 30_000 }, () => {
     updateAnimeEngine();
     await settled('v0.3.0');
     expect(downloadedPaths).toEqual([
-      '/Zero0blanK/projektmanga-anime-engine/releases/download/v0.3.0/projektmanga-anime-engine-0.3.0.jar',
-      '/Zero0blanK/projektmanga-anime-engine/releases/download/v0.3.0/projektmanga-anime-engine-libs.jar',
+      '/Zero0blanK/ProMa-Engines/releases/download/v0.3.0/projektmanga-anime-engine-0.3.0.jar',
+      '/Zero0blanK/ProMa-Engines/releases/download/v0.3.0/projektmanga-anime-engine-libs.jar',
     ]);
 
     // Launching a split install uses `-cp <engineJar><delim><libsJar> engine.MainKt`.
@@ -366,29 +386,141 @@ describe('the managed anime engine', { timeout: 30_000 }, () => {
     expect(recordedLaunchArgs[0]).toContain('engine.MainKt');
     const cpArg = recordedLaunchArgs[0][recordedLaunchArgs[0].indexOf('-cp') + 1];
     expect(cpArg.split(path.delimiter)).toHaveLength(2);
-    expect(cpArg).toContain('projektmanga-anime-engine-libs.jar');
+    expect(cpArg).toContain('proma-engines-libs.jar');
 
-    // Second split update (v0.3.0 -> v0.3.1) with identical libs SHA-256: skips libs entirely!
+    // Second split update (v0.3.0 -> v0.4.1) using the rebranded ProMa-Engines asset names
+    // with identical libs SHA-256: skips libs entirely!
     downloadedPaths.length = 0;
-    latestTag = 'v0.3.1';
-    latestEngine = { name: 'projektmanga-anime-engine-0.3.1.jar', bytes: v31Bytes, sha: v31Sha };
+    latestTag = 'v0.4.1';
+    latestEngine = { name: 'proma-engines-0.4.1.jar', bytes: v31Bytes, sha: v31Sha };
 
     const secondOffer = await checkAnimeEngineUpdates();
     expect(secondOffer).toEqual({
-      version: 'v0.3.1',
+      version: 'v0.4.1',
       runtime: 'jdk-21',
       downloadBytes: v31Bytes.length,
       incremental: true,
     });
 
     updateAnimeEngine();
-    await settled('v0.3.1', 'running');
+    await settled('v0.4.1', 'running');
 
     expect(downloadedPaths).toEqual([
-      '/Zero0blanK/projektmanga-anime-engine/releases/download/v0.3.1/projektmanga-anime-engine-0.3.1.jar',
+      '/Zero0blanK/ProMa-Engines/releases/download/v0.4.1/proma-engines-0.4.1.jar',
     ]);
     const finalStatus = await animeEngineStatus();
-    expect(finalStatus.version).toBe('v0.3.1');
+    expect(finalStatus.version).toBe('v0.4.1');
     expect(finalStatus.state).toBe('running');
+  });
+
+  it('defers JVM launch in lazy-boot standby, wakes on demand with ZGC flags, and auto-sleeps on idle', async () => {
+    await installed();
+    const prevLazy = process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT;
+    process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT = '1';
+    process.env.PROJEKT_MANGA_ENGINE_IDLE_MS = '200';
+    const launchArgs: string[][] = [];
+    setAnimeEngineLauncherForTests((_java, args) => {
+      launchArgs.push(args);
+      return { command: process.execPath, args: [fakeEngine] };
+    });
+
+    try {
+      bootAnimeEngine();
+      expect(launchArgs).toHaveLength(0);
+      expect(isAnimeEngineStandby()).toBe(true);
+      expect(managedAnimeEngineConnection()).toBeNull();
+
+      // First use wakes the engine transparently with Java 21 ZGC + uncommit flags.
+      const conn = await ensureAnimeEngineAwake();
+      expect(conn?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      expect(launchArgs).toHaveLength(1);
+      expect(launchArgs[0]).toContain('-Xms32m');
+      expect(launchArgs[0]).toContain('-XX:+UseZGC');
+      expect(launchArgs[0]).toContain('-XX:+ZGenerational');
+      expect(launchArgs[0]).toContain('-XX:+ZUncommit');
+
+      // After the idle timeout, it auto-sleeps back into standby so RAM is freed.
+      await vi.waitFor(
+        async () => {
+          expect((await animeEngineStatus()).state).toBe('stopped');
+          expect(isAnimeEngineStandby()).toBe(true);
+        },
+        { timeout: 5_000, interval: 25 },
+      );
+    } finally {
+      if (prevLazy === undefined) delete process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT;
+      else process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT = prevLazy;
+    }
+  });
+
+  it('normalizes solver URLs and preserves separate FlareSolverr and Byparr endpoints', async () => {
+    expect(normalizeSolverUrl('http://127.0.0.1:8191/v1/')).toBe('http://127.0.0.1:8191');
+    expect(() => normalizeSolverUrl('file:///etc/passwd')).toThrow(/http/);
+    expect(() => normalizeSolverUrl('http://user:pw@127.0.0.1:8191')).toThrow(/credentials/);
+
+    await updateProMaSolverSettings(root, {
+      provider: 'byparr',
+      byparr_url: 'http://127.0.0.1:8192/v1',
+      timeout_secs: 150,
+      as_response_fallback: true,
+    });
+    await updateProMaSolverSettings(root, {
+      provider: 'flaresolverr',
+      flare_solverr_mode: 'external',
+      flare_solverr_url: 'http://127.0.0.1:8193/',
+    });
+
+    const status = proMaSolverStatus(root);
+    expect(status.provider).toBe('flaresolverr');
+    expect(status.flareSolverrMode).toBe('external');
+    expect(status.flareSolverrUrl).toBe('http://127.0.0.1:8193');
+    expect(status.byparrUrl).toBe('http://127.0.0.1:8192');
+    expect(status.timeoutSecs).toBe(150);
+  });
+
+  it('normalizes Keiyoushi index.pb, GitHub blob/raw, deep-link URLs, and parses Keiyoushi v2 index.json', async () => {
+    const { parseApkRepositoryIndex } = await import('@projekt-manga/schemas');
+    expect(
+      repositoryIndexCandidates('https://github.com/keiyoushi/extensions/raw/repo/index.pb'),
+    ).toEqual([
+      'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json',
+      'https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json',
+    ]);
+    expect(
+      normalizeRepositoryUrl(
+        'tachiyomi://add-repo?url=https://github.com/yuzono/anime-repo/blob/repo/index.min.json',
+      ),
+    ).toBe('https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json');
+
+    const v2 = parseApkRepositoryIndex({
+      name: 'Keiyoushi',
+      badgeLabel: 'KEI',
+      contact: { website: 'https://keiyoushi.github.io' },
+      extensionList: {
+        extensions: [
+          {
+            name: 'AchyManga',
+            packageName: 'eu.kanade.tachiyomi.extension.all.achymanga',
+            versionName: '1.6.1',
+            contentWarning: 'CONTENT_WARNING_NSFW',
+            resources: {
+              apkUrl:
+                'https://github.com/keiyoushi/extensions/releases/download/tag/tachiyomi-all.achymanga-v1.6.1.apk',
+              iconUrl: 'https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/icon.png',
+            },
+            sources: [{ id: '1', name: 'AchyManga', language: 'en' }],
+          },
+        ],
+      },
+    });
+    expect(v2?.format).toBe('mihon');
+    expect(v2?.repository.name).toBe('Keiyoushi');
+    expect(v2?.entries).toHaveLength(1);
+    expect(v2?.entries[0]?.pkg).toBe('eu.kanade.tachiyomi.extension.all.achymanga');
+    expect(v2?.entries[0]?.lang).toBe('en');
+    expect(v2?.entries[0]?.nsfw).toBe(true);
+    expect(v2?.entries[0]?.apk_url).toBe(
+      'https://github.com/keiyoushi/extensions/releases/download/tag/tachiyomi-all.achymanga-v1.6.1.apk',
+    );
   });
 });

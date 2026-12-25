@@ -46,6 +46,7 @@ import {
   engineProcess,
   setEngineLauncherForTests,
   setFlareSolverrLauncherForTests,
+  setProcessInspectionForTests,
   stopFlareSolverrLeftovers,
   stopStaleEngine,
 } from '../src/services/suwayomi/engine/process.js';
@@ -125,10 +126,15 @@ beforeEach(async () => {
     readyTimeoutMs: 15_000,
     restartDelaysMs: [100, 100, 100],
   });
+  setProcessInspectionForTests({
+    readCommandLine: async () => null,
+    listProcesses: async () => [],
+  });
   files.clear();
 });
 afterEach(async () => {
   await engineProcess.stop();
+  setProcessInspectionForTests(null);
   setEngineDownloadsForTests(null);
   setEngineLauncherForTests(null);
   setEngineRootForTests(null);
@@ -573,32 +579,30 @@ const alive = (pid: number) => {
 };
 
 describe('the Cloudflare bypass', () => {
-  it.skipIf(process.platform !== 'win32' && process.platform !== 'linux')(
+  it(
     'stops what a FlareSolverr left running from its folder, and nothing else',
     { timeout: 30_000 },
     async () => {
-      // A long-running system program copied into FlareSolverr's folder stands in for its
-      // leftover Chrome or chromedriver.
-      const [source, args] =
-        process.platform === 'win32'
-          ? [
-              path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'PING.EXE'),
-              ['-n', '60', '127.0.0.1'],
-            ]
-          : ['/bin/sleep', ['60']];
       const dir = path.join(enginePaths.flareSolverrRoot(), 'v1', 'flaresolverr');
-      await fsp.mkdir(dir, { recursive: true });
-      const copy = path.join(dir, path.basename(source));
-      await fsp.copyFile(source, copy);
-      const leftover = spawn(copy, args, { stdio: 'ignore', windowsHide: true });
-      const outside = spawn(source, args, { stdio: 'ignore', windowsHide: true });
+      const leftover = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      const outside = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
       try {
         await expect.poll(() => alive(leftover.pid!)).toBe(true);
-        expect(await stopFlareSolverrLeftovers()).toBe(1);
+        const stopped = await stopFlareSolverrLeftovers(async () => [
+          { pid: leftover.pid!, executablePath: path.join(dir, 'flaresolverr.exe') },
+          { pid: outside.pid!, executablePath: path.join(root, 'outside', 'other.exe') },
+          { pid: process.pid, executablePath: path.join(dir, 'self.exe') },
+        ]);
+        expect(stopped).toBe(1);
         await expect.poll(() => alive(leftover.pid!)).toBe(false);
         expect(alive(outside.pid!)).toBe(true);
       } finally {
-        // Windows keeps a program's file locked until its process has fully exited.
         const exited = [leftover, outside].map(
           (child) =>
             new Promise<void>((resolve) =>
@@ -887,13 +891,21 @@ describe('a stale engine from a hard kill', () => {
 
     const stranger = await spawnDummy([]);
     await fsp.writeFile(enginePaths.pidFile(), JSON.stringify({ pid: stranger, jar, dataDir }));
-    expect(await stopStaleEngine()).toBe('not-ours');
+    expect(
+      await stopStaleEngine(async (pid) =>
+        pid === stranger ? `${process.execPath} -e setInterval` : null,
+      ),
+    ).toBe('not-ours');
     expect(() => process.kill(stranger, 0)).not.toThrow();
     dummy?.kill('SIGKILL');
 
     const ours = await spawnDummy([jar, dataDir]);
     await fsp.writeFile(enginePaths.pidFile(), JSON.stringify({ pid: ours, jar, dataDir }));
-    expect(await stopStaleEngine()).toBe('stopped');
+    expect(
+      await stopStaleEngine(async (pid) =>
+        pid === ours ? `${process.execPath} -jar ${jar} -Droot=${dataDir}` : null,
+      ),
+    ).toBe('stopped');
     await expect.poll(() => dummy?.exitCode !== null || dummy?.signalCode !== null).toBe(true);
   }, 60_000);
 });

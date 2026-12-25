@@ -38,9 +38,12 @@ const migrations = fs
 let temporaryDirectory = '';
 
 async function cli(args: string[], file: string) {
+  // The Windows schema engine returned a blank error in this fixture without
+  // logging enabled. Keep its diagnostics available in the child process.
+  const windowsLogging = process.platform === 'win32' ? { RUST_LOG: 'info' } : {};
   return execFileAsync(process.execPath, [prismaCli, ...args], {
     cwd: serverRoot,
-    env: { ...process.env, DATABASE_URL: `file:${file}` },
+    env: { ...windowsLogging, ...process.env, DATABASE_URL: `file:${file}` },
   });
 }
 
