@@ -93,16 +93,43 @@ export function toAnimeMangaFilters(filters: AnimeEngineFilterDto[]): MangaFilte
         break;
       case 'group': {
         const kind = groupKind(filter.filters);
-        if (!kind) break;
-        out.push({
-          label,
-          value: key(position),
-          type: kind,
-          options: filter.filters.flatMap((child, index) =>
-            child.type === 'checkbox' || child.type === 'tristate'
-              ? [{ label: child.name || `Option ${index + 1}`, value: String(index) }]
-              : [],
-          ),
+        if (kind) {
+          out.push({
+            label,
+            value: key(position),
+            type: kind,
+            options: filter.filters.flatMap((child, index) =>
+              child.type === 'checkbox' || child.type === 'tristate'
+                ? [{ label: child.name || `Option ${index + 1}`, value: String(index) }]
+                : [],
+            ),
+          });
+        }
+        filter.filters.forEach((child, index) => {
+          const childKey = `${key(position)}.${index}`;
+          const childLabel = filter.name
+            ? `${label} · ${child.name || `Option ${index + 1}`}`
+            : child.name || `Option ${index + 1}`;
+          if (child.type === 'select') {
+            out.push({
+              label: childLabel,
+              value: childKey,
+              type: 'select',
+              options: child.values.map((v, i) => ({ label: v, value: String(i) })),
+            });
+          } else if (child.type === 'text') {
+            out.push({ label: childLabel, value: childKey, type: 'input' });
+          } else if (child.type === 'sort') {
+            out.push({
+              label: childLabel,
+              value: childKey,
+              type: 'select',
+              options: child.values.flatMap((v, i) => [
+                { label: `${v} ↓`, value: `${i}:desc` },
+                { label: `${v} ↑`, value: `${i}:asc` },
+              ]),
+            });
+          }
         });
         break;
       }
@@ -136,6 +163,56 @@ export function toAnimeFilterChanges(
 ): AnimeEngineFilterChange[] {
   const changes: AnimeEngineFilterChange[] = [];
   filters.forEach((filter, position) => {
+    if (filter.type === 'group') {
+      const groupVal = values[key(position)];
+      const kind = groupKind(filter.filters);
+      if (kind && groupVal !== undefined) {
+        const selection =
+          kind === 'multi' ? { include: asStrings(groupVal), exclude: [] } : triSelection(groupVal);
+        filter.filters.forEach((child, index) => {
+          const state = desiredTri(String(index), selection);
+          if (child.type === 'checkbox') {
+            const checked = state === 'INCLUDE';
+            if (checked !== Boolean(child.default)) {
+              changes.push({ position, groupChange: { position: index, checkBoxState: checked } });
+            }
+          } else if (child.type === 'tristate' && state !== normalizeTriDefault(child.default)) {
+            changes.push({ position, groupChange: { position: index, triState: state } });
+          }
+        });
+      }
+      filter.filters.forEach((child, index) => {
+        const nestedVal = values[`${key(position)}.${index}`];
+        if (nestedVal === undefined) return;
+        if (child.type === 'select') {
+          const idx = Number(nestedVal);
+          if (Number.isInteger(idx) && idx >= 0 && idx < child.values.length) {
+            if (idx !== (child.default ?? 0)) {
+              changes.push({ position, groupChange: { position: index, selectState: idx } });
+            }
+          }
+        } else if (child.type === 'text') {
+          if (typeof nestedVal === 'string' && nestedVal !== (child.default ?? '')) {
+            changes.push({
+              position,
+              groupChange: { position: index, textState: nestedVal.slice(0, 500) },
+            });
+          }
+        } else if (child.type === 'sort') {
+          const match = typeof nestedVal === 'string' ? /^(\d+):(asc|desc)$/.exec(nestedVal) : null;
+          if (!match) return;
+          const idx = Number(match[1]);
+          const ascending = match[2] === 'asc';
+          if (idx >= child.values.length) return;
+          if (child.default?.index === idx && child.default.ascending === ascending) return;
+          changes.push({
+            position,
+            groupChange: { position: index, sortState: { index: idx, ascending } },
+          });
+        }
+      });
+      return;
+    }
     const value = values[key(position)];
     if (value === undefined) return;
     switch (filter.type) {
@@ -171,24 +248,6 @@ export function toAnimeFilterChanges(
         if (index >= filter.values.length) break;
         if (filter.default?.index === index && filter.default.ascending === ascending) break;
         changes.push({ position, sortState: { index, ascending } });
-        break;
-      }
-      case 'group': {
-        const kind = groupKind(filter.filters);
-        if (!kind) break;
-        const selection =
-          kind === 'multi' ? { include: asStrings(value), exclude: [] } : triSelection(value);
-        filter.filters.forEach((child, index) => {
-          const state = desiredTri(String(index), selection);
-          if (child.type === 'checkbox') {
-            const checked = state === 'INCLUDE';
-            if (checked !== Boolean(child.default)) {
-              changes.push({ position, groupChange: { position: index, checkBoxState: checked } });
-            }
-          } else if (child.type === 'tristate' && state !== normalizeTriDefault(child.default)) {
-            changes.push({ position, groupChange: { position: index, triState: state } });
-          }
-        });
         break;
       }
     }

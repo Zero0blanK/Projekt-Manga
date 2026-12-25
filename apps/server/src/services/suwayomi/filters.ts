@@ -108,16 +108,43 @@ export function toMangaFilters(filters: SuwayomiFilter[]): MangaFilter[] {
         break;
       case 'GroupFilter': {
         const kind = groupKind(filter.filters);
-        if (!kind) break;
-        out.push({
-          label,
-          value: key(position),
-          type: kind,
-          options: filter.filters.flatMap((child, index) =>
-            child.__typename === 'CheckBoxFilter' || child.__typename === 'TriStateFilter'
-              ? [{ label: child.name || `Option ${index + 1}`, value: String(index) }]
-              : [],
-          ),
+        if (kind) {
+          out.push({
+            label,
+            value: key(position),
+            type: kind,
+            options: filter.filters.flatMap((child, index) =>
+              child.__typename === 'CheckBoxFilter' || child.__typename === 'TriStateFilter'
+                ? [{ label: child.name || `Option ${index + 1}`, value: String(index) }]
+                : [],
+            ),
+          });
+        }
+        filter.filters.forEach((child, index) => {
+          const childKey = `${key(position)}.${index}`;
+          const childLabel = filter.name
+            ? `${label} · ${child.name || `Option ${index + 1}`}`
+            : child.name || `Option ${index + 1}`;
+          if (child.__typename === 'SelectFilter') {
+            out.push({
+              label: childLabel,
+              value: childKey,
+              type: 'select',
+              options: child.values.map((v, i) => ({ label: v, value: String(i) })),
+            });
+          } else if (child.__typename === 'TextFilter') {
+            out.push({ label: childLabel, value: childKey, type: 'input' });
+          } else if (child.__typename === 'SortFilter') {
+            out.push({
+              label: childLabel,
+              value: childKey,
+              type: 'select',
+              options: child.values.flatMap((v, i) => [
+                { label: `${v} ↓`, value: `${i}:desc` },
+                { label: `${v} ↑`, value: `${i}:asc` },
+              ]),
+            });
+          }
         });
         break;
       }
@@ -150,6 +177,56 @@ export function toFilterChanges(
 ): SuwayomiFilterChange[] {
   const changes: SuwayomiFilterChange[] = [];
   filters.forEach((filter, position) => {
+    if (filter.__typename === 'GroupFilter') {
+      const groupVal = values[key(position)];
+      const kind = groupKind(filter.filters);
+      if (kind && groupVal !== undefined) {
+        const selection =
+          kind === 'multi' ? { include: asStrings(groupVal), exclude: [] } : triSelection(groupVal);
+        filter.filters.forEach((child, index) => {
+          const state = desiredTri(String(index), selection);
+          if (child.__typename === 'CheckBoxFilter') {
+            const checked = state === 'INCLUDE';
+            if (checked !== child.checkDefault) {
+              changes.push({ position, groupChange: { position: index, checkBoxState: checked } });
+            }
+          } else if (child.__typename === 'TriStateFilter' && state !== child.triDefault) {
+            changes.push({ position, groupChange: { position: index, triState: state } });
+          }
+        });
+      }
+      filter.filters.forEach((child, index) => {
+        const nestedVal = values[`${key(position)}.${index}`];
+        if (nestedVal === undefined) return;
+        if (child.__typename === 'SelectFilter') {
+          const idx = Number(nestedVal);
+          if (Number.isInteger(idx) && idx >= 0 && idx < child.values.length) {
+            if (idx !== child.selectDefault) {
+              changes.push({ position, groupChange: { position: index, selectState: idx } });
+            }
+          }
+        } else if (child.__typename === 'TextFilter') {
+          if (typeof nestedVal === 'string' && nestedVal !== child.textDefault) {
+            changes.push({
+              position,
+              groupChange: { position: index, textState: nestedVal.slice(0, 500) },
+            });
+          }
+        } else if (child.__typename === 'SortFilter') {
+          const match = typeof nestedVal === 'string' ? /^(\d+):(asc|desc)$/.exec(nestedVal) : null;
+          if (!match) return;
+          const idx = Number(match[1]);
+          const ascending = match[2] === 'asc';
+          if (idx >= child.values.length) return;
+          if (child.sortDefault?.index === idx && child.sortDefault.ascending === ascending) return;
+          changes.push({
+            position,
+            groupChange: { position: index, sortState: { index: idx, ascending } },
+          });
+        }
+      });
+      return;
+    }
     const value = values[key(position)];
     if (value === undefined) return;
     switch (filter.__typename) {
@@ -184,24 +261,6 @@ export function toFilterChanges(
         if (filter.sortDefault?.index === index && filter.sortDefault.ascending === ascending)
           break;
         changes.push({ position, sortState: { index, ascending } });
-        break;
-      }
-      case 'GroupFilter': {
-        const kind = groupKind(filter.filters);
-        if (!kind) break;
-        const selection =
-          kind === 'multi' ? { include: asStrings(value), exclude: [] } : triSelection(value);
-        filter.filters.forEach((child, index) => {
-          const state = desiredTri(String(index), selection);
-          if (child.__typename === 'CheckBoxFilter') {
-            const checked = state === 'INCLUDE';
-            if (checked !== child.checkDefault) {
-              changes.push({ position, groupChange: { position: index, checkBoxState: checked } });
-            }
-          } else if (child.__typename === 'TriStateFilter' && state !== child.triDefault) {
-            changes.push({ position, groupChange: { position: index, triState: state } });
-          }
-        });
         break;
       }
     }

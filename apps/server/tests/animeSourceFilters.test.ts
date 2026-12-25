@@ -64,6 +64,28 @@ describe('anime engine filter mapping', () => {
     ]);
   });
 
+  it('exposes nested select, text, and sort controls inside a Group filter', () => {
+    const grouped: AnimeEngineFilterDto[] = [
+      {
+        type: 'group',
+        name: 'Advanced',
+        filters: [
+          { type: 'select', name: 'Season', values: ['All', 'Fall'], default: 0 },
+          { type: 'text', name: 'Year', default: '' },
+        ],
+      },
+    ];
+    const mapped = toAnimeMangaFilters(grouped);
+    expect(mapped.map((f) => [f.value, f.type, f.label])).toEqual([
+      ['f0.0', 'select', 'Advanced · Season'],
+      ['f0.1', 'input', 'Advanced · Year'],
+    ]);
+    expect(toAnimeFilterChanges(grouped, { 'f0.0': '1', 'f0.1': '2026' })).toEqual([
+      { position: 0, groupChange: { position: 0, selectState: 1 } },
+      { position: 0, groupChange: { position: 1, textState: '2026' } },
+    ]);
+  });
+
   describe('createAnimeEngineSource filter negotiation', () => {
     const engine = vi.fn();
     const jsonResp = (body: unknown, status = 200) =>
