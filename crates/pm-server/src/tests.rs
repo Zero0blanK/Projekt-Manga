@@ -1,0 +1,882 @@
+use crate::{backup, db, downloads, migrations, ssrf};
+use serde_json::json;
+use std::path::Path;
+
+fn temp_dir(label: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pm-server-test-{label}-{}", db::new_id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+#[test]
+fn sqlite_library_chapter_category_history_crud() {
+    let dir = temp_dir("crud");
+    let db_path = dir.join("test.db");
+    let conn = db::open_db(&db_path).expect("open db");
+    migrations::ensure_schema(&conn).expect("initialize production schema");
+
+    // 1. Add manga
+    let (added, created) = db::add_or_upsert_manga(
+        &conn,
+        &json!({
+            "slug": "solo-leveling",
+            "source": "mangadex",
+            "title": "Solo Leveling",
+            "description": "Arise.",
+            "author": "Chugong",
+            "genres": ["Action", "Fantasy"],
+            "thumbnail_url": "https://example.com/cover.jpg",
+            "kind": "manga"
+        }),
+    )
+    .expect("add manga");
+    assert!(created);
+    let manga_id = added["id"].as_str().expect("id").to_string();
+    assert_eq!(added["title"].as_str(), Some("Solo Leveling"));
+
+    // 2. List library
+    let (items, total) = db::list_library_mangas(&conn, None, None, 50, 0).expect("list");
+    assert_eq!(total, 1);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["slug"].as_str(), Some("solo-leveling"));
+
+    // 3. Library bookmark + shelf
+    let lib = db::upsert_library_state(
+        &conn,
+        &manga_id,
+        &json!({ "is_bookmarked": true, "shelf_status": "READING" }),
+    )
+    .expect("upsert library");
+    assert_eq!(lib["is_bookmarked"].as_bool(), Some(true));
+    assert_eq!(lib["shelf_status"].as_str(), Some("READING"));
+
+    // 4. Chapter page update + 90% auto-watched episode position rule
+    let meta = json!({ "source": "mangadex", "manga_id": manga_id, "chapter_number": 1.0 });
+    db::update_chapter_state(
+        &conn,
+        "solo-leveling",
+        "ch-1",
+        &meta,
+        None,
+        Some(5),
+        None,
+        None,
+    )
+    .expect("chapter page update");
+    db::update_chapter_state(
+        &conn,
+        "solo-leveling",
+        "ep-1",
+        &meta,
+        None,
+        None,
+        Some(1300),
+        Some(1400),
+    )
+    .expect("episode 90%+ auto watched");
+
+    let chapters = db::get_chapters_for_manga(&conn, Some(&manga_id), "solo-leveling", Some("mangadex"))
+        .expect("list chapters");
+    assert_eq!(chapters.len(), 2);
+    let ch1 = chapters
+        .iter()
+        .find(|c| c["source_chapter_key"].as_str() == Some("ch-1"))
+        .expect("ch-1");
+    assert_eq!(ch1["last_page_read"].as_i64(), Some(5));
+    assert_eq!(ch1["is_read"].as_bool(), Some(false));
+    let ep1 = chapters
+        .iter()
+        .find(|c| c["source_chapter_key"].as_str() == Some("ep-1"))
+        .expect("ep-1");
+    assert_eq!(ep1["is_read"].as_bool(), Some(true));
+
+    // 5. Category add + membership
+    let cat = db::add_category(&conn, "Favorites", "manga").expect("add cat");
+    let cat_id = cat["id"].as_str().expect("cat id").to_string();
+    db::set_category_membership(&conn, &cat_id, &manga_id, true).expect("assign cat");
+    let cats = db::list_category_state(&conn, Some("manga")).expect("cat state");
+    assert_eq!(cats.len(), 1);
+    assert_eq!(cats[0]["manga_ids"].as_array().map(|a| a.len()), Some(1));
+
+    // 6. History add + list
+    db::add_history(
+        &conn,
+        &json!({
+            "source": "mangadex",
+            "manga_id": manga_id,
+            "manga_slug": "solo-leveling",
+            "source_chapter_key": "ch-1",
+            "title": "Solo Leveling",
+            "pages_read": 5
+        }),
+    )
+    .expect("history");
+    let hist = db::list_history(&conn, 10, 0).expect("list history");
+    assert_eq!(hist.len(), 1);
+
+    // 7. Backup export & snapshot + path traversal guard
+    let snap = backup::create_backup_now(&db_path, &dir).expect("create backup");
+    let snap_name = snap["name"].as_str().expect("backup name");
+    let parsed = backup::read_backup_file(&dir, snap_name).expect("read backup");
+    assert_eq!(parsed["version"], 2);
+    assert_eq!(parsed["manga"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(parsed["manga"][0]["chapters"][0]["is_read"], true);
+    assert!(backup::read_backup_file(&dir, "../evil.json").is_err());
+
+    // 8. Delete manga
+    db::delete_manga(&conn, &manga_id).expect("delete manga");
+    let (_, after_total) = db::list_library_mangas(&conn, None, None, 50, 0).expect("list after");
+    assert_eq!(after_total, 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cbz_builder_creates_valid_zip_archive() {
+    let dir = temp_dir("cbz");
+    std::fs::write(dir.join("001.jpg"), b"fake-jpeg-1").unwrap();
+    std::fs::write(dir.join("002.png"), b"fake-png-2").unwrap();
+    let files = downloads::list_chapter_downloaded_files(&dir);
+    assert_eq!(files.len(), 2);
+
+    let bytes = downloads::build_cbz_bytes(&dir).expect("build cbz");
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor).expect("open zip");
+    assert_eq!(archive.len(), 2);
+    assert_eq!(archive.by_index(0).unwrap().name(), "001.jpg");
+    assert_eq!(archive.by_index(1).unwrap().name(), "002.png");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ssrf_blocks_private_loopback_and_non_http() {
+    assert!(ssrf::validate_public_http_url("http://127.0.0.1:8080/secret")
+        .await
+        .is_err());
+    assert!(ssrf::validate_public_http_url("http://10.0.0.1/internal")
+        .await
+        .is_err());
+    assert!(ssrf::validate_public_http_url("http://169.254.169.254/latest/meta-data")
+        .await
+        .is_err());
+    assert!(ssrf::validate_public_http_url("file:///etc/passwd")
+        .await
+        .is_err());
+    assert!(ssrf::validate_public_http_url("http://[::1]/")
+        .await
+        .is_err());
+}
+
+#[test]
+fn backup_config_accepts_camel_and_snake_case() {
+    let dir = temp_dir("backup-cfg");
+    std::fs::write(
+        dir.join("backup-config.json"),
+        r#"{"enabled":true,"intervalHours":12,"keep":14}"#,
+    )
+    .unwrap();
+    let cfg = backup::load_backup_config(Path::new(&dir));
+    assert_eq!(cfg.interval_hours, 12);
+    assert_eq!(cfg.keep_count, 14);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fresh_migrations_auth_crypto_notifications_translate_and_restore() {
+    use crate::{auth, crypto, migrations, notifications, restore, translate};
+
+    let dir = temp_dir("parity");
+    let db_path = dir.join("fresh.db");
+    let conn = db::open_db(&db_path).expect("open fresh db");
+    migrations::ensure_schema(&conn).expect("ensure fresh schema");
+
+    // Crypto AES-256-GCM + PBKDF2
+    let enc = crypto::encrypt_secret(&dir, "super-secret-token").expect("encrypt");
+    assert_ne!(enc, "super-secret-token");
+    assert_eq!(crypto::decrypt_secret(&dir, &enc).expect("decrypt"), "super-secret-token");
+    let pw_hash = crypto::hash_password("hunter2222");
+    assert!(crypto::verify_password("hunter2222", &pw_hash));
+    assert!(!crypto::verify_password("wrongpass", &pw_hash));
+
+    // Auth register + login + password change + logout
+    let (user, tok1) = auth::register(
+        &db_path,
+        &json!({ "email": "reader@example.com", "password": "password123", "display_name": "Reader" }),
+        Some("TestUA"),
+    )
+    .expect("register");
+    let uid = user["id"].as_str().expect("uid");
+    let (logged, _tok2) = auth::login(
+        &db_path,
+        &json!({ "email": "reader@example.com", "password": "password123" }),
+        Some("TestUA"),
+    )
+    .expect("login");
+    assert_eq!(logged["id"].as_str(), Some(uid));
+    let revoked = auth::change_password(&db_path, uid, &tok1, "password123", "newpassword456")
+        .expect("change pw");
+    assert_eq!(revoked, 1);
+
+    // Notification channels (encrypted at rest, masked on read)
+    let ch = notifications::create_channel(
+        &db_path,
+        &dir,
+        None,
+        &json!({ "kind": "discord", "name": "My Server", "target": { "url": "https://discord.com/api/webhooks/1/abc" } }),
+    )
+    .expect("create channel");
+    let ch_id = ch["id"].as_str().expect("ch id");
+    let list = notifications::list_channels(&db_path, &dir, None).expect("list channels");
+    assert_eq!(list.len(), 1);
+    assert!(!list[0]["target"].as_str().unwrap_or("").contains("webhooks/1/abc"));
+    notifications::delete_channel(&db_path, None, ch_id).expect("del channel");
+
+    // Translation settings & saved page translations
+    let saved_cfg = translate::save_settings(
+        &db_path,
+        &dir,
+        None,
+        &json!({ "provider": "deepl", "api_key": "test-key:fx" }),
+    )
+    .expect("save translate settings");
+    assert_eq!(saved_cfg["has_key"].as_bool(), Some(true));
+    assert_eq!(saved_cfg["key_readable"].as_bool(), Some(true));
+    translate::save_page(
+        &db_path,
+        None,
+        &json!({ "scope": "ch:md:s:1", "page": "0", "target": "en", "model": "deepl", "regions": [], "source_texts": ["こんにちは"] }),
+    )
+    .expect("save page translation");
+    assert_eq!(translate::count_saved(&db_path, None), 1);
+    assert_eq!(translate::clear_saved(&db_path, None, Some("ch:md:s:1"), None).expect("clear"), 1);
+
+    // Restore preview on fresh DB
+    let preview = restore::preview_restore(
+        &db_path,
+        &json!({
+            "mangas": [{ "source": "mangadex", "slug": "one-piece", "title": "One Piece" }],
+            "categories": [{ "name": "Action", "kind": "manga" }],
+            "history": []
+        }),
+    )
+    .expect("preview restore");
+    assert_eq!(preview["willAdd"].as_u64(), Some(1));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hls_playlist_rewriting_and_subtitle_conversion() {
+    use crate::media_proxy::{is_hls_playlist, rewrite_hls_playlist, safe_media_content_type, to_webvtt};
+
+    let m3u8 = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\"\n#EXTINF:6.0,\nseg001.ts\nhttps://cdn.example.com/seg002.ts\n";
+    assert!(is_hls_playlist(m3u8.as_bytes()));
+    let base = url::Url::parse("https://cdn.example.com/stream/master.m3u8").unwrap();
+    let mut issued = Vec::new();
+    let rewritten = rewrite_hls_playlist(m3u8, &base, |abs| {
+        issued.push(abs);
+        format!("tok{}", issued.len())
+    });
+    assert_eq!(issued.len(), 3);
+    assert_eq!(issued[0], "https://cdn.example.com/stream/enc.key");
+    assert_eq!(issued[1], "https://cdn.example.com/stream/seg001.ts");
+    assert_eq!(issued[2], "https://cdn.example.com/seg002.ts");
+    assert!(rewritten.contains("URI=\"/api/source/media-proxy?t=tok1\""));
+    assert!(rewritten.contains("/api/source/media-proxy?t=tok2"));
+    assert!(rewritten.contains("/api/source/media-proxy?t=tok3"));
+
+    // SRT -> WebVTT
+    let srt = "1\r\n00:00:01,500 --> 00:00:04,250\r\nHello world!\r\n";
+    let vtt = to_webvtt(srt);
+    assert!(vtt.starts_with("WEBVTT"));
+    assert!(vtt.contains("00:00:01.500 --> 00:00:04.250"));
+
+    // ASS -> WebVTT
+    let ass = "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:00:02.50,0:00:05.00,Default,,0,0,0,,{\\i1}Sub line{\\i0}\\NSecond line\n";
+    let ass_vtt = to_webvtt(ass);
+    assert!(ass_vtt.starts_with("WEBVTT"));
+    assert!(ass_vtt.contains("00:00:02.500 --> 00:00:05.000"));
+    assert!(ass_vtt.contains("Sub line\nSecond line"));
+
+    // XSS protection on Content-Type
+    assert_eq!(safe_media_content_type(Some("text/html; charset=utf-8")), "application/octet-stream");
+    assert_eq!(safe_media_content_type(Some("video/mp4")), "video/mp4");
+}
+
+#[test]
+fn tracker_keys_env_oauth_and_release_estimates() {
+    use crate::{parity, trackers};
+
+    let dir = temp_dir("trackers-env");
+    std::fs::write(
+        dir.join("tracker-keys.env"),
+        "# comment\nANILIST_CLIENT_ID=\"12345\"\nANILIST_CLIENT_SECRET='secret-abc'\nMAL_CLIENT_ID=mal999\nIGNORED_VAR=evil\n",
+    )
+    .unwrap();
+    let keys = trackers::load_tracker_keys(&dir, 42100);
+    assert_eq!(keys.get("ANILIST_CLIENT_ID").map(String::as_str), Some("12345"));
+    assert_eq!(
+        keys.get("ANILIST_REDIRECT_URI").map(String::as_str),
+        Some("http://127.0.0.1:42100/api/trackers/anilist/callback")
+    );
+    assert!(!keys.contains_key("IGNORED_VAR"));
+
+    let avail = trackers::available_trackers(&dir, 42100);
+    let arr = avail.as_array().expect("trackers array");
+    assert_eq!(arr.len(), 8);
+    let al = arr.iter().find(|v| v["tracker"] == "ANILIST").unwrap();
+    assert_eq!(al["label"].as_str(), Some("AniList"));
+    assert_eq!(al["auth_kind"].as_str(), Some("oauth"));
+    assert_eq!(al["available"].as_bool(), Some(true));
+
+    let auth_url = trackers::build_authorize_url(&dir, 42100, "u1", "ANILIST").expect("auth url");
+    assert!(auth_url.contains("client_id=12345"));
+    assert!(auth_url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A42100%2Fapi%2Ftrackers%2Fanilist%2Fcallback"));
+
+    // Release cadence estimator (7-day weekly manga)
+    let day = 86_400_000i64;
+    let base = 1_700_000_000_000i64;
+    let chapters = vec![(1.0, base), (2.0, base + 7 * day), (3.0, base + 14 * day)];
+    let (interval, next_ms, _last) =
+        parity::estimate_release_from_dates(&chapters, base + 15 * day).expect("weekly estimate");
+    assert_eq!(interval, 7.0);
+    assert_eq!(next_ms, base + 21 * day);
+
+    // Source health tracker
+    let health = parity::SourceHealthTracker::new();
+    health.record_outcome("flamecomics", "browse", None);
+    let snap = health.snapshot();
+    assert_eq!(snap.len(), 1);
+    assert_eq!(snap[0]["sourceId"].as_str(), Some("flamecomics"));
+    assert!(snap[0]["browse"]["lastSuccessAt"].is_string());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn proma_engines_rust_host_lifecycle() {
+    let dir = temp_dir("proma-engines");
+    let http = reqwest::Client::new();
+    let mgr = crate::engines::EngineManager::new(dir.clone(), http);
+
+    let status = mgr.anime_engine_status().await;
+    assert_eq!(status["repository"].as_str(), Some("Zero0blanK/ProMa-Engines"));
+    let licenses = status["licenses"].as_array().expect("ProMa-Engines licenses array");
+    assert!(licenses.iter().any(|l| l["name"].as_str() == Some("ProMa-Engines")));
+    assert!(licenses.iter().any(|l| l["name"].as_str() == Some("Suwayomi-Server")));
+    assert!(licenses.iter().any(|l| l["name"].as_str() == Some("Aniyomi")));
+
+    // Verify new ProMa-Engines asset matching prefers `proma-engines-*` and falls back to legacy names.
+    let new_assets = vec![
+        serde_json::json!({ "name": "proma-engines-0.4.1.jar", "browser_download_url": "https://example.invalid/new.jar" }),
+        serde_json::json!({ "name": "proma-engines-libs.jar", "browser_download_url": "https://example.invalid/new-libs.jar" }),
+        serde_json::json!({ "name": "proma-engines-0.4.1-all.jar", "browser_download_url": "https://example.invalid/all.jar" }),
+    ];
+    assert_eq!(
+        crate::engines::find_proma_engine_jar_asset(&new_assets)
+            .and_then(|v| v["name"].as_str()),
+        Some("proma-engines-0.4.1.jar")
+    );
+    assert_eq!(
+        crate::engines::find_proma_libs_jar_asset(&new_assets)
+            .and_then(|v| v["name"].as_str()),
+        Some("proma-engines-libs.jar")
+    );
+    let legacy_assets = vec![
+        serde_json::json!({ "name": "projektmanga-anime-engine-0.4.0.jar", "browser_download_url": "https://example.invalid/old.jar" }),
+        serde_json::json!({ "name": "projektmanga-anime-engine-libs.jar", "browser_download_url": "https://example.invalid/old-libs.jar" }),
+    ];
+    assert_eq!(
+        crate::engines::find_proma_engine_jar_asset(&legacy_assets)
+            .and_then(|v| v["name"].as_str()),
+        Some("projektmanga-anime-engine-0.4.0.jar")
+    );
+    assert_eq!(
+        crate::engines::find_proma_libs_jar_asset(&legacy_assets)
+            .and_then(|v| v["name"].as_str()),
+        Some("projektmanga-anime-engine-libs.jar")
+    );
+
+    // If the sibling ProMa-Engines Rust binary is built locally and explicitly opted in,
+    // exercise full spawn + health + stop. Gated so default `cargo test` stays self-contained
+    // inside the workspace and never executes binaries outside the repo tree.
+    if status["runtime"].as_str() == Some("rust-proma-engines")
+        && std::env::var("PROJEKT_MANGA_RUN_EXTERNAL_ENGINE_TESTS").as_deref() == Ok("1")
+    {
+        let started = mgr.start_anime_engine().await.expect("start ProMa-Engines Rust host");
+        assert_eq!(started["state"].as_str(), Some("running"));
+        assert_eq!(started["runtime"].as_str(), Some("rust-proma-engines"));
+
+        // Verify both anime and manga source listings answer cleanly over Bearer auth with 0 MB Java!
+        let _anime_sources = mgr.list_anime_sources().await;
+        let _manga_sources = mgr.list_suwayomi_sources().await;
+
+        let stopped = mgr.stop_anime_engine().await;
+        assert_eq!(stopped["state"].as_str(), Some("stopped"));
+    }
+
+    mgr.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn proma_solver_settings_preserve_urls_and_validate_edge_cases() {
+    let dir = temp_dir("proma-solver");
+    let http = reqwest::Client::new();
+    let mgr = crate::engines::EngineManager::new(dir.clone(), http);
+
+    // Strip trailing /v1 and reject invalid schemes/credentials
+    assert_eq!(
+        crate::solver::normalize_solver_url("http://127.0.0.1:8191/v1/").unwrap(),
+        "http://127.0.0.1:8191"
+    );
+    assert!(crate::solver::normalize_solver_url("file:///etc/hosts").is_err());
+    assert!(crate::solver::normalize_solver_url("http://user:pw@127.0.0.1:8191").is_err());
+
+    // Configure Byparr -> persists URL & extends request timeout
+    let cfg = mgr
+        .solver
+        .update_settings(&serde_json::json!({
+            "provider": "byparr",
+            "byparr_url": "http://127.0.0.1:8192/v1",
+            "timeout_secs": 150,
+            "as_response_fallback": true,
+        }))
+        .await
+        .expect("save byparr config");
+    assert_eq!(cfg.provider, "byparr");
+    assert_eq!(cfg.byparr_url, "http://127.0.0.1:8192");
+    assert_eq!(cfg.timeout_secs, 150);
+    assert_eq!(mgr.solver.request_timeout(60), std::time::Duration::from_secs(175));
+
+    // Switch to external FlareSolverr with its own URL -> Byparr URL stays preserved!
+    let cfg2 = mgr
+        .solver
+        .update_settings(&serde_json::json!({
+            "provider": "flaresolverr",
+            "flare_solverr_mode": "external",
+            "flare_solverr_url": "http://127.0.0.1:8193/",
+        }))
+        .await
+        .expect("save external flaresolverr config");
+    assert_eq!(cfg2.provider, "flaresolverr");
+    assert_eq!(cfg2.flare_solverr_url, "http://127.0.0.1:8193");
+    assert_eq!(cfg2.byparr_url, "http://127.0.0.1:8192");
+
+    // Status payload includes cloudflareBypass block with both providers
+    let status = mgr.anime_engine_status().await;
+    assert_eq!(status["cloudflareBypass"]["provider"].as_str(), Some("flaresolverr"));
+    assert_eq!(
+        status["cloudflareBypass"]["byparrUrl"].as_str(),
+        Some("http://127.0.0.1:8192")
+    );
+    assert_eq!(
+        status["cloudflareBypass"]["flareSolverrUrl"].as_str(),
+        Some("http://127.0.0.1:8193")
+    );
+
+    // Turning off restores base timeout
+    mgr.solver
+        .update_settings(&serde_json::json!({ "provider": "off" }))
+        .await
+        .expect("disable solver");
+    assert_eq!(mgr.solver.request_timeout(60), std::time::Duration::from_secs(60));
+
+    mgr.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn index_pb_url_normalization_and_engine_db_standby_sources() {
+    // 1. Keiyoushi `index.pb`, GitHub `blob`/`raw`, and tachiyomi:// deep link normalization.
+    let keiyoushi_candidates = crate::extensions::repo_index_candidates(
+        "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+    );
+    assert_eq!(
+        keiyoushi_candidates,
+        vec![
+            "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json",
+            "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json",
+        ]
+    );
+    assert_eq!(
+        crate::extensions::normalize_repo_url(
+            "tachiyomi://add-repo?url=https://github.com/yuzono/anime-repo/blob/repo/index.min.json"
+        ),
+        "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
+    );
+
+    // 1b. Keiyoushi v2 object index (`extensionList.extensions`) parses to Mihon APK entries with explicit URLs.
+    let v2_sample = serde_json::json!({
+        "name": "Keiyoushi",
+        "badgeLabel": "KEI",
+        "contact": { "website": "https://keiyoushi.github.io" },
+        "extensionList": {
+            "extensions": [
+                {
+                    "name": "AchyManga",
+                    "packageName": "eu.kanade.tachiyomi.extension.all.achymanga",
+                    "versionName": "1.6.1",
+                    "contentWarning": "CONTENT_WARNING_SAFE",
+                    "resources": {
+                        "apkUrl": "https://github.com/keiyoushi/extensions/releases/download/tag/tachiyomi-all.achymanga-v1.6.1.apk",
+                        "iconUrl": "https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/icon.png"
+                    },
+                    "sources": [
+                        { "id": "1", "name": "AchyManga", "language": "es" },
+                        { "id": "2", "name": "AchyManga", "language": "en" }
+                    ]
+                }
+            ]
+        }
+    });
+    let parsed_v2 = crate::extensions::parse_v2_apk_repository(
+        &v2_sample,
+        "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json",
+    )
+    .expect("parse Keiyoushi v2 index.json");
+    assert_eq!(parsed_v2.format, "mihon");
+    assert_eq!(parsed_v2.name.as_deref(), Some("Keiyoushi"));
+    assert_eq!(parsed_v2.badge_label.as_deref(), Some("KEI"));
+    assert_eq!(parsed_v2.apks.len(), 1);
+    assert_eq!(parsed_v2.apks[0]["pkg"].as_str(), Some("eu.kanade.tachiyomi.extension.all.achymanga"));
+    assert_eq!(parsed_v2.apks[0]["lang"].as_str(), Some("all"));
+    assert_eq!(
+        parsed_v2.apks[0]["apk_url"].as_str(),
+        Some("https://github.com/keiyoushi/extensions/releases/download/tag/tachiyomi-all.achymanga-v1.6.1.apk")
+    );
+    assert_eq!(
+        crate::extensions::resolve_apk_icon_url(
+            "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json",
+            &parsed_v2.apks[0],
+            "eu.kanade.tachiyomi.extension.all.achymanga"
+        )
+        .as_deref(),
+        Some("https://cdn.jsdelivr.net/gh/keiyoushi/extensions-source@main/icon.png")
+    );
+
+    // 2. Seed a ProMa-Engines SQLite `data/engine.db` with 1 anime & 1 manga extension while
+    //    ProMa-Engines is STOPPED (standby). Discover must still return both with proper `provider`!
+    let dir = temp_dir("standby-sources");
+    let eng_data = dir.join("anime-engine").join("data");
+    std::fs::create_dir_all(&eng_data).unwrap();
+    {
+        let conn = rusqlite::Connection::open(eng_data.join("engine.db")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE extensions (
+                kind TEXT NOT NULL, pkg TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+                lib TEXT, class_name TEXT NOT NULL, nsfw INTEGER NOT NULL DEFAULT 0,
+                has_icon INTEGER NOT NULL DEFAULT 0, installed_at INTEGER NOT NULL,
+                PRIMARY KEY (kind, pkg)
+             );
+             CREATE TABLE sources (
+                kind TEXT NOT NULL, source_id TEXT NOT NULL, pkg TEXT NOT NULL,
+                class_name TEXT NOT NULL, name TEXT NOT NULL, lang TEXT NOT NULL,
+                base_url TEXT NOT NULL DEFAULT '', supports_latest INTEGER NOT NULL DEFAULT 1,
+                is_configurable INTEGER NOT NULL DEFAULT 0, supports_related INTEGER NOT NULL DEFAULT 0,
+                supports_url_resolve INTEGER NOT NULL DEFAULT 0, has_icon INTEGER NOT NULL DEFAULT 0,
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                PRIMARY KEY (kind, source_id)
+             );
+             INSERT INTO extensions VALUES ('anime', 'eu.kanade.tachiyomi.animeextension.en.hianime', 'HiAnime', '14.5', '16', 'eu.HiAnime', 0, 1, 1);
+             INSERT INTO sources VALUES ('anime', '9001', 'eu.kanade.tachiyomi.animeextension.en.hianime', 'eu.HiAnime', 'HiAnime', 'en', 'https://hianime.to', 1, 0, 0, 0, 1, '{}');
+             INSERT INTO extensions VALUES ('manga', 'eu.kanade.tachiyomi.extension.en.mangadex', 'MangaDex', '1.4.200', '1.4', 'eu.MangaDex', 0, 1, 1);
+             INSERT INTO sources VALUES ('manga', '2499283573021220255', 'eu.kanade.tachiyomi.extension.en.mangadex', 'eu.MangaDex', 'MangaDex', 'en', 'https://mangadex.org', 1, 0, 0, 0, 1, '{}');",
+        )
+        .unwrap();
+    }
+
+    let mgr = crate::engines::EngineManager::new(dir.clone(), reqwest::Client::new());
+    let anime_sources = mgr.list_anime_sources().await;
+    assert_eq!(anime_sources.len(), 1);
+    assert_eq!(anime_sources[0]["id"].as_str(), Some("aniyomi-9001"));
+    assert_eq!(anime_sources[0]["provider"].as_str(), Some("anime-engine"));
+    assert_eq!(anime_sources[0]["kind"].as_str(), Some("anime"));
+    assert_eq!(anime_sources[0]["name"].as_str(), Some("HiAnime"));
+
+    let manga_sources = mgr.list_suwayomi_sources().await;
+    assert_eq!(manga_sources.len(), 1);
+    assert_eq!(manga_sources[0]["id"].as_str(), Some("suwayomi-2499283573021220255"));
+    assert_eq!(manga_sources[0]["provider"].as_str(), Some("suwayomi"));
+    assert_eq!(manga_sources[0]["kind"].as_str(), Some("manga"));
+    assert_eq!(manga_sources[0]["name"].as_str(), Some("MangaDex"));
+
+    // 3. Verify `aniyomi-*` rows always infer `kind = "anime"` on insert AND repair legacy rows on migrate.
+    let db_path = dir.join("kind-check.db");
+    {
+        let conn = db::open_db(&db_path).expect("open db");
+        crate::migrations::ensure_schema(&conn).expect("schema");
+        let (created, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({
+                "source": "aniyomi-9001",
+                "slug": "frieren",
+                "title": "Frieren",
+                "in_library": false
+            }),
+        )
+        .expect("insert anime without explicit kind");
+        assert_eq!(created["kind"].as_str(), Some("anime"));
+
+        // Simulate a legacy row stuck as `kind = 'manga'` and confirm ensure_schema repairs it.
+        conn.execute(
+            "UPDATE mangas SET kind = 'manga' WHERE source = 'aniyomi-9001'",
+            [],
+        )
+        .unwrap();
+        crate::migrations::ensure_schema(&conn).expect("repair schema");
+        let fixed_kind: String = conn
+            .query_row(
+                "SELECT kind FROM mangas WHERE source = 'aniyomi-9001'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fixed_kind, "anime");
+    }
+
+    mgr.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[ignore = "live network check against GitHub Keiyoushi & Yuzono repos"]
+async fn live_keiyoushi_and_yuzono_end_to_end() {
+    let dir = temp_dir("live-ext-e2e");
+    let db_path = dir.join("projektmanga.db");
+    {
+        let conn = db::open_db(&db_path).expect("open db");
+        crate::migrations::ensure_schema(&conn).expect("ensure schema");
+    }
+    let http = reqwest::Client::builder()
+        .user_agent("ProjektManga/2.0")
+        .build()
+        .unwrap();
+    let mgr = crate::engines::EngineManager::new(dir.clone(), http.clone());
+
+    // 1. Add Keiyoushi via the exact `index.pb` URL the user pasted
+    let kei = crate::extensions::add_repository(
+        &http,
+        &db_path,
+        "https://github.com/keiyoushi/extensions/raw/repo/index.pb",
+        None,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::extensions::AddRepoError::Duplicate(m)
+        | crate::extensions::AddRepoError::Invalid(m)
+        | crate::extensions::AddRepoError::Upstream(m) => m,
+    })
+    .expect("add Keiyoushi index.pb");
+    assert_eq!(kei["format"].as_str(), Some("mihon"));
+    assert_eq!(kei["name"].as_str(), Some("Keiyoushi"));
+    assert_eq!(
+        kei["url"].as_str(),
+        Some("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.json")
+    );
+
+    // 2. Add Yuzono anime repo
+    let yuz = crate::extensions::add_repository(
+        &http,
+        &db_path,
+        "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json",
+        None,
+    )
+    .await
+    .map_err(|e| match e {
+        crate::extensions::AddRepoError::Duplicate(m)
+        | crate::extensions::AddRepoError::Invalid(m)
+        | crate::extensions::AddRepoError::Upstream(m) => m,
+    })
+    .expect("add Yuzono anime repo");
+    assert_eq!(yuz["format"].as_str(), Some("aniyomi"));
+
+    // 3. List both catalogs through EngineManager (the exact functions called by /api/suwayomi/extensions & /api/extensions/anime)
+    let manga_exts = mgr.list_suwayomi_extensions(&db_path).await;
+    assert!(manga_exts.len() > 500, "expected Keiyoushi manga catalog > 500, got {}", manga_exts.len());
+    assert!(manga_exts[0]["icon_url"].as_str().is_some_and(|u| u.starts_with("https://")));
+
+    let anime_payload = mgr.list_anime_extensions(&db_path).await;
+    let anime_avail = anime_payload["available"].as_array().expect("available array");
+    assert!(anime_avail.len() > 100, "expected Yuzono anime catalog > 100, got {}", anime_avail.len());
+
+    println!(
+        "LIVE E2E OK: Keiyoushi={} manga extensions, Yuzono={} anime extensions",
+        manga_exts.len(),
+        anime_avail.len()
+    );
+
+    mgr.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn audit_parity_user_scoping_crypto_configs_and_backups() {
+    use crate::{auth, backup, crypto, engines, migrations, parity, torrents, trackers};
+
+    let dir = temp_dir("audit-parity");
+    let db_path = dir.join("shared.db");
+    {
+        let conn = db::open_db(&db_path).expect("open db");
+        migrations::ensure_schema(&conn).expect("schema");
+    }
+
+    // 1. Node-compatible `iv:tag:ct` encryption + round-trip
+    let enc = crypto::encrypt_secret(&dir, "my-secret-value").expect("encrypt");
+    assert_eq!(enc.split(':').count(), 3, "expected Node iv:tag:ct format, got {enc}");
+    assert_eq!(
+        crypto::decrypt_secret(&dir, &enc).expect("decrypt"),
+        "my-secret-value"
+    );
+
+    // 2. Anonymous library data is claimed by the first real account on registration
+    {
+        let conn = db::open_db(&db_path).expect("open");
+        let (m, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({
+                "source": "mangadex",
+                "slug": "anon-claimed-manga",
+                "title": "Claimed Title",
+                "in_library": true
+            }),
+        )
+        .expect("insert anon manga");
+        let mid = m["id"].as_str().unwrap();
+        let cat = db::add_category(&conn, "Favorites", "manga").expect("anon cat");
+        db::set_category_membership(&conn, cat["id"].as_str().unwrap(), mid, true).expect("cat member");
+        db::upsert_library_state(&conn, mid, &json!({ "status": "READING", "score": 9 })).expect("lib state");
+    }
+
+    // Unsigned-in tracker owner must fail (never create synthetic local-desktop-user)
+    assert!(trackers::resolve_tracker_owner(&db_path, None).is_err());
+
+    let (user1, _tok1) = auth::register(
+        &db_path,
+        &json!({ "email": "first@example.com", "password": "password123", "display_name": "First" }),
+        None,
+    )
+    .expect("register first");
+    let uid1 = user1["id"].as_str().unwrap();
+
+    // First user sees the claimed manga, category, and library state; a second user starts empty
+    let (user2, _tok2) = auth::register(
+        &db_path,
+        &json!({ "email": "second@example.com", "password": "password123", "display_name": "Second" }),
+        None,
+    )
+    .expect("register second");
+    let uid2 = user2["id"].as_str().unwrap();
+
+    {
+        let conn = db::open_db(&db_path).expect("open");
+        let (list1, total1) =
+            db::list_library_mangas_for_user(&conn, Some(uid1), None, None, 50, 0).expect("list u1");
+        assert_eq!(total1, 1);
+        assert_eq!(list1[0]["slug"].as_str(), Some("anon-claimed-manga"));
+        let cats1 = db::list_categories_for_user(&conn, Some(uid1), None).expect("cats u1");
+        assert_eq!(cats1.len(), 1);
+        let states1 = db::get_library_states_for_user(&conn, Some(uid1)).expect("states u1");
+        assert_eq!(states1.len(), 1);
+
+        let (list2, total2) =
+            db::list_library_mangas_for_user(&conn, Some(uid2), None, None, 50, 0).expect("list u2");
+        assert_eq!(total2, 0);
+        assert!(list2.is_empty());
+
+        // User 2 adds their own manga without leaking into User 1
+        db::add_or_upsert_manga_for_user(
+            &conn,
+            &json!({
+                "source": "mangadex",
+                "slug": "u2-only",
+                "title": "User 2 Manga",
+                "in_library": true
+            }),
+            Some(uid2),
+        )
+        .expect("u2 add");
+        let (_, total1_after) =
+            db::list_library_mangas_for_user(&conn, Some(uid1), None, None, 50, 0).expect("list u1 after");
+        let (_, total2_after) =
+            db::list_library_mangas_for_user(&conn, Some(uid2), None, None, 50, 0).expect("list u2 after");
+        assert_eq!(total1_after, 1);
+        assert_eq!(total2_after, 1);
+    }
+
+    // 3. Sync pull returns real library + category data for uid1
+    let pulled = auth::sync_pull(&db_path, uid1, None).expect("sync pull");
+    assert_eq!(pulled["library"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(pulled["categories"].as_array().map(|a| a.len()), Some(1));
+
+    // 4. Suwayomi `suwayomi.json` built-in mode + encrypted password
+    let http = reqwest::Client::new();
+    let eng = engines::EngineManager::new(dir.clone(), http);
+    let mut suw = eng.load_suwayomi_settings();
+    suw.mode = "built-in".to_string();
+    suw.username = Some("admin".to_string());
+    suw.password = Some("s3cr3t!".to_string());
+    eng.save_suwayomi_settings(&suw);
+    let suw_raw = std::fs::read_to_string(dir.join("suwayomi.json")).expect("suwayomi.json exists");
+    assert!(!suw_raw.contains("s3cr3t!"), "password must be encrypted on disk");
+    assert!(suw_raw.contains("password_encrypted"));
+    assert!(eng.active_suwayomi_endpoint().is_some(), "built-in mode must resolve active endpoint");
+    let suw_reloaded = eng.load_suwayomi_settings();
+    assert_eq!(suw_reloaded.mode, "built-in");
+    assert_eq!(suw_reloaded.password.as_deref(), Some("s3cr3t!"));
+
+    // 5. Encrypted Node-compatible torrent settings & indexers
+    torrents::save_settings(
+        &dir,
+        &torrents::TorrentSettings {
+            enabled: true,
+            engine_url: "http://127.0.0.1:8090".to_string(),
+            username: Some("torr".to_string()),
+            password: Some("torr-pw".to_string()),
+            allow_local_indexers: true,
+        },
+    );
+    let torr_raw = std::fs::read_to_string(dir.join("torrent-settings.json")).expect("torrent-settings.json");
+    assert!(torr_raw.contains("torrserver_url"));
+    assert!(torr_raw.contains("password_encrypted"));
+    assert!(!torr_raw.contains("torr-pw"));
+    let torr_loaded = torrents::load_settings(&dir);
+    assert_eq!(torr_loaded.password.as_deref(), Some("torr-pw"));
+    assert!(torr_loaded.allow_local_indexers);
+
+    let idx = torrents::create_indexer(
+        &dir,
+        &json!({ "name": "Nyaa", "url": "https://nyaa.example/api", "api_key": "idx-secret" }),
+    )
+    .expect("create indexer");
+    let idx_raw = std::fs::read_to_string(dir.join("torrent-indexers.json")).expect("torrent-indexers.json");
+    assert!(idx_raw.contains("api_key_encrypted"));
+    assert!(!idx_raw.contains("idx-secret"));
+    let idx_pub = torrents::public_indexer(&idx);
+    assert_eq!(idx_pub["has_api_key"].as_bool(), Some(true));
+    assert!(idx_pub.get("api_key").is_none());
+
+    // 6. Owner-scoped backups with `size` + `sizeBytes` + pruning
+    let b1 = backup::create_backup_now_for_owner(&db_path, &dir, Some(uid1)).expect("backup u1");
+    assert!(b1["size"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(b1["size"], b1["sizeBytes"]);
+    assert!(b1["name"].as_str().unwrap().starts_with("projektmanga-"));
+    let files_u1 = backup::list_backup_files_for_owner(&dir, uid1);
+    let files_u2 = backup::list_backup_files_for_owner(&dir, uid2);
+    assert_eq!(files_u1.len(), 1);
+    assert!(files_u2.is_empty());
+
+    // 7. Live diagnostics + scraper summary
+    let tracker = parity::SourceHealthTracker::new();
+    tracker.record_outcome("mangadex", "browse", Some("RATE_LIMITED"));
+    tracker.record_outcome("mangaplus", "browse", None);
+    let summary = tracker.scraper_summary();
+    assert_eq!(summary["proxy"]["totalProxies"].as_u64(), Some(2));
+    assert_eq!(summary["proxy"]["healthyProxies"].as_u64(), Some(1));
+    assert_eq!(summary["recentBans"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(tracker.diagnostics_snapshot().len(), 1);
+
+    eng.shutdown_all().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
