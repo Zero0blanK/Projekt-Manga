@@ -601,6 +601,41 @@ fn find_anime_jars(dir: &Path) -> Option<(PathBuf, Option<PathBuf>, String, Opti
     None
 }
 
+fn strip_java_stack_trace(raw: &str) -> &str {
+    // Java stack traces begin with whitespace (`\n`, `\r`, `\t`, or space) followed by `at `
+    // and a qualified frame (`pkg.Class.method(`). Cut before the first such frame.
+    let bytes = raw.as_bytes();
+    for (idx, _) in raw.match_indices("at ") {
+        if idx == 0 || !bytes[idx - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let rest = &raw[idx + 3..];
+        let token = rest.split_whitespace().next().unwrap_or("");
+        if token.contains('.') && token.contains('(') {
+            return raw[..idx].trim_end();
+        }
+    }
+    raw
+}
+
+fn strip_exception_class_prefix(line: &str) -> &str {
+    // Strip leading package-qualified exception class names like `java.lang.Exception: `.
+    let trimmed = line.trim();
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        let cls = prefix.trim();
+        let looks_like_fqcn = cls.contains('.')
+            && !cls.contains(' ')
+            && cls
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'$' | b'_'))
+            && (cls.ends_with("Exception") || cls.ends_with("Error"));
+        if looks_like_fqcn {
+            return rest.trim();
+        }
+    }
+    trimmed
+}
+
 fn extract_suwayomi_graphql_error(data: &Value) -> Option<String> {
     let errors = data.get("errors")?.as_array()?;
     let raw = errors
@@ -620,8 +655,8 @@ fn extract_suwayomi_graphql_error(data: &Value) -> Option<String> {
                 .to_string(),
         );
     }
-    // Strip Java stack traces and GraphQL wrapper prefixes for a clean reader-facing message.
-    let head = raw.split(" at ").next().unwrap_or(raw).trim();
+    // Strip Java stack traces, GraphQL wrapper prefixes, and repeated exception lines.
+    let head = strip_java_stack_trace(raw).trim();
     let stripped = if let Some(rest) = head.strip_prefix("Exception while fetching data") {
         rest.split_once(':')
             .map(|(_, tail)| tail.trim())
@@ -629,15 +664,14 @@ fn extract_suwayomi_graphql_error(data: &Value) -> Option<String> {
     } else {
         head
     };
-    let clean: String = stripped
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(300)
-        .collect();
+    let mut seen_lines = Vec::<&str>::new();
+    for raw_line in stripped.lines() {
+        let line = strip_exception_class_prefix(raw_line);
+        if !line.is_empty() && !seen_lines.contains(&line) {
+            seen_lines.push(line);
+        }
+    }
+    let clean: String = seen_lines.join(" ").chars().take(300).collect();
     if clean.is_empty() {
         Some("Suwayomi request failed".to_string())
     } else {
@@ -4969,5 +5003,16 @@ mod suwayomi_endpoint_tests {
 
         let ok = json!({ "data": { "fetchSourceManga": { "mangas": [] } } });
         assert!(extract_suwayomi_graphql_error(&ok).is_none());
+
+        let stacked = json!({
+            "data": null,
+            "errors": [{
+                "message": "Exception while fetching data (/fetchSourceManga) : Couldn't read the site's key, try again later\njava.lang.Exception: Couldn't read the site's key, try again later\n\tat eu.kanade.tachiyomi.a.a.a.aW.a(Unknown Source)\n\tat kotlin.coroutines.jvm.internal.BaseContinuationImpl.resumeWith(ContinuationImpl.kt:34)"
+            }]
+        });
+        assert_eq!(
+            extract_suwayomi_graphql_error(&stacked).as_deref(),
+            Some("Suwayomi: Couldn't read the site's key, try again later")
+        );
     }
 }
