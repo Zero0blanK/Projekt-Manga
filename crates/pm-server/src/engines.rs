@@ -5,13 +5,13 @@
 //! lazy-boot standby (0 MB RAM when idle), 10-minute idle auto-sleep, and unlimited-duration streaming
 //! downloads with cancellation support.
 
-use crate::{crypto, db, downloads, extensions, ssrf};
+use crate::{crypto, db, downloads, engine_filters, extensions, ssrf};
 use base64::Engine as _;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +23,7 @@ use tokio::sync::{watch, Mutex};
 
 const SUWAYOMI_PORT: u16 = 4567;
 const IDLE_SLEEP_SECS: u64 = 600;
+const FILTERS_CACHE_TTL_SECS: u64 = 600;
 const DEFAULT_SUWAYOMI_MEMORY_MB: u32 = 512;
 const MIN_SUWAYOMI_MEMORY_MB: u32 = 256;
 const MAX_SUWAYOMI_MEMORY_MB: u32 = 8192;
@@ -328,6 +329,7 @@ pub struct EngineManager {
     download_http: reqwest::Client,
     suwayomi: Arc<Mutex<ManagedProc>>,
     anime: Arc<Mutex<ManagedProc>>,
+    filter_cache: Arc<std::sync::Mutex<HashMap<String, (Instant, Vec<engine_filters::RawFilter>)>>>,
     pub solver: crate::solver::ProMaSolverManager,
 }
 
@@ -1015,6 +1017,7 @@ impl EngineManager {
             download_http,
             suwayomi: Arc::new(Mutex::new(ManagedProc::new(suw_installed))),
             anime: Arc::new(Mutex::new(ManagedProc::new(ani_installed))),
+            filter_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             solver,
         };
 
@@ -1169,6 +1172,32 @@ impl EngineManager {
             if let Ok(raw) = serde_json::to_string_pretty(&rec) {
                 let _ = std::fs::write(&eng_path, raw);
             }
+        }
+        self.clear_filter_cache();
+    }
+
+    pub fn clear_filter_cache(&self) {
+        if let Ok(mut cache) = self.filter_cache.lock() {
+            cache.clear();
+        }
+    }
+
+    fn cached_raw_filters(&self, key: &str) -> Option<Vec<engine_filters::RawFilter>> {
+        let mut cache = self.filter_cache.lock().ok()?;
+        let (at, list) = cache.get(key)?;
+        if at.elapsed() < Duration::from_secs(FILTERS_CACHE_TTL_SECS) {
+            return Some(list.clone());
+        }
+        cache.remove(key);
+        None
+    }
+
+    fn store_raw_filters(&self, key: String, filters: Vec<engine_filters::RawFilter>) {
+        if let Ok(mut cache) = self.filter_cache.lock() {
+            if cache.len() >= 256 {
+                cache.clear();
+            }
+            cache.insert(key, (Instant::now(), filters));
         }
     }
 
@@ -1561,6 +1590,7 @@ impl EngineManager {
             self.solver.stop_managed_flaresolverr().await;
         }
         let installed = self.managed_installed(engine);
+        self.clear_filter_cache();
         let mut state = proc.lock().await;
         state.stops_in_progress = state.stops_in_progress.saturating_sub(1);
         if state.startup.is_none() && state.cancel_download.is_none() {
@@ -2405,6 +2435,7 @@ impl EngineManager {
             }
             Err(err) => return Err(err),
         };
+        self.clear_filter_cache();
 
         Ok(json!({
             "pkg_name": pkg_name,
@@ -3168,7 +3199,7 @@ impl EngineManager {
             .ok_or_else(|| format!("The repository has no package {pkg}"))?;
         let apk_url = extensions::resolve_apk_download_url(&repo_url, &entry).await?;
 
-        match self.post_anime_extension(&base, &token, &apk_url, pkg).await {
+        let res = match self.post_anime_extension(&base, &token, &apk_url, pkg).await {
             Ok(v) => Ok(v),
             Err(err) if is_windows_file_lock_err(&err) => {
                 // Windows locks loaded extension JARs inside the JVM; stop engine, clear the old JAR,
@@ -3180,7 +3211,11 @@ impl EngineManager {
                     .await
             }
             Err(err) => Err(err),
+        };
+        if res.is_ok() {
+            self.clear_filter_cache();
         }
+        res
     }
 
     pub async fn remove_anime_extension(&self, pkg: &str) -> Result<(), String> {
@@ -3196,6 +3231,7 @@ impl EngineManager {
             .await
             .map_err(|e| format!("Remove anime extension failed: {e}"))?;
         if resp.status().is_success() {
+            self.clear_filter_cache();
             return Ok(());
         }
         let status_code = resp.status().as_u16();
@@ -3307,32 +3343,94 @@ impl EngineManager {
         out
     }
 
+    async fn fetch_anime_raw_filters(&self, raw_id: &str) -> Result<Vec<engine_filters::RawFilter>, String> {
+        let cache_key = format!("anime:{raw_id}");
+        if let Some(cached) = self.cached_raw_filters(&cache_key) {
+            return Ok(cached);
+        }
+        let (base, token) = self.ensure_anime_engine_connection().await?;
+        let url = format!("{base}/sources/{}/filters", urlencoding_seg(raw_id));
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(&token)
+            .timeout(self.solver.request_timeout(30))
+            .send()
+            .await
+            .map_err(|e| format!("Anime engine filters request failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            self.store_raw_filters(cache_key, Vec::new());
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Anime engine filters answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let raw_json: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        let parsed = engine_filters::parse_raw_filters(&raw_json);
+        self.store_raw_filters(cache_key, parsed.clone());
+        Ok(parsed)
+    }
+
+    pub async fn anime_source_filters(&self, raw_id: &str) -> Result<Value, String> {
+        let raw = self.fetch_anime_raw_filters(raw_id).await?;
+        Ok(Value::Array(engine_filters::to_manga_filters(&raw)))
+    }
+
     pub async fn anime_source_page(
         &self,
         raw_id: &str,
         mode: &str, // "popular" | "latest" | "search"
         query: Option<&str>,
         cursor: Option<&str>,
+        filters: Option<&Value>,
     ) -> Result<Value, String> {
         let (base, token) = self.ensure_anime_engine_connection().await?;
         let page: u32 = cursor.and_then(|c| c.parse().ok()).filter(|&n| n >= 1).unwrap_or(1);
-        let url = match mode {
-            "search" => format!(
-                "{base}/sources/{}/search?q={}&page={page}",
-                urlencoding_seg(raw_id),
-                urlencoding_seg(query.unwrap_or(""))
-            ),
-            "latest" => format!("{base}/sources/{}/latest?page={page}", urlencoding_seg(raw_id)),
-            _ => format!("{base}/sources/{}/popular?page={page}", urlencoding_seg(raw_id)),
+
+        let changes = if engine_filters::has_active_filters(filters) {
+            let raw = self.fetch_anime_raw_filters(raw_id).await?;
+            engine_filters::to_filter_changes(&raw, filters.unwrap_or(&Value::Null))
+        } else {
+            Vec::new()
         };
-        let resp = self
-            .http
-            .get(&url)
-            .bearer_auth(&token)
-            .timeout(self.solver.request_timeout(60))
-            .send()
-            .await
-            .map_err(|e| format!("Anime engine request failed: {e}"))?;
+
+        let resp = if !changes.is_empty() {
+            let url = format!(
+                "{base}/sources/{}/search?page={page}",
+                urlencoding_seg(raw_id)
+            );
+            self.http
+                .post(&url)
+                .bearer_auth(&token)
+                .timeout(self.solver.request_timeout(60))
+                .json(&json!({
+                    "query": query.unwrap_or("").trim(),
+                    "filters": changes,
+                }))
+                .send()
+                .await
+                .map_err(|e| format!("Anime engine filtered search failed: {e}"))?
+        } else {
+            let url = match mode {
+                "search" => format!(
+                    "{base}/sources/{}/search?q={}&page={page}",
+                    urlencoding_seg(raw_id),
+                    urlencoding_seg(query.unwrap_or(""))
+                ),
+                "latest" => format!("{base}/sources/{}/latest?page={page}", urlencoding_seg(raw_id)),
+                _ => format!("{base}/sources/{}/popular?page={page}", urlencoding_seg(raw_id)),
+            };
+            self.http
+                .get(&url)
+                .bearer_auth(&token)
+                .timeout(self.solver.request_timeout(60))
+                .send()
+                .await
+                .map_err(|e| format!("Anime engine request failed: {e}"))?
+        };
         if !resp.status().is_success() {
             return Err(format!("Anime engine answered HTTP {}", resp.status().as_u16()));
         }
@@ -3684,40 +3782,158 @@ impl EngineManager {
             .unwrap_or_default()
     }
 
+    async fn fetch_proma_manga_raw_filters(
+        &self,
+        base: &str,
+        token: &str,
+        raw_id: &str,
+    ) -> Result<Vec<engine_filters::RawFilter>, String> {
+        let cache_key = format!("proma-manga:{raw_id}");
+        if let Some(cached) = self.cached_raw_filters(&cache_key) {
+            return Ok(cached);
+        }
+        let url = format!("{base}/manga/sources/{}/filters", urlencoding_seg(raw_id));
+        let resp = self
+            .http
+            .get(&url)
+            .bearer_auth(token)
+            .timeout(self.solver.request_timeout(30))
+            .send()
+            .await
+            .map_err(|e| format!("ProMa-Engines manga filters request failed: {e}"))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            self.store_raw_filters(cache_key, Vec::new());
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(format!(
+                "ProMa-Engines manga filters answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let raw_json: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        let parsed = engine_filters::parse_raw_filters(&raw_json);
+        self.store_raw_filters(cache_key, parsed.clone());
+        Ok(parsed)
+    }
+
+    async fn fetch_suwayomi_graphql_raw_filters(
+        &self,
+        base: &str,
+        user: Option<&str>,
+        pass: Option<&str>,
+        raw_id: &str,
+    ) -> Result<Vec<engine_filters::RawFilter>, String> {
+        let cache_key = format!("suwayomi:{raw_id}");
+        if let Some(cached) = self.cached_raw_filters(&cache_key) {
+            return Ok(cached);
+        }
+        let mut req = self
+            .http
+            .post(format!("{base}/api/graphql"))
+            .timeout(Duration::from_secs(30))
+            .json(&json!({
+                "query": engine_filters::SUWAYOMI_FILTERS_QUERY,
+                "variables": { "id": raw_id },
+            }));
+        if let (Some(u), Some(p)) = (user, pass) {
+            req = req.basic_auth(u, Some(p));
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| format!("Suwayomi filters request failed: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "Suwayomi filters answered HTTP {}",
+                resp.status().as_u16()
+            ));
+        }
+        let data: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if data.pointer("/data/source").is_none_or(|v| v.is_null()) {
+            return Err("Suwayomi no longer has this source".to_string());
+        }
+        let raw_val = data
+            .pointer("/data/source/filters")
+            .cloned()
+            .unwrap_or_else(|| Value::Array(Vec::new()));
+        let parsed = engine_filters::parse_raw_filters(&raw_val);
+        self.store_raw_filters(cache_key, parsed.clone());
+        Ok(parsed)
+    }
+
+    pub async fn suwayomi_source_filters(&self, raw_id: &str) -> Result<Value, String> {
+        if let Some((base, token)) = self.proma_manga_connection().await {
+            let raw = self.fetch_proma_manga_raw_filters(&base, &token, raw_id).await?;
+            return Ok(Value::Array(engine_filters::to_manga_filters(&raw)));
+        }
+        let (base, user, pass) = self.ensure_suwayomi_endpoint().await?;
+        let raw = self
+            .fetch_suwayomi_graphql_raw_filters(&base, user.as_deref(), pass.as_deref(), raw_id)
+            .await?;
+        Ok(Value::Array(engine_filters::to_manga_filters(&raw)))
+    }
+
     pub async fn suwayomi_source_browse(
         &self,
         raw_id: &str,
         mode: &str, // "POPULAR" | "LATEST" | "SEARCH"
         query: Option<&str>,
         cursor: Option<&str>,
+        filters: Option<&Value>,
     ) -> Result<Value, String> {
         let page: u32 = cursor.and_then(|c| c.parse().ok()).filter(|&n| n >= 1).unwrap_or(1);
+        let has_filters = engine_filters::has_active_filters(filters);
 
         // Unified ProMa-Engines Rust host path (replaces Suwayomi-Server JVM!).
         if let Some((base, token)) = self.proma_manga_connection().await {
-            let url = match mode {
-                "SEARCH" => format!(
-                    "{base}/manga/sources/{}/search?q={}&page={page}",
-                    urlencoding_seg(raw_id),
-                    urlencoding_seg(query.unwrap_or(""))
-                ),
-                "LATEST" => format!(
-                    "{base}/manga/sources/{}/latest?page={page}",
-                    urlencoding_seg(raw_id)
-                ),
-                _ => format!(
-                    "{base}/manga/sources/{}/popular?page={page}",
-                    urlencoding_seg(raw_id)
-                ),
+            let changes = if has_filters {
+                let raw = self.fetch_proma_manga_raw_filters(&base, &token, raw_id).await?;
+                engine_filters::to_filter_changes(&raw, filters.unwrap_or(&Value::Null))
+            } else {
+                Vec::new()
             };
-            let resp = self
-                .http
-                .get(&url)
-                .bearer_auth(&token)
-                .timeout(self.solver.request_timeout(60))
-                .send()
-                .await
-                .map_err(|e| format!("ProMa-Engines manga browse failed: {e}"))?;
+
+            let resp = if !changes.is_empty() {
+                let url = format!(
+                    "{base}/manga/sources/{}/search?page={page}",
+                    urlencoding_seg(raw_id)
+                );
+                self.http
+                    .post(&url)
+                    .bearer_auth(&token)
+                    .timeout(self.solver.request_timeout(60))
+                    .json(&json!({
+                        "query": query.unwrap_or("").trim(),
+                        "filters": changes,
+                    }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("ProMa-Engines manga filtered search failed: {e}"))?
+            } else {
+                let url = match mode {
+                    "SEARCH" => format!(
+                        "{base}/manga/sources/{}/search?q={}&page={page}",
+                        urlencoding_seg(raw_id),
+                        urlencoding_seg(query.unwrap_or(""))
+                    ),
+                    "LATEST" => format!(
+                        "{base}/manga/sources/{}/latest?page={page}",
+                        urlencoding_seg(raw_id)
+                    ),
+                    _ => format!(
+                        "{base}/manga/sources/{}/popular?page={page}",
+                        urlencoding_seg(raw_id)
+                    ),
+                };
+                self.http
+                    .get(&url)
+                    .bearer_auth(&token)
+                    .timeout(self.solver.request_timeout(60))
+                    .send()
+                    .await
+                    .map_err(|e| format!("ProMa-Engines manga browse failed: {e}"))?
+            };
             if !resp.status().is_success() {
                 return Err(format!("ProMa-Engines answered HTTP {}", resp.status().as_u16()));
             }
@@ -3756,13 +3972,30 @@ impl EngineManager {
         }
 
         let (base, user, pass) = self.ensure_suwayomi_endpoint().await?;
+        let changes = if has_filters {
+            let raw = self
+                .fetch_suwayomi_graphql_raw_filters(&base, user.as_deref(), pass.as_deref(), raw_id)
+                .await?;
+            engine_filters::to_filter_changes(&raw, filters.unwrap_or(&Value::Null))
+        } else {
+            Vec::new()
+        };
+        // Suwayomi's sources apply filters to SEARCH only, so a filtered browse is a blank search.
+        let effective_mode = if !changes.is_empty() || mode == "SEARCH" {
+            "SEARCH"
+        } else {
+            mode
+        };
         let mut input = json!({
             "source": raw_id,
-            "type": mode,
+            "type": effective_mode,
             "page": page,
         });
-        if mode == "SEARCH" {
+        if effective_mode == "SEARCH" {
             input.as_object_mut().unwrap().insert("query".to_string(), json!(query.unwrap_or("")));
+        }
+        if !changes.is_empty() {
+            input.as_object_mut().unwrap().insert("filters".to_string(), json!(changes));
         }
         let mut req = self.http.post(format!("{base}/api/graphql")).timeout(Duration::from_secs(60)).json(&json!({
             "query": "mutation ($input: FetchSourceMangaInput!) { fetchSourceManga(input: $input) { hasNextPage mangas { id title thumbnailUrl } } }",
@@ -4440,6 +4673,212 @@ mod suwayomi_endpoint_tests {
             Some("https://raw.githubusercontent.com/keiyoushi/extensions/repo/icon/eu.kanade.tachiyomi.extension.en.atsumaru.png")
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn engine_filters_work_for_anime_proma_manga_and_suwayomi_graphql() {
+        use axum::{routing::{get, post}, Json, Router};
+
+        let captured = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let cap_anime = captured.clone();
+        let cap_manga = captured.clone();
+        let cap_suw = captured.clone();
+
+        let app = Router::new()
+            .route(
+                "/sources/42/filters",
+                get(|| async {
+                    Json(json!([
+                        { "type": "select", "name": "Season", "values": ["All", "Winter", "Spring"], "default": 0 },
+                        {
+                            "type": "group",
+                            "name": "Genres",
+                            "filters": [
+                                { "type": "tristate", "name": "Action", "default": "IGNORE" },
+                                { "type": "tristate", "name": "Comedy", "default": "IGNORE" }
+                            ]
+                        }
+                    ]))
+                }),
+            )
+            .route(
+                "/sources/42/search",
+                post(move |Json(body): Json<Value>| {
+                    let cap = cap_anime.clone();
+                    async move {
+                        cap.lock().unwrap().push(("anime_search".to_string(), body));
+                        Json(json!({
+                            "animes": [{ "url": "/a/1", "title": "Filtered Anime", "thumbnailUrl": "https://img/a.jpg" }],
+                            "hasNextPage": false
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/manga/sources/99/filters",
+                get(|| async {
+                    Json(json!([
+                        { "type": "select", "name": "Status", "values": ["All", "Ongoing", "Completed"], "default": 0 },
+                        { "type": "checkbox", "name": "Official only", "default": false }
+                    ]))
+                }),
+            )
+            .route(
+                "/manga/sources/99/search",
+                post(move |Json(body): Json<Value>| {
+                    let cap = cap_manga.clone();
+                    async move {
+                        cap.lock().unwrap().push(("proma_manga_search".to_string(), body));
+                        Json(json!({
+                            "mangas": [{ "url": "/m/1", "title": "Filtered ProMa Manga", "thumbnailUrl": "https://img/m.jpg" }],
+                            "hasNextPage": false
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/graphql",
+                post(move |Json(body): Json<Value>| {
+                    let cap = cap_suw.clone();
+                    async move {
+                        let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
+                        if q.contains("source(id:") {
+                            Json(json!({
+                                "data": {
+                                    "source": {
+                                        "filters": [
+                                            { "__typename": "SelectFilter", "name": "Status", "values": ["All", "Completed"], "selectDefault": 0 }
+                                        ]
+                                    }
+                                }
+                            }))
+                        } else {
+                            cap.lock().unwrap().push(("suwayomi_graphql".to_string(), body));
+                            Json(json!({
+                                "data": {
+                                    "fetchSourceManga": {
+                                        "hasNextPage": false,
+                                        "mangas": [{ "id": 77, "title": "Filtered Suwayomi Manga", "thumbnailUrl": "/api/v1/manga/77/thumbnail" }]
+                                    }
+                                }
+                            }))
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base_url = format!("http://{addr}");
+
+        let root = std::env::temp_dir().join(format!("pm-filters-e2e-{}", crate::db::new_id()));
+        std::fs::create_dir_all(root.join("anime-engine").join("data")).unwrap();
+        std::fs::write(root.join("anime-engine").join("data").join("engine.db"), b"fake").unwrap();
+
+        let mgr = EngineManager::new(root.clone(), reqwest::Client::new());
+        {
+            let mut anime = mgr.anime.lock().await;
+            anime.state = "running".to_string();
+            anime.live_url = Some(base_url.clone());
+            anime.live_token = Some("test-token".to_string());
+        }
+
+        // 1. Aniyomi anime filters + filtered browse
+        let anime_filters = mgr.anime_source_filters("42").await.unwrap();
+        assert_eq!(anime_filters.as_array().unwrap().len(), 2);
+        assert_eq!(anime_filters[0]["value"], "f0");
+        assert_eq!(anime_filters[1]["value"], "f1");
+        assert_eq!(anime_filters[1]["type"], "tri-state");
+
+        let anime_page = mgr
+            .anime_source_page(
+                "42",
+                "popular",
+                None,
+                None,
+                Some(&json!({ "f0": "2", "f1": { "include": ["0"], "exclude": ["1"] } })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(anime_page["items"][0]["title"], "Filtered Anime");
+
+        // 2. ProMa-Engines manga filters + filtered browse
+        let proma_filters = mgr.suwayomi_source_filters("99").await.unwrap();
+        assert_eq!(proma_filters.as_array().unwrap().len(), 2);
+        assert_eq!(proma_filters[0]["label"], "Status");
+        assert_eq!(proma_filters[1]["type"], "checkbox");
+
+        let proma_page = mgr
+            .suwayomi_source_browse(
+                "99",
+                "POPULAR",
+                None,
+                None,
+                Some(&json!({ "f0": "1", "f1": ["0"] })),
+            )
+            .await
+            .unwrap();
+        assert_eq!(proma_page["items"][0]["title"], "Filtered ProMa Manga");
+
+        // 3. External Suwayomi GraphQL filters + filtered browse
+        mgr.save_suwayomi_settings(&SuwayomiSettings {
+            mode: "external".to_string(),
+            url: base_url.clone(),
+            username: None,
+            password: None,
+            start_with_server: false,
+            auto_update: false,
+            cloudflare_bypass: false,
+            memory_mb: 512,
+        });
+        let suw_filters = mgr.suwayomi_source_filters("101").await.unwrap();
+        assert_eq!(suw_filters.as_array().unwrap().len(), 1);
+        assert_eq!(suw_filters[0]["value"], "f0");
+
+        let suw_page = mgr
+            .suwayomi_source_browse("101", "POPULAR", None, None, Some(&json!({ "f0": "1" })))
+            .await
+            .unwrap();
+        assert_eq!(suw_page["items"][0]["title"], "Filtered Suwayomi Manga");
+
+        // Verify exact wire payloads sent to every engine
+        let recorded = captured.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 3);
+        assert_eq!(recorded[0].0, "anime_search");
+        assert_eq!(
+            recorded[0].1,
+            json!({
+                "query": "",
+                "filters": [
+                    { "position": 0, "selectState": 2 },
+                    { "position": 1, "groupChange": { "position": 0, "triState": "INCLUDE" } },
+                    { "position": 1, "groupChange": { "position": 1, "triState": "EXCLUDE" } }
+                ]
+            })
+        );
+        assert_eq!(recorded[1].0, "proma_manga_search");
+        assert_eq!(
+            recorded[1].1,
+            json!({
+                "query": "",
+                "filters": [
+                    { "position": 0, "selectState": 1 },
+                    { "position": 1, "checkBoxState": true }
+                ]
+            })
+        );
+        assert_eq!(recorded[2].0, "suwayomi_graphql");
+        assert_eq!(recorded[2].1["variables"]["input"]["type"], "SEARCH");
+        assert_eq!(
+            recorded[2].1["variables"]["input"]["filters"],
+            json!([{ "position": 0, "selectState": 1 }])
+        );
+
+        server_handle.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

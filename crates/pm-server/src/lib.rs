@@ -8,6 +8,7 @@ pub mod db;
 mod desktop_access;
 mod desktop_documents;
 pub mod downloads;
+pub mod engine_filters;
 pub mod engines;
 pub mod extensions;
 mod extension_trust;
@@ -1425,7 +1426,7 @@ async fn get_all_capabilities(State(state): State<AppState>) -> Response {
                 json!({
                     "latest": latest,
                     "search": true,
-                    "filters": false,
+                    "filters": true,
                     "languageFilter": false,
                     "urlSearch": false,
                     "nativePagination": true,
@@ -1440,11 +1441,34 @@ async fn get_source_capabilities(
     State(state): State<AppState>,
     AxumPath(source_id): AxumPath<String>,
 ) -> Response {
-    if source_id.starts_with("aniyomi-") || source_id.starts_with("suwayomi-") {
+    if source_id.starts_with("aniyomi-") {
+        let srcs = state.engines.list_anime_sources().await;
+        let latest = srcs
+            .iter()
+            .find(|s| s.get("id").and_then(|v| v.as_str()) == Some(source_id.as_str()))
+            .and_then(|s| s.get("supportsLatest").and_then(|v| v.as_bool()))
+            .unwrap_or(true);
         return ok_json(json!({
-            "latest": true,
+            "latest": latest,
             "search": true,
-            "filters": false,
+            "filters": true,
+            "languageFilter": false,
+            "urlSearch": false,
+            "nativePagination": true,
+        }))
+        .into_response();
+    }
+    if source_id.starts_with("suwayomi-") {
+        let srcs = state.engines.list_suwayomi_sources().await;
+        let latest = srcs
+            .iter()
+            .find(|s| s.get("id").and_then(|v| v.as_str()) == Some(source_id.as_str()))
+            .and_then(|s| s.get("supportsLatest").and_then(|v| v.as_bool()))
+            .unwrap_or(true);
+        return ok_json(json!({
+            "latest": latest,
+            "search": true,
+            "filters": true,
             "languageFilter": false,
             "urlSearch": false,
             "nativePagination": true,
@@ -1492,11 +1516,12 @@ async fn source_catalogue_page(
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
     let category = q.category.as_deref().filter(|s| !s.is_empty()).unwrap_or("latest");
+    let filters = parse_filters(q.filters);
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         let mode = if category == "latest" { "latest" } else { "popular" };
         return match state
             .engines
-            .anime_source_page(raw_id, mode, None, q.cursor.as_deref())
+            .anime_source_page(raw_id, mode, None, q.cursor.as_deref(), Some(&filters))
             .await
         {
             Ok(v) => ok_json(v).into_response(),
@@ -1507,7 +1532,7 @@ async fn source_catalogue_page(
         let mode = if category == "latest" { "LATEST" } else { "POPULAR" };
         return match state
             .engines
-            .suwayomi_source_browse(raw_id, mode, None, q.cursor.as_deref())
+            .suwayomi_source_browse(raw_id, mode, None, q.cursor.as_deref(), Some(&filters))
             .await
         {
             Ok(v) => ok_json(v).into_response(),
@@ -1519,7 +1544,6 @@ async fn source_catalogue_page(
         Err(r) => return r,
     };
     let page_req = build_page_request(q.cursor.as_deref(), q.limit);
-    let filters = parse_filters(q.filters);
     let args = vec![json!(category), page_req, filters];
     match state.sandbox.call(&spec, "fetchMangaPage", args).await {
         Ok(v) => {
@@ -1543,10 +1567,11 @@ async fn source_search_page(
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
     let query = q.query.as_deref().unwrap_or("");
+    let filters = parse_filters(q.filters);
     if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
         return match state
             .engines
-            .anime_source_page(raw_id, "search", Some(query), q.cursor.as_deref())
+            .anime_source_page(raw_id, "search", Some(query), q.cursor.as_deref(), Some(&filters))
             .await
         {
             Ok(v) => ok_json(v).into_response(),
@@ -1556,7 +1581,7 @@ async fn source_search_page(
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
         return match state
             .engines
-            .suwayomi_source_browse(raw_id, "SEARCH", Some(query), q.cursor.as_deref())
+            .suwayomi_source_browse(raw_id, "SEARCH", Some(query), q.cursor.as_deref(), Some(&filters))
             .await
         {
             Ok(v) => ok_json(v).into_response(),
@@ -1568,7 +1593,6 @@ async fn source_search_page(
         Err(r) => return r,
     };
     let page_req = build_page_request(q.cursor.as_deref(), q.limit);
-    let filters = parse_filters(q.filters);
     let args = vec![json!(query), page_req, filters];
     match state.sandbox.call(&spec, "searchMangaPage", args).await {
         Ok(v) => {
@@ -1591,12 +1615,34 @@ async fn source_manga_legacy(
     AxumPath(source_id): AxumPath<String>,
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
+    let filters = parse_filters(q.filters);
+    if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+        let mode = if q.category.as_deref() == Some("latest") { "latest" } else { "popular" };
+        return match state
+            .engines
+            .anime_source_page(raw_id, mode, None, None, Some(&filters))
+            .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
+    }
+    if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+        let mode = if q.category.as_deref() == Some("latest") { "LATEST" } else { "POPULAR" };
+        return match state
+            .engines
+            .suwayomi_source_browse(raw_id, mode, None, None, Some(&filters))
+            .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
+    }
     let spec = match state.resolve_source(&source_id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
     let pag = json!({ "limit": q.limit.unwrap_or(20), "offset": q.offset.unwrap_or(0) });
-    let filters = parse_filters(q.filters);
     match state
         .sandbox
         .call(&spec, "fetchManga", vec![json!(q.category), pag, filters])
@@ -1612,12 +1658,32 @@ async fn source_search_legacy(
     AxumPath(source_id): AxumPath<String>,
     Query(q): Query<CatalogueQuery>,
 ) -> Response {
+    let filters = parse_filters(q.filters);
+    if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+        return match state
+            .engines
+            .anime_source_page(raw_id, "search", q.query.as_deref(), None, Some(&filters))
+            .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
+    }
+    if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+        return match state
+            .engines
+            .suwayomi_source_browse(raw_id, "SEARCH", q.query.as_deref(), None, Some(&filters))
+            .await
+        {
+            Ok(v) => ok_json(v.get("items").cloned().unwrap_or_else(|| Value::Array(vec![]))).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
+    }
     let spec = match state.resolve_source(&source_id).await {
         Ok(s) => s,
         Err(r) => return r,
     };
     let pag = json!({ "limit": q.limit.unwrap_or(20), "offset": q.offset.unwrap_or(0) });
-    let filters = parse_filters(q.filters);
     match state
         .sandbox
         .call(&spec, "searchManga", vec![json!(q.query), pag, filters])
@@ -2249,8 +2315,17 @@ async fn source_filters(
     State(state): State<AppState>,
     AxumPath(source_id): AxumPath<String>,
 ) -> Response {
-    if source_id.starts_with("aniyomi-") || source_id.starts_with("suwayomi-") {
-        return ok_json(Value::Array(vec![])).into_response();
+    if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+        return match state.engines.anime_source_filters(raw_id).await {
+            Ok(v) => ok_json(v).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
+    }
+    if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+        return match state.engines.suwayomi_source_filters(raw_id).await {
+            Ok(v) => ok_json(v).into_response(),
+            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+        };
     }
     let spec = match state.resolve_source(&source_id).await {
         Ok(s) => s,
