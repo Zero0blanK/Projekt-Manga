@@ -55,8 +55,7 @@ function parseDirectionalSortOptions(options: MangaFilter['options']): SortCrite
 }
 
 /** Dropdown for paired `{id}:desc`/`{id}:asc` sort filters: lists each criterion once without
- * arrow text bloat, flips the direction icon when the active option is clicked again, and
- * provides a 1-click direction toggle button beside the dropdown trigger. */
+ * arrow text bloat and toggles its direction icon right inside the dropdown container. */
 function DirectionalSortMenu({
   label,
   criteria,
@@ -77,80 +76,62 @@ function DirectionalSortMenu({
   const shown = activeCriterion?.label ?? 'Any';
 
   return (
-    <div className="flex items-center gap-1.5">
-      <DropdownMenu modal={false}>
-        <DropdownMenuTrigger
-          aria-label={`${label}: ${shown}`}
-          data-sort-direction={activeDir ?? undefined}
-          className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
-        >
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger
+        aria-label={`${label}: ${shown}`}
+        data-sort-direction={activeDir ?? undefined}
+        className="flex h-8 w-full min-w-40 items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
+      >
+        <span className="flex min-w-0 items-center gap-1.5">
           <span className="truncate">{shown}</span>
-          <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-50" />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="max-h-72 min-w-(--radix-dropdown-menu-trigger-width)"
-        >
-          <DropdownMenuItem
-            onSelect={() => onChange(undefined)}
-            className={`gap-2 text-xs ${!activeCriterion ? 'text-primary' : ''}`}
-          >
-            <span className="grid w-3.5 shrink-0 place-items-center">
-              {!activeCriterion && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
-            </span>
-            <span>Any</span>
-          </DropdownMenuItem>
-          {criteria.map((criterion) => {
-            const isDesc = value === criterion.descValue;
-            const isAsc = value === criterion.ascValue;
-            const isActive = isDesc || isAsc;
-            return (
-              <DropdownMenuItem
-                key={criterion.id}
-                data-sort-direction={isDesc ? 'desc' : isAsc ? 'asc' : undefined}
-                onSelect={(event) => {
-                  if (isActive) {
-                    event.preventDefault();
-                    onChange(isDesc ? criterion.ascValue : criterion.descValue);
-                  } else {
-                    onChange(criterion.descValue);
-                  }
-                }}
-                className={`gap-2 text-xs ${isActive ? 'text-primary' : ''}`}
-              >
-                <span className="grid w-3.5 shrink-0 place-items-center">
-                  {isDesc && <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />}
-                  {isAsc && <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />}
-                </span>
-                <span>{criterion.label}</span>
-              </DropdownMenuItem>
-            );
-          })}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {activeCriterion && activeDir && (
-        <button
-          type="button"
-          onClick={() =>
-            onChange(activeDir === 'desc' ? activeCriterion.ascValue : activeCriterion.descValue)
-          }
-          aria-label={
-            activeDir === 'desc'
-              ? `${activeCriterion.label} descending — switch to ascending`
-              : `${activeCriterion.label} ascending — switch to descending`
-          }
-          title={activeDir === 'desc' ? 'Descending (click to flip)' : 'Ascending (click to flip)'}
-          data-sort-direction={activeDir}
-          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-primary/50 bg-primary/10 text-primary transition hover:bg-primary/20"
-        >
-          {activeDir === 'desc' ? (
-            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+          {activeDir === 'desc' && (
+            <ArrowDown className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           )}
-        </button>
-      )}
-    </div>
+          {activeDir === 'asc' && (
+            <ArrowUp className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+          )}
+        </span>
+        <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-50" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="max-h-72 min-w-(--radix-dropdown-menu-trigger-width)"
+      >
+        <DropdownMenuItem
+          onSelect={() => onChange(undefined)}
+          className={`gap-2 text-xs ${!activeCriterion ? 'text-primary' : ''}`}
+        >
+          <span className="grid w-3.5 shrink-0 place-items-center">
+            {!activeCriterion && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+          </span>
+          <span>Any</span>
+        </DropdownMenuItem>
+        {criteria.map((criterion) => {
+          const isDesc = value === criterion.descValue;
+          const isAsc = value === criterion.ascValue;
+          const isActive = isDesc || isAsc;
+          return (
+            <DropdownMenuItem
+              key={criterion.id}
+              data-sort-direction={isDesc ? 'desc' : isAsc ? 'asc' : undefined}
+              onSelect={(event) => {
+                // Keep dropdown open when clicking a criterion so toggling desc <-> asc happens
+                // right inside the dropdown container with one click.
+                event.preventDefault();
+                onChange(isDesc ? criterion.ascValue : criterion.descValue);
+              }}
+              className={`gap-2 text-xs ${isActive ? 'text-primary' : ''}`}
+            >
+              <span className="grid w-3.5 shrink-0 place-items-center">
+                {isDesc && <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                {isAsc && <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />}
+              </span>
+              <span>{criterion.label}</span>
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
