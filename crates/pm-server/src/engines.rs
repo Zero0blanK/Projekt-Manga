@@ -601,6 +601,50 @@ fn find_anime_jars(dir: &Path) -> Option<(PathBuf, Option<PathBuf>, String, Opti
     None
 }
 
+fn extract_suwayomi_graphql_error(data: &Value) -> Option<String> {
+    let errors = data.get("errors")?.as_array()?;
+    let raw = errors
+        .iter()
+        .filter_map(|e| e.get("message").and_then(|v| v.as_str()))
+        .find(|m| !m.trim().is_empty())?;
+    let lower = raw.to_ascii_lowercase();
+    if lower.contains("cef is disabled") {
+        return Some(
+            "This source needs Suwayomi's WebView (KCEF) to pass a site check. Turn on Cloudflare bypass in Settings › Extensions › Extension engine and restart the engine."
+                .to_string(),
+        );
+    }
+    if lower.contains("cloudflare bypass currently disabled") {
+        return Some(
+            "This site wants a Cloudflare check. Turn on Cloudflare bypass in Settings › Extensions › Extension engine and try again."
+                .to_string(),
+        );
+    }
+    // Strip Java stack traces and GraphQL wrapper prefixes for a clean reader-facing message.
+    let head = raw.split(" at ").next().unwrap_or(raw).trim();
+    let stripped = if let Some(rest) = head.strip_prefix("Exception while fetching data") {
+        rest.split_once(':')
+            .map(|(_, tail)| tail.trim())
+            .unwrap_or(head)
+    } else {
+        head
+    };
+    let clean: String = stripped
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(300)
+        .collect();
+    if clean.is_empty() {
+        Some("Suwayomi request failed".to_string())
+    } else {
+        Some(format!("Suwayomi: {clean}"))
+    }
+}
+
 fn read_suwayomi_conf_port(data_dir: &Path) -> Option<u16> {
     let conf = std::fs::read_to_string(data_dir.join("data").join("server.conf")).ok()?;
     // HOCON (Typesafe Config) evaluates keys top-to-bottom, so the managed block appended at
@@ -1713,6 +1757,7 @@ impl EngineManager {
         conf_auth: Option<(String, String)>,
     ) -> Result<(String, Option<String>), String> {
         let target_port = read_suwayomi_conf_port(dir).unwrap_or(SUWAYOMI_PORT);
+        let enable_kcef = settings.cloudflare_bypass && !cfg!(target_os = "macos");
         let xmx_flag = format!(
             "-Xmx{}m",
             settings.memory_mb.clamp(MIN_SUWAYOMI_MEMORY_MB, MAX_SUWAYOMI_MEMORY_MB)
@@ -1727,13 +1772,18 @@ impl EngineManager {
                 "-XX:+ZUncommit",
                 "-XX:ZUncommitDelay=30",
                 "-XX:MaxMetaspaceSize=128m",
-                "-Djava.awt.headless=true",
+            ]);
+        if !enable_kcef {
+            cmd.arg("-Djava.awt.headless=true");
+        }
+        cmd.args([
                 &format!("-Dsuwayomi.tachidesk.config.server.rootDir={}", data_root.display()),
                 &format!("-Dsuwayomi.tachidesk.config.server.port={target_port}"),
                 "-Dsuwayomi.tachidesk.config.server.ip=127.0.0.1",
                 "-Dsuwayomi.tachidesk.config.server.webUIEnabled=false",
                 "-Dsuwayomi.tachidesk.config.server.systemTrayEnabled=false",
                 "-Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false",
+                &format!("-Dsuwayomi.tachidesk.config.server.kcefEnabled={enable_kcef}"),
                 "-jar",
             ])
             .arg(jar)
@@ -3850,6 +3900,9 @@ impl EngineManager {
             ));
         }
         let data: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if let Some(err) = extract_suwayomi_graphql_error(&data) {
+            return Err(err);
+        }
         if data.pointer("/data/source").is_none_or(|v| v.is_null()) {
             return Err("Suwayomi no longer has this source".to_string());
         }
@@ -4006,6 +4059,9 @@ impl EngineManager {
         }
         let resp = req.send().await.map_err(|e| format!("Suwayomi browse failed: {e}"))?;
         let data: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if let Some(err) = extract_suwayomi_graphql_error(&data) {
+            return Err(err);
+        }
         let full_id = format!("suwayomi-{raw_id}");
         let items: Vec<Value> = data
             .pointer("/data/fetchSourceManga/mangas")
@@ -4123,6 +4179,9 @@ impl EngineManager {
             req1 = req1.basic_auth(u, Some(p));
         }
         let d1: Value = req1.send().await.map_err(|e| format!("Suwayomi fetchManga failed: {e}"))?.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if let Some(err) = extract_suwayomi_graphql_error(&d1) {
+            return Err(err);
+        }
         let m = d1.pointer("/data/fetchManga/manga").ok_or("Suwayomi manga not found")?;
 
         let mut req2 = self.http.post(format!("{base}/api/graphql")).timeout(Duration::from_secs(60)).json(&json!({
@@ -4133,6 +4192,9 @@ impl EngineManager {
             req2 = req2.basic_auth(u, Some(p));
         }
         let d2: Value = req2.send().await.map_err(|e| format!("Suwayomi fetchChapters failed: {e}"))?.json().await.unwrap_or(Value::Null);
+        if let Some(err) = extract_suwayomi_graphql_error(&d2) {
+            return Err(err);
+        }
         let chapters: Vec<Value> = d2
             .pointer("/data/fetchChapters/chapters")
             .and_then(|v| v.as_array())
@@ -4216,6 +4278,9 @@ impl EngineManager {
             req = req.basic_auth(u, Some(p));
         }
         let data: Value = req.send().await.map_err(|e| format!("Suwayomi pages failed: {e}"))?.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+        if let Some(err) = extract_suwayomi_graphql_error(&data) {
+            return Err(err);
+        }
         let items: Vec<Value> = data
             .pointer("/data/fetchChapterPages/pages")
             .and_then(|v| v.as_array())
@@ -4880,5 +4945,29 @@ mod suwayomi_endpoint_tests {
 
         server_handle.abort();
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn suwayomi_graphql_error_surfaces_cef_and_cloudflare_messages() {
+        let cef = json!({
+            "data": { "fetchSourceManga": null },
+            "errors": [{
+                "message": "Exception while fetching data (/fetchSourceManga) : CEF is disabled"
+            }]
+        });
+        let msg = extract_suwayomi_graphql_error(&cef).expect("should extract CEF error");
+        assert!(msg.contains("WebView (KCEF)"));
+
+        let cf = json!({
+            "data": null,
+            "errors": [{
+                "message": "Cloudflare bypass currently disabled"
+            }]
+        });
+        let cf_msg = extract_suwayomi_graphql_error(&cf).expect("should extract Cloudflare error");
+        assert!(cf_msg.contains("Cloudflare bypass"));
+
+        let ok = json!({ "data": { "fetchSourceManga": { "mangas": [] } } });
+        assert!(extract_suwayomi_graphql_error(&ok).is_none());
     }
 }

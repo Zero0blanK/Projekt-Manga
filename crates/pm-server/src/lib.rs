@@ -1510,6 +1510,22 @@ fn build_page_request(cursor: Option<&str>, limit: Option<i64>) -> Value {
     Value::Object(map)
 }
 
+fn engine_err_response(msg: &str) -> Response {
+    let lower = msg.to_ascii_lowercase();
+    let (status, code) = if lower.contains("cloudflare") || lower.contains("webview (kcef)") || lower.contains("challenge") {
+        (StatusCode::FORBIDDEN, "BLOCKED")
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        (StatusCode::GATEWAY_TIMEOUT, "TIMEOUT")
+    } else if lower.contains("429") || lower.contains("rate limit") {
+        (StatusCode::TOO_MANY_REQUESTS, "RATE_LIMITED")
+    } else if lower.contains("no longer has this source") || lower.contains("not found") {
+        (StatusCode::NOT_FOUND, "NOT_FOUND")
+    } else {
+        (StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR")
+    };
+    err_json(status, msg, Some(code), None)
+}
+
 async fn source_catalogue_page(
     State(state): State<AppState>,
     AxumPath(source_id): AxumPath<String>,
@@ -1525,7 +1541,7 @@ async fn source_catalogue_page(
             .await
         {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&msg),
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1536,7 +1552,7 @@ async fn source_catalogue_page(
             .await
         {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&msg),
         };
     }
     let spec = match state.resolve_source(&source_id).await {
@@ -1575,7 +1591,7 @@ async fn source_search_page(
             .await
         {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&msg),
         };
     }
     if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
@@ -1585,7 +1601,7 @@ async fn source_search_page(
             .await
         {
             Ok(v) => ok_json(v).into_response(),
-            Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, Some("UPSTREAM_ERROR"), None),
+            Err(msg) => engine_err_response(&msg),
         };
     }
     let spec = match state.resolve_source(&source_id).await {

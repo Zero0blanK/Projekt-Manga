@@ -665,6 +665,7 @@ class EngineProcess {
       password,
       flareSolverrUrl,
     });
+    const enableKcef = Boolean(flareSolverrUrl) && process.platform !== 'darwin';
     const javaArgs = [
       '-Xms32m',
       `-Xmx${record.memoryMb}m`,
@@ -674,7 +675,7 @@ class EngineProcess {
       '-XX:ZUncommitDelay=30',
       '-XX:MaxMetaspaceSize=128m',
       `-D${ROOT_DIR_PROPERTY}=${dataDir}`,
-      '-Djava.awt.headless=true',
+      ...(enableKcef ? [] : ['-Djava.awt.headless=true']),
       '-jar',
       jar,
     ];

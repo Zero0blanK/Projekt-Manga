@@ -110,6 +110,14 @@ function graphqlError(message: string): SuwayomiError {
         : "This site wants a Cloudflare check, and Suwayomi's Cloudflare bypass is off. Turn on FlareSolverr in Suwayomi's settings (it needs a FlareSolverr server running) and try again.",
     );
   }
+  if (/cef is disabled/i.test(message)) {
+    return new SuwayomiError(
+      'BLOCKED',
+      getSuwayomiSettings()?.mode === 'built-in'
+        ? "This source needs Suwayomi's WebView (KCEF) to pass a site check. Turn on Cloudflare bypass in Settings › Extensions › Extension engine and restart the engine."
+        : "This source needs Suwayomi's WebView (KCEF) to pass a site check. Enable KCEF in Suwayomi's server settings and restart Suwayomi.",
+    );
+  }
   // Any package-qualified exception class name goes, not only java./kotlin. ones: names
   // from the libraries extensions are built on say nothing to the reader, and repeating the
   // same message after one ("HTTP error 404" twice) is dropped with it.
