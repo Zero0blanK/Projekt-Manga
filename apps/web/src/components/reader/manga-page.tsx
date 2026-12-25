@@ -58,6 +58,105 @@ function observeElementResize(element: Element, callback: (box: BoxSize) => void
   };
 }
 
+const PAGE_RING_RADIUS = 22;
+const PAGE_RING_CIRCUMFERENCE = 2 * Math.PI * PAGE_RING_RADIUS;
+const PAGE_UNSIZED_HALF_BYTES = 128 * 1024;
+const pageUnsizedProgress = (received: number) =>
+  0.9 * (received / (received + PAGE_UNSIZED_HALF_BYTES));
+
+function isAppImageEndpoint(url: string): boolean {
+  try {
+    const { pathname } = new URL(url, 'http://localhost');
+    return pathname.includes('/api/source/image-proxy') || pathname.includes('/api/downloads/');
+  } catch {
+    return false;
+  }
+}
+
+function shouldStreamPage(url: string): boolean {
+  if (url.startsWith('blob:') || url.startsWith('data:')) return false;
+  return url.startsWith('http://') || url.startsWith('https://') || isAppImageEndpoint(url);
+}
+
+class HttpStatusError extends Error {
+  status: number;
+  constructor(status: number) {
+    super(`Page answered ${status}`);
+    this.status = status;
+  }
+}
+
+function PageLoadingRing({
+  progress,
+  determinate,
+  hasBytes,
+  pageNumber,
+  seamless,
+}: {
+  progress: number;
+  determinate: boolean;
+  hasBytes: boolean;
+  pageNumber: number;
+  seamless: boolean;
+}) {
+  const pct = Math.round(Math.max(0, Math.min(1, progress)) * 100);
+  const spinning = !determinate && !hasBytes;
+  const arcFraction = spinning ? 0.25 : Math.max(progress, 0.03);
+  return (
+    <div
+      role="progressbar"
+      aria-label={`Loading page ${pageNumber}`}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={determinate || hasBytes ? pct : undefined}
+      className={cn(
+        'absolute inset-0 z-10 flex flex-col items-center justify-center gap-2.5 bg-white/[0.03] select-none',
+        !seamless && 'rounded-lg',
+      )}
+    >
+      <div className="relative grid size-14 place-items-center">
+        <svg
+          viewBox="0 0 56 56"
+          className={cn(
+            'size-14 text-primary',
+            spinning ? 'animate-spin motion-reduce:animate-none' : '-rotate-90',
+          )}
+          aria-hidden="true"
+        >
+          <circle
+            cx="28"
+            cy="28"
+            r={PAGE_RING_RADIUS}
+            fill="none"
+            strokeWidth="3.5"
+            className="stroke-white/15"
+          />
+          <circle
+            cx="28"
+            cy="28"
+            r={PAGE_RING_RADIUS}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3.5"
+            strokeLinecap="round"
+            strokeDasharray={PAGE_RING_CIRCUMFERENCE}
+            strokeDashoffset={PAGE_RING_CIRCUMFERENCE * (1 - arcFraction)}
+            className={
+              spinning ? undefined : 'transition-[stroke-dashoffset] duration-150 ease-out'
+            }
+          />
+        </svg>
+        {determinate && (
+          <span className="absolute text-[11px] font-semibold tabular-nums text-white/90">
+            {pct}%
+          </span>
+        )}
+      </div>
+      <span className="text-xs font-medium tabular-nums text-white/50">Page {pageNumber}</span>
+    </div>
+  );
+}
+
 export function MangaPage({
   manga,
   pageNumber,
@@ -109,6 +208,13 @@ export function MangaPage({
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const streamable = Boolean(imageUrl && shouldStreamPage(imageUrl));
+  const [near, setNear] = useState(!seamless);
+  const [streamedUrl, setStreamedUrl] = useState<string | null>(null);
+  const [streamFallback, setStreamFallback] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [determinate, setDeterminate] = useState(false);
+  const [hasBytes, setHasBytes] = useState(false);
   const colorFilter = usePageColorFilter();
   const cropBorders = useSetting(READER_CROP_BORDERS, false) as boolean;
   const enhance = useSetting(READER_ENHANCE, false) as boolean;
@@ -169,6 +275,11 @@ export function MangaPage({
     setNatural(null);
     setContent(FULL_VIEW);
     setLeasedEnhancedSrc(null);
+    setStreamedUrl(null);
+    setStreamFallback(false);
+    setProgress(0);
+    setDeterminate(false);
+    setHasBytes(false);
   }, [manga.id, pageNumber, imageUrl]);
   useEffect(() => {
     if (!enhance) setLeasedEnhancedSrc(null);
@@ -181,6 +292,96 @@ export function MangaPage({
     if (!element) return;
     return observeElementResize(element, setBox);
   }, [imageUrl]);
+
+  useEffect(() => {
+    if (!seamless || !streamable) {
+      setNear(true);
+      return;
+    }
+    if (near) return;
+    const element = wrapper.current;
+    if (!element || typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setNear(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '900px 0px' },
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [seamless, streamable, near, imageUrl]);
+
+  // Stream network/proxied reader pages to drive the Mihon-style byte-progress ring, then
+  // hand the decoded same-origin blob URL to <img> so pixel ops (crop/panels/enhance) work cleanly.
+  useEffect(() => {
+    if (!imageUrl || !streamable || streamFallback || !near) return;
+    const controller = new AbortController();
+    let created: string | null = null;
+    setStreamedUrl(null);
+    setProgress(0);
+    setDeterminate(false);
+    setHasBytes(false);
+    const fetchUrl =
+      attempt > 0
+        ? `${imageUrl}${imageUrl.includes('?') ? '&' : '?'}_pm_retry=${Date.now()}-${attempt}`
+        : imageUrl;
+    void (async () => {
+      try {
+        const response = await fetch(fetchUrl, {
+          signal: controller.signal,
+          credentials: 'include',
+        });
+        if (!response.ok) throw new HttpStatusError(response.status);
+        let blob: Blob;
+        if (response.body) {
+          const total = Number(response.headers.get('content-length')) || 0;
+          if (!controller.signal.aborted) setDeterminate(total > 0);
+          const reader = response.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let received = 0;
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            received += value.byteLength;
+            if (!controller.signal.aborted) {
+              setHasBytes(true);
+              setProgress(
+                total > 0 ? Math.min(1, received / total) : pageUnsizedProgress(received),
+              );
+            }
+          }
+          if (controller.signal.aborted) return;
+          const type = response.headers.get('content-type') ?? undefined;
+          blob = new Blob(chunks as BlobPart[], { type });
+        } else {
+          blob = await response.blob();
+        }
+        if (controller.signal.aborted) return;
+        setProgress(1);
+        created = URL.createObjectURL(blob);
+        setStreamedUrl(created);
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        if (!(err instanceof HttpStatusError) && !isAppImageEndpoint(imageUrl)) {
+          setStreamFallback(true);
+          return;
+        }
+        setFailed(true);
+        setLoaded(false);
+      }
+    })();
+    return () => {
+      controller.abort();
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [imageUrl, streamable, streamFallback, near, attempt]);
 
   if (!imageUrl) {
     return (
@@ -276,7 +477,13 @@ export function MangaPage({
       data-translated={translation?.status === 'done' && translation.shown ? 'true' : undefined}
     >
       {!loaded && !failed && (
-        <Skeleton className={cn('absolute inset-0 bg-white/10', !seamless && 'rounded-lg')} />
+        <PageLoadingRing
+          progress={progress}
+          determinate={determinate}
+          hasBytes={hasBytes}
+          pageNumber={pageNumber}
+          seamless={seamless}
+        />
       )}
       {failed && (
         <div
@@ -290,6 +497,10 @@ export function MangaPage({
             onClick={() => {
               setFailed(false);
               setLoaded(false);
+              setStreamFallback(false);
+              setProgress(0);
+              setDeterminate(false);
+              setHasBytes(false);
               setAttempt((value) => value + 1);
             }}
           >
@@ -298,58 +509,72 @@ export function MangaPage({
         </div>
       )}
       <div style={stage} data-page-stage>
-        {/* eslint-disable-next-line @next/next/no-img-element -- arbitrary external hosts via the server's image proxy */}
-        <img
-          key={`${attempt}:${readPixels}`}
-          src={enhancedSrc ?? imageUrl}
-          crossOrigin={readPixels ? 'use-credentials' : undefined}
-          alt={`${manga.title} — page ${pageNumber} of ${totalPages}`}
-          onLoad={(event) => {
-            const img = event.currentTarget;
-            setNatural({ width: img.naturalWidth, height: img.naturalHeight });
-            onNaturalSize?.(img.naturalWidth, img.naturalHeight);
-            setContent(
-              readPixels && cropBorders
-                ? measureContentBounds(img, cropAxis === 'horizontal')
-                : FULL_VIEW,
-            );
-            if (onPanels) onPanels(readPixels ? measurePanels(img, panelsRtl ?? true) : []);
-            // A page smaller than it's shown gets the enhanced copy once it's ready; the
-            // copy's own load lands here too, and is left alone.
-            if (
-              enhance &&
-              readPixels &&
-              !enhancedSrc &&
-              shouldEnhance(
-                img.naturalWidth,
-                img.naturalHeight,
-                wrapper.current?.getBoundingClientRect().width ?? 0,
-                window.devicePixelRatio || 1,
-              )
-            ) {
-              const key = pageKey.current;
-              void enhancedPageUrl(img).then((url) => {
-                if (url && mountedRef.current && pageKey.current === key) {
-                  setLeasedEnhancedSrc(url);
+        {(() => {
+          const resolvedSrc =
+            enhancedSrc ?? (streamable && !streamFallback ? streamedUrl : imageUrl);
+          if (!resolvedSrc) return null;
+          const isBlobSrc = resolvedSrc.startsWith('blob:');
+          return (
+            /* eslint-disable-next-line @next/next/no-img-element -- arbitrary external hosts via the server's image proxy */
+            <img
+              key={`${attempt}:${readPixels}`}
+              src={resolvedSrc}
+              crossOrigin={readPixels && !isBlobSrc ? 'use-credentials' : undefined}
+              alt={`${manga.title} — page ${pageNumber} of ${totalPages}`}
+              onLoad={(event) => {
+                const img = event.currentTarget;
+                setNatural({ width: img.naturalWidth, height: img.naturalHeight });
+                onNaturalSize?.(img.naturalWidth, img.naturalHeight);
+                setContent(
+                  readPixels && cropBorders
+                    ? measureContentBounds(img, cropAxis === 'horizontal')
+                    : FULL_VIEW,
+                );
+                if (onPanels) onPanels(readPixels ? measurePanels(img, panelsRtl ?? true) : []);
+                // A page smaller than it's shown gets the enhanced copy once it's ready; the
+                // copy's own load lands here too, and is left alone.
+                if (
+                  enhance &&
+                  readPixels &&
+                  !enhancedSrc &&
+                  shouldEnhance(
+                    img.naturalWidth,
+                    img.naturalHeight,
+                    wrapper.current?.getBoundingClientRect().width ?? 0,
+                    window.devicePixelRatio || 1,
+                  )
+                ) {
+                  const key = pageKey.current;
+                  void enhancedPageUrl(img).then((url) => {
+                    if (url && mountedRef.current && pageKey.current === key) {
+                      setLeasedEnhancedSrc(url);
+                    }
+                  });
                 }
-              });
-            }
-            setLoaded(true);
-            setFailed(false);
-            onReady?.();
-          }}
-          onError={() => {
-            if (readPixels) {
-              setCorsRefused(true);
-              return;
-            }
-            setFailed(true);
-            setLoaded(false);
-          }}
-          loading={seamless ? 'lazy' : 'eager'}
-          className={cn(viewed || turned ? '' : imgSizeClass, 'object-contain')}
-          style={imgStyle}
-        />
+                setLoaded(true);
+                setFailed(false);
+                onReady?.();
+              }}
+              onError={() => {
+                if (readPixels && !isBlobSrc) {
+                  setCorsRefused(true);
+                  return;
+                }
+                setFailed(true);
+                setLoaded(false);
+              }}
+              loading={seamless ? 'lazy' : 'eager'}
+              className={cn(
+                viewed || turned ? '' : imgSizeClass,
+                'object-contain',
+                loaded
+                  ? 'opacity-100 transition-opacity duration-150 ease-out motion-reduce:transition-none'
+                  : 'opacity-0',
+              )}
+              style={imgStyle}
+            />
+          );
+        })()}
         {/* Translate page: each translation over the text it replaces, in page fractions
           mapped through the visible part. A turned page shows the original. */}
         {translation?.status === 'done' && translation.shown && natural && !turned && (
