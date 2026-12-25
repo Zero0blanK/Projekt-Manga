@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-lock-unlock"
+description = "Enables the desktop_lock_unlock command without any pre-configured scope."
+commands.allow = ["desktop_lock_unlock"]
+
+[[permission]]
+identifier = "deny-desktop-lock-unlock"
+description = "Denies the desktop_lock_unlock command without any pre-configured scope."
+commands.deny = ["desktop_lock_unlock"]

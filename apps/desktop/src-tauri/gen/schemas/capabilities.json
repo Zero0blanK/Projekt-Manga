@@ -1,0 +1,1 @@
+{"default":{"identifier":"default","description":"Allow the lock dialog to unlock the desktop window","remote":{"urls":["data:*"]},"local":false,"windows":["lock"],"permissions":["allow-desktop-lock-unlock"]}}

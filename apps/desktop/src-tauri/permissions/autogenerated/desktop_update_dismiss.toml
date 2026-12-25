@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-update-dismiss"
+description = "Enables the desktop_update_dismiss command without any pre-configured scope."
+commands.allow = ["desktop_update_dismiss"]
+
+[[permission]]
+identifier = "deny-desktop-update-dismiss"
+description = "Denies the desktop_update_dismiss command without any pre-configured scope."
+commands.deny = ["desktop_update_dismiss"]

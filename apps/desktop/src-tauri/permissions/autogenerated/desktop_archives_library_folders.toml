@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-archives-library-folders"
+description = "Enables the desktop_archives_library_folders command without any pre-configured scope."
+commands.allow = ["desktop_archives_library_folders"]
+
+[[permission]]
+identifier = "deny-desktop-archives-library-folders"
+description = "Denies the desktop_archives_library_folders command without any pre-configured scope."
+commands.deny = ["desktop_archives_library_folders"]

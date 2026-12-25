@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-lock-get-state"
+description = "Enables the desktop_lock_get_state command without any pre-configured scope."
+commands.allow = ["desktop_lock_get_state"]
+
+[[permission]]
+identifier = "deny-desktop-lock-get-state"
+description = "Denies the desktop_lock_get_state command without any pre-configured scope."
+commands.deny = ["desktop_lock_get_state"]

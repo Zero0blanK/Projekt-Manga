@@ -2,44 +2,15 @@
   "name": "@projekt-manga/desktop",
   "version": "2.0.0",
   "private": true,
-  "description": "Electron shell for ProjektManga — loads the Next.js web app and provides OS-only capabilities (currently: revealing a download folder) through a preload bridge.",
-  "license": "MIT",
-  "author": "Mystyvyy",
-  "type": "commonjs",
-  "main": "dist/main/index.js",
-  "desktopName": "projekt-manga.desktop",
+  "description": "Projekt Manga ultra-low-RAM Tauri 2 + Rust desktop application",
   "scripts": {
-    "predev": "tsc",
-    "dev": "electron .",
-    "build": "tsc",
-    "prestart": "tsc",
-    "start": "electron .",
-    "typecheck": "tsc --noEmit",
-    "typecheck:only": "tsc --noEmit",
-    "pretest": "npm run build",
-    "test": "node --test tests/*.cjs",
-    "package": "npm run build && npm run stage && node scripts/prepare-installer-script.mjs && electron-builder --config electron-builder.yml",
-    "package:patch": "node scripts/build-patch-bundle.mjs",
-    "package:fast": "npm run build && npm run stage && node scripts/prepare-installer-script.mjs && electron-builder --config electron-builder.yml --dir",
-    "format": "prettier --write . --ignore-path ../../.prettierignore",
-    "lint": "eslint .",
-    "pretypecheck": "npm run build:shared --prefix ../..",
-    "prebuild": "npm run build:shared --prefix ../..",
-    "stage": "node scripts/stage-installer.mjs"
-  },
-  "dependencies": {
-    "@paralleldrive/cuid2": "^2.2.2",
-    "electron-updater": "^6.8.11",
-    "image-size": "2.3.0",
-    "yauzl": "^3.4.0"
-  },
-  "devDependencies": {
-    "@projekt-manga/api-client": "*",
-    "@types/node": "^26.6.11",
-    "@types/yauzl": "^3.4.0",
-    "electron": "45.6.0",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2",
-    "typescript": "^7.0.2"
+    "prepare:native": "npm run build:spa --workspace=ProjektManga && cargo build --locked --release -p pm-sandbox",
+    "dev": "npm run prepare:native && cargo run --locked --manifest-path src-tauri/Cargo.toml",
+    "build": "npm run prepare:native && cargo build --locked --release --workspace",
+    "package": "npm run prepare:native && npx --yes @tauri-apps/cli@^2 build",
+    "pretest": "npm run prepare:native",
+    "test": "cargo test --locked --workspace",
+    "pretypecheck:only": "npm run prepare:native",
+    "typecheck:only": "cargo check --locked --workspace"
   }
 }

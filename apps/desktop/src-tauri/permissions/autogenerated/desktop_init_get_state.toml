@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-init-get-state"
+description = "Enables the desktop_init_get_state command without any pre-configured scope."
+commands.allow = ["desktop_init_get_state"]
+
+[[permission]]
+identifier = "deny-desktop-init-get-state"
+description = "Denies the desktop_init_get_state command without any pre-configured scope."
+commands.deny = ["desktop_init_get_state"]

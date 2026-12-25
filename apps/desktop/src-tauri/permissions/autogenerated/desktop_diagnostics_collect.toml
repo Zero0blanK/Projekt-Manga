@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-diagnostics-collect"
+description = "Enables the desktop_diagnostics_collect command without any pre-configured scope."
+commands.allow = ["desktop_diagnostics_collect"]
+
+[[permission]]
+identifier = "deny-desktop-diagnostics-collect"
+description = "Denies the desktop_diagnostics_collect command without any pre-configured scope."
+commands.deny = ["desktop_diagnostics_collect"]

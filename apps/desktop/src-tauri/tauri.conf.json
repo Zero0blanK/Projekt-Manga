@@ -1,0 +1,25 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Projekt Manga",
+  "version": "2.0.0",
+  "identifier": "com.projektmanga.desktop",
+  "build": {
+    "frontendDist": "../../web/dist-spa"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "resources": {
+      "../../web/dist-spa/": "web-spa/",
+      "../../../target/release/pm-sandbox*": "./"
+    },
+    "icon": ["icons/icon.ico", "icons/icon.png"]
+  }
+}

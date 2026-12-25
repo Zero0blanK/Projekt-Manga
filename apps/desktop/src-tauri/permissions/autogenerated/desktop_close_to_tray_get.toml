@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-close-to-tray-get"
+description = "Enables the desktop_close_to_tray_get command without any pre-configured scope."
+commands.allow = ["desktop_close_to_tray_get"]
+
+[[permission]]
+identifier = "deny-desktop-close-to-tray-get"
+description = "Denies the desktop_close_to_tray_get command without any pre-configured scope."
+commands.deny = ["desktop_close_to_tray_get"]
