@@ -52,9 +52,9 @@ const repositoryWithListingSchema = z.object({
   id: z.string(),
   url: z.string(),
   name: z.string().nullable(),
-  badge_label: z.string().nullable(),
-  description: z.string().nullable(),
-  website: z.string().nullable(),
+  badge_label: z.string().nullable().optional(),
+  description: z.string().nullable().optional(),
+  website: z.string().nullable().optional(),
   added_at: z.string(),
   last_fetched_at: z.string().nullable(),
   enabled: z.boolean(),
@@ -111,7 +111,8 @@ export const staticDataQueries = {
   repositories: {
     queryKey: queryKeys.extensionRepositories,
     queryFn: ({ signal }: { signal: AbortSignal }) => listExtensionRepositories(signal),
-    staleTime: STATIC_DATA_STALE_TIME,
+    staleTime: LOCAL_STATIC_DATA_STALE_TIME,
+    refetchOnWindowFocus: true,
   },
   installedExtensions: {
     queryKey: queryKeys.installedExtensions,

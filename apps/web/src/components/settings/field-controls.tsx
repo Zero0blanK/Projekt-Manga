@@ -59,12 +59,16 @@ export function Panel({
   const density = useSetting('density', 'Comfortable') as string;
   const d = DENSITY_CLASSES[density] ?? DENSITY_CLASSES.Comfortable;
   return (
-    <section className={`rounded-2xl border border-border/60 bg-surface/40 ${d.panel}`}>
-      <div>
-        <h2 className="text-display text-2xl text-foreground">{title}</h2>
-        <p className="mt-1 text-xs text-muted-foreground">{subtitle}</p>
+    <section
+      className={`rounded-2xl border border-border/60 bg-card/55 shadow-[0_1px_2px_rgba(0,0,0,0.04)] ${d.panel}`}
+    >
+      <div className="border-b border-border/45 pb-4">
+        <h2 className="text-display text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+          {title}
+        </h2>
+        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{subtitle}</p>
       </div>
-      <div className={`mt-6 ${d.stack}`}>{children}</div>
+      <div className={`mt-5 ${d.stack}`}>{children}</div>
     </section>
   );
 }
@@ -74,8 +78,9 @@ export function Group({ label }: { label: string }) {
   if (useContext(CompactFieldsContext))
     return <h3 className="pb-1 pt-5 text-xs font-medium text-muted-foreground">{label}</h3>;
   return (
-    <div className="border-t border-border/50 pt-5 first:border-0 first:pt-0">
-      <h3 className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted-foreground">
+    <div className="border-t border-border/45 pt-5 first:border-0 first:pt-0">
+      <h3 className="inline-flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.15em] text-primary/85">
+        <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-primary/65" />
         {label}
       </h3>
     </div>
@@ -137,16 +142,16 @@ export function Field({
     );
   }
   return (
-    // Stacked on a phone: the row never wraps and the label alone may reach `max-w-sm`
-    // (384px), so label + control cannot fit side by side below `sm`.
+    // Stacked on a phone: the row never wraps and the label alone may reach `max-w-md`,
+    // so label + control cannot fit side by side below `sm`.
     <div
-      className={`flex flex-col gap-2 first:border-0 first:pt-0 sm:flex-row sm:items-start sm:justify-between sm:gap-6 ${spacing} ${
+      className={`flex flex-col gap-2 first:border-0 first:pt-0 sm:flex-row sm:items-center sm:justify-between sm:gap-6 ${spacing} ${
         disabled ? 'pointer-events-none opacity-45' : ''
       }`}
       aria-disabled={disabled || undefined}
       inert={disabled || undefined}
     >
-      <div className="min-w-0 sm:max-w-sm">
+      <div className="min-w-0 sm:max-w-md">
         <div
           id={labelId}
           className={`font-medium text-foreground ${nested ? 'text-[13px]' : 'text-sm'}`}

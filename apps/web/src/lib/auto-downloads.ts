@@ -4,6 +4,7 @@ import {
   type DownloadSummary,
   type MangaChapterRecord,
 } from '@projekt-manga/api-client';
+import type { ContentKind } from '@projekt-manga/types';
 import { getAppState, getSetting } from '@/lib/app-store';
 import { fetchDownloads } from '@/lib/shared-queries';
 
@@ -86,7 +87,7 @@ export function deleteAfterReadTarget<T extends ChapterRef>(
   return record && !record.is_bookmark ? record : null;
 }
 
-type TitleRef = { source: string; slug: string; title: string };
+type TitleRef = { source: string; slug: string; title: string; kind?: ContentKind };
 
 /** Queues downloads for chapters of one title. Failures (storage limit, a full queue) are
  * counted, not thrown: an automatic download must never break the action that caused it. */
@@ -132,7 +133,10 @@ export async function autoDownloadNewChapters(
 ) {
   if (chapters.length === 0) return;
   const scope = getSetting(AUTO_DOWNLOAD_NEW, 'off') as string;
-  if (!autoDownloadApplies(scope, manga.id, getAppState().categoryMembers)) return;
+  const appState = getAppState();
+  const kind: ContentKind = manga.kind ?? 'manga';
+  const members = appState.categoryMembersByKind[kind] ?? appState.categoryMembers;
+  if (!autoDownloadApplies(scope, manga.id, members)) return;
   await queueChapterDownloads(manga, chapters);
 }
 

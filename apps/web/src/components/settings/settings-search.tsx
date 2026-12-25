@@ -139,20 +139,26 @@ const groups: Array<{ section: SectionId; description: string; labels: string[] 
   {
     section: 'extensions',
     description:
-      'Trusted source index URLs, repositories, installation, source health, manga and anime extension engines, and torrent indexers',
+      'Trusted source index URLs, repositories, installation, source health, ProMa-Engines, external Suwayomi server, and torrent indexers',
     labels: [
       'Add a repository',
       'Extension repositories',
       'Hide titles already in your library',
       'Show sources with results first',
       'Hide sources with no results',
-      'Open browser checks automatically',
+      'Pass browser checks automatically',
+      'Warn before installing from unsigned repositories',
       'Source health',
-      'Extension engines',
+      'ProMa-Engines',
+      'Cloudflare solver',
+      'FlareSolverr',
+      'Byparr',
       'Extension engine',
+      'Extension engines',
       'Built-in engine',
       'Manga engine',
       'Manga extensions',
+      'External Suwayomi server',
       'External server',
       'Anime engine',
       'Anime extensions',
@@ -221,8 +227,9 @@ const groups: Array<{ section: SectionId; description: string; labels: string[] 
   },
   {
     section: 'about',
-    description: 'Versions, updates, start-up, diagnostics and application resources',
-    labels: ['Server', 'Build', 'Diagnostics', 'Resources'],
+    description:
+      'Versions, updates, start-up, shared storage, diagnostics and application resources',
+    labels: ['Server', 'Build', 'Share data with Web', 'Data folder', 'Diagnostics', 'Resources'],
   },
   { section: 'changelog', description: 'Release history and changes', labels: ['Changelog'] },
 ];
@@ -271,11 +278,11 @@ export function SettingsSearch({
   return (
     <div>
       {normalized && (
-        <div className="mt-2 rounded-xl border border-border p-3">
-          <p role="status" className="text-xs text-muted-foreground">
-            {results.length} matching settings
+        <div className="mt-2 rounded-2xl border border-border/60 bg-card/95 p-3 shadow-lg backdrop-blur">
+          <p role="status" className="px-2 text-[11px] font-medium text-muted-foreground">
+            {results.length} matching {results.length === 1 ? 'setting' : 'settings'}
           </p>
-          <ul className="mt-2 max-h-64 space-y-2 overflow-y-auto">
+          <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
             {results.map((match) => (
               <li key={`${match.section}:${match.label}`}>
                 <button
@@ -285,11 +292,15 @@ export function SettingsSearch({
                   onClick={() => {
                     onSelect(match.section, match.label);
                   }}
-                  className="w-full rounded-lg px-2 py-1 text-left text-sm hover:bg-accent disabled:opacity-60"
+                  className="w-full rounded-xl px-2.5 py-2 text-left text-sm transition hover:bg-accent/70 disabled:opacity-60"
                 >
-                  <span className="font-medium">{match.label}</span>
-                  <span className="ml-2 text-xs text-muted-foreground">{match.section}</span>
-                  <span className="block text-xs text-muted-foreground">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">{match.label}</span>
+                    <span className="rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium capitalize text-muted-foreground">
+                      {match.section}
+                    </span>
+                  </div>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
                     {match.desktop && !desktop
                       ? 'Available in the desktop app. This browser cannot change this setting.'
                       : match.description}

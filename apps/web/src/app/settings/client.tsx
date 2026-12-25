@@ -168,17 +168,23 @@ export function SettingsPageClient() {
 
   return (
     <div className={PAGE_FRAME}>
-      <h1 className="text-display text-3xl text-foreground sm:text-4xl lg:text-5xl">Settings</h1>
+      <header className="border-b border-border/50 pb-5">
+        <h1 className="text-display text-3xl text-foreground sm:text-4xl">Settings</h1>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Personalize reading, playback, sources, backups, and desktop behavior.
+        </p>
+      </header>
+
       {focusMessage && (
-        <p role="status" className="mt-2 text-xs text-muted-foreground">
+        <p role="status" className="mt-3 text-xs text-muted-foreground">
           {focusMessage}
         </p>
       )}
 
-      <div className="mt-8 grid gap-8 md:grid-cols-[220px_1fr]">
+      <div className="mt-7 grid gap-8 md:grid-cols-[240px_1fr]">
         <SettingsNav active={active} onChange={select} />
 
-        <div ref={panel} className="min-w-0">
+        <div ref={panel} className="min-w-0 max-w-4xl">
           {active === 'account' && <AccountPanel />}
           {active === 'appearance' && <AppearancePanel />}
           {active === 'library' && <LibraryPanel />}

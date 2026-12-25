@@ -56,9 +56,18 @@ async function withStore<T>(
   const db = await openDb();
   try {
     return await new Promise<T>((resolve, reject) => {
-      const request = run(db.transaction(STORE, mode).objectStore(STORE));
-      request.onsuccess = () => resolve(request.result);
+      const tx = db.transaction(STORE, mode);
+      const request = run(tx.objectStore(STORE));
+      let result: T;
+      let hasResult = false;
+      request.onsuccess = () => {
+        result = request.result;
+        hasResult = true;
+      };
       request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve(hasResult ? result : request.result);
+      tx.onerror = () => reject(tx.error ?? request.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     });
   } finally {
     db.close();

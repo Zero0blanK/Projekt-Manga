@@ -63,39 +63,44 @@ export function installProgressOutbox(): () => void {
   installed = true;
   setProgressOutboxStore({ read, write, owner });
 
+  let disposed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const flush = async () => {
+    if (disposed) return;
     clearTimeout(timer);
     timer = undefined;
     if (pendingProgressWrites().length === 0) return;
     const { sent, remaining } = await flushProgressOutbox();
+    if (disposed) return;
     if (sent > 0) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
       void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
       void queryClient.invalidateQueries({ queryKey: queryKeys.history });
     }
-    if (remaining > 0) timer = setTimeout(() => void flush(), RETRY_MS);
+    if (!disposed && remaining > 0) timer = setTimeout(() => void flush(), RETRY_MS);
   };
 
   const onOnline = () => void flush();
   window.addEventListener('online', onOnline);
   // The server answering again (connection-banner.tsx checks it) is the surest sign.
   const unsubscribeCache = queryClient.getQueryCache().subscribe((event) => {
-    if (event.type !== 'updated' || event.action.type !== 'success') return;
+    if (disposed || event.type !== 'updated' || event.action.type !== 'success') return;
     const [key] = event.query.queryKey;
     if (key === 'connection-health' || key === queryKeys.session[0]) void flush();
   });
   // Something was just kept: try again later rather than straight away (it just failed).
   const unsubscribeOutbox = onProgressOutboxChange(() => {
-    if (timer === undefined && pendingProgressWrites().length > 0) {
+    if (!disposed && timer === undefined && pendingProgressWrites().length > 0) {
       timer = setTimeout(() => void flush(), RETRY_MS);
     }
   });
   void flush();
 
   return () => {
+    disposed = true;
     installed = false;
     clearTimeout(timer);
+    timer = undefined;
     window.removeEventListener('online', onOnline);
     unsubscribeCache();
     unsubscribeOutbox();

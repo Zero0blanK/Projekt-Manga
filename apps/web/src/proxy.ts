@@ -52,10 +52,15 @@ export function proxy(request: NextRequest) {
     `http://127.0.0.1:${apiPort ?? '4000'}`,
   );
 
-  // Set only by the desktop app, whose web server listens on loopback alone. The Host check
-  // keeps a site that points its own name at 127.0.0.1 from borrowing the token.
+  // Set only by the desktop app, whose web server listens on loopback alone. The Host and
+  // Sec-Fetch-Site checks keep cross-site requests or DNS-rebinding pages from borrowing the token.
   const adminToken = process.env.PROJEKT_MANGA_DESKTOP_ADMIN_TOKEN;
-  if (!adminToken || !DESKTOP_HOSTS.has(host)) return NextResponse.rewrite(target);
+  const secFetchSite = request.headers.get('sec-fetch-site')?.toLowerCase();
+  const sameOriginFetch =
+    !secFetchSite || secFetchSite === 'same-origin' || secFetchSite === 'none';
+  if (!adminToken || !DESKTOP_HOSTS.has(host) || !sameOriginFetch) {
+    return NextResponse.rewrite(target);
+  }
 
   const headers = new Headers(request.headers);
   headers.set('x-admin-token', adminToken);

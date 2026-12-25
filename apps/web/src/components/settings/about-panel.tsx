@@ -10,7 +10,9 @@ import {
   CloseToTrayControl,
   StartupBackgroundControl,
 } from '@/components/settings/startup-background-control';
+import { SharedStorageControl } from '@/components/settings/shared-storage-control';
 import { CURRENT_RELEASE, RELEASES } from '@/lib/changelog';
+import { desktopBridge } from '@/lib/desktop-bridge';
 import { formatRelative } from '@/lib/manga-data';
 import { CheckCircle2, XCircle, Loader2, ExternalLink, Heart } from 'lucide-react';
 
@@ -37,13 +39,11 @@ const RESOURCE_LINKS = [
   },
 ];
 
-const credits = [
+const baseCredits: ReadonlyArray<readonly [string, string]> = [
   ['Framework', 'Next.js + React 19'],
   ['Styling', 'Tailwind CSS 4'],
   ['Components', 'shadcn/ui'],
   ['Icons', 'Lucide'],
-  ['Server', 'Express + Prisma'],
-  ['Desktop shell', 'Electron'],
 ];
 
 type Health = { state: 'checking' | 'ok' | 'down'; checkedAt?: string };
@@ -124,6 +124,18 @@ function ServerStatus() {
 }
 
 export function AboutPanel() {
+  const [isDesktop, setIsDesktop] = useState(false);
+
+  useEffect(() => {
+    setIsDesktop(desktopBridge() !== null);
+  }, []);
+
+  const credits: ReadonlyArray<readonly [string, string]> = [
+    ...baseCredits,
+    ['Server', isDesktop ? 'Rust (pm-server)' : 'Express + Prisma'],
+    ['Desktop shell', 'Tauri 2 (Rust)'],
+  ];
+
   return (
     <div className="space-y-6">
       <Panel title="About" subtitle="What's under the hood">
@@ -154,6 +166,7 @@ export function AboutPanel() {
         <UpdateControls />
         <StartupBackgroundControl />
         <CloseToTrayControl />
+        <SharedStorageControl />
 
         <Field label="Diagnostics" hint="Versions, sources and logs, with secrets removed">
           <DiagnosticReportButton />

@@ -14,6 +14,7 @@ import { useDesktopApiStarting, useDesktopInitReady, useDocumentReady } from '@/
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { useWarmStartupStaticData } from '@/lib/startup-static-data';
 import { useSetting } from '@/lib/app-store';
+import { useUiSettingsSync } from '@/lib/ui-settings-sync';
 import {
   ACCENT_USES,
   applyAppearance,
@@ -56,6 +57,7 @@ const UpdatePrompt = dynamic(
 );
 
 export function AppShell({ children }: { children: ReactNode }) {
+  useUiSettingsSync();
   const router = useRouter();
   const pathname = usePathname();
   const [hasUpdates, setHasUpdates] = useState(false);

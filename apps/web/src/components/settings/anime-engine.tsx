@@ -15,26 +15,21 @@ import {
   updateAnimeEngine,
   type AnimeEngineStatus,
 } from '@projekt-manga/api-client';
+import { Download, ExternalLink, Play, RefreshCw, Square, Trash2, X } from 'lucide-react';
+import { ActionButton, LoadingBlock, ToggleSwitch } from '@/components/settings/field-controls';
+import { ProMaSolverSection } from '@/components/settings/proma-solver-section';
 import { useConfirm } from '@/hooks/use-confirm';
+import { toast } from '@/hooks/use-toast';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { reportError } from '@/lib/report-error';
 
-const ANIME_ENGINE_KEY = ['anime-engine'] as const;
-
-const STATE_LABELS: Record<AnimeEngineStatus['state'], string> = {
-  'not-installed': 'Not installed',
-  downloading: 'Downloading',
-  stopped: 'Stopped',
-  starting: 'Starting…',
-  running: 'Running',
-  error: 'Stopped with an error',
-};
+const ANIME_ENGINE_KEY = queryKeys.animeEngine;
 
 const STEP_LABELS = {
-  engine: 'Downloading the engine',
+  engine: 'Downloading ProMa-Engines',
   libs: 'Downloading runtime libraries',
-  runtime: 'Downloading Java',
-  unpack: 'Unpacking Java',
+  runtime: 'Downloading Java 21 runtime',
+  unpack: 'Unpacking Java 21 runtime',
 } as const;
 
 const megabytes = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
@@ -44,12 +39,16 @@ const compactSize = (bytes: number) => {
   return `${bytes} B`;
 };
 
-const button =
-  'rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50';
+function formatRuntime(runtime: string | null | undefined): string {
+  if (!runtime) return 'Java 21';
+  if (runtime === 'rust-proma-engines') return 'Rust host · 0 MB Java idle';
+  return `Java ${runtime}`;
+}
 
 /**
- * Settings › Extensions › Anime engine: installs, starts and stops the engine that runs
- * Aniyomi anime extensions, the way the extension engine above runs Mihon ones.
+ * Settings › Extensions › Engine (ProMa-Engines): installs, starts, stops, updates, and
+ * configures the unified Rust + micro-JVM engine for both Mihon (manga) and Aniyomi (anime)
+ * APK extensions.
  */
 export function AnimeEngine() {
   const engine = useQuery(
@@ -57,16 +56,16 @@ export function AnimeEngine() {
       queryKey: ANIME_ENGINE_KEY,
       queryFn: ({ signal }) => getAnimeEngine(signal),
       retry: false,
-      // Progress while something is under way.
       refetchInterval: (query) =>
-        query.state.data?.state === 'downloading' || query.state.data?.state === 'starting'
+        query.state.data?.state === 'downloading' ||
+        query.state.data?.state === 'starting' ||
+        query.state.data?.cloudflareBypass?.managedFlareSolverr.downloading
           ? 1000
           : false,
     },
     queryClient,
   );
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
   const [keepData, setKeepData] = useState(true);
   const { confirm, dialog } = useConfirm();
 
@@ -76,43 +75,54 @@ export function AnimeEngine() {
     done?: string | ((next: AnimeEngineStatus) => string | undefined),
   ) => {
     setBusy(true);
-    setMessage('');
     try {
       const next = await run();
       queryClient.setQueryData(ANIME_ENGINE_KEY, next);
       const text = typeof done === 'function' ? done(next) : done;
-      if (text) setMessage(text);
+      if (text) toast({ description: text });
     } catch (error) {
       reportError(error, failed);
     } finally {
       setBusy(false);
-      // A start or stop changes which anime sources and extensions there are.
+      // A start, stop, install, or remove changes available manga and anime APK sources.
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ANIME_ENGINE_KEY }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sources }),
         queryClient.invalidateQueries({ queryKey: ['extensions', 'anime'] }),
+        queryClient.invalidateQueries({ queryKey: ['suwayomi'] }),
       ]);
     }
   };
 
   const status = engine.data;
-  if (engine.isPending) return <p className="text-xs text-muted-foreground">Loading…</p>;
+  if (engine.isPending) return <LoadingBlock label="Loading ProMa-Engines status" rows={3} />;
   if (!status) {
     return (
-      <p className="text-xs text-destructive">Couldn&apos;t read the anime engine&apos;s state.</p>
+      <p role="alert" className="text-xs text-destructive">
+        Couldn&apos;t read ProMa-Engines&apos; state.
+      </p>
     );
   }
   if (status.external) {
     return (
-      <p className="text-xs text-muted-foreground">
-        Using the anime engine set by <code>ANIME_ENGINE_URL</code>; it is managed outside the app.
-      </p>
+      <div className="rounded-xl border border-primary/25 bg-primary/[0.04] px-3.5 py-3 text-xs text-muted-foreground">
+        Using an externally managed ProMa-Engines instance configured via{' '}
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+          PROMA_ENGINES_URL
+        </code>{' '}
+        or{' '}
+        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+          ANIME_ENGINE_URL
+        </code>
+        . Lifecycle controls are managed outside the app.
+      </div>
     );
   }
   if (!status.supported) {
     return (
       <p className="text-xs text-muted-foreground">
-        The anime engine needs a Java runtime, and none is published for this computer.
+        ProMa-Engines needs a compatible runtime, and no build is published for this computer. You
+        can still connect an external Suwayomi server below.
       </p>
     );
   }
@@ -124,122 +134,143 @@ export function AnimeEngine() {
       : null;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {status.state === 'not-installed' && (
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            Runs anime extension packages on this computer, out of sight. It downloads the engine
-            and a Java runtime, about 230 MB, unmodified from their publishers.{' '}
-            <a
-              href={`https://github.com/${status.repository}`}
-              target="_blank"
-              rel="noreferrer"
-              className="underline"
-            >
-              Source
-            </a>
+        <div className="space-y-3.5">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            One lightweight engine runs both <strong>Mihon (manga)</strong> and{' '}
+            <strong>Aniyomi (anime)</strong> APK extension packages locally. Downloads the native
+            Rust host, thin DEX worker, and Java 21 runtime unmodified from their publishers — the
+            JVM stays at 0 MB RAM while idle.
           </p>
-          <p className="text-xs text-muted-foreground">
-            Licenses:{' '}
-            {status.licenses.map((item, index) => (
-              <span key={item.name}>
-                {index > 0 && ', '}
-                <a href={item.url} target="_blank" rel="noreferrer" className="underline">
-                  {item.name}
-                </a>{' '}
-                ({item.license})
-              </span>
-            ))}
-          </p>
+
           {status.error && (
-            <p role="alert" className="text-xs text-destructive">
+            <p
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
               The download didn&apos;t finish: {status.error}
             </p>
           )}
-          <div className="flex justify-end">
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <LicenseLinks repository={status.repository} licenses={status.licenses} />
             <button
               type="button"
               disabled={busy}
               onClick={() => void act(installAnimeEngine, "Couldn't start the download.")}
-              className="rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3.5 py-2 text-xs font-medium text-primary-foreground shadow-sm transition hover:opacity-95 disabled:opacity-50"
             >
-              Download
+              <Download className="h-3.5 w-3.5" />
+              Install ProMa-Engines
             </button>
           </div>
         </div>
       )}
 
       {status.state === 'downloading' && (
-        <div className="space-y-2">
-          <p className="text-sm" role="status">
-            {STEP_LABELS[download?.step ?? 'engine']}
-            {percent !== null ? `: ${percent}%` : '…'}
-          </p>
+        <div className="space-y-2.5 rounded-xl border border-border/50 bg-muted/30 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-foreground" role="status">
+              {STEP_LABELS[download?.step ?? 'engine']}
+              {percent !== null ? ` · ${percent}%` : '…'}
+            </p>
+            {download && download.received > 0 && (
+              <span className="text-[11px] tabular-nums text-muted-foreground">
+                {compactSize(download.received)}
+                {download.total ? ` / ${compactSize(download.total)}` : ''}
+              </span>
+            )}
+          </div>
           <div
             role="progressbar"
-            aria-label="Anime engine download"
+            aria-label="ProMa-Engines download"
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent ?? undefined}
-            className="h-1.5 overflow-hidden rounded-full bg-muted"
+            className="h-2 overflow-hidden rounded-full bg-muted"
           >
             <div
-              className={`h-full bg-primary transition-all ${percent === null ? 'w-1/3 animate-pulse' : ''}`}
+              className={`h-full rounded-full bg-primary transition-all ${percent === null ? 'w-1/3 animate-pulse' : ''}`}
               style={percent !== null ? { width: `${percent}%` } : undefined}
             />
           </div>
-          <div className="flex justify-end">
-            <button
-              type="button"
+          <div className="flex justify-end pt-1">
+            <ActionButton
               disabled={busy}
               onClick={() => void act(cancelAnimeEngineInstall, "Couldn't cancel the download.")}
-              className={button}
             >
-              Cancel
-            </button>
+              <span className="inline-flex items-center gap-1.5">
+                <X className="h-3.5 w-3.5" />
+                Cancel
+              </span>
+            </ActionButton>
           </div>
         </div>
       )}
 
       {status.version && status.state !== 'downloading' && status.state !== 'not-installed' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <p className="text-sm">
-              <span className="font-medium">{STATE_LABELS[status.state]}</span>
-              <span className="text-xs text-muted-foreground">
-                {' '}
-                · engine {status.version}
-                {status.runtime ? ` · Java ${status.runtime}` : ''} · {megabytes(status.diskBytes)}{' '}
-                on disk
-              </span>
-            </p>
-            <div className="flex flex-wrap gap-2">
+        <div className="space-y-4">
+          {/* Metrics + Primary Actions */}
+          <div className="flex flex-col gap-3 rounded-xl border border-border/50 bg-muted/25 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <dl className="grid grid-cols-2 gap-x-5 gap-y-2 text-xs sm:flex sm:flex-wrap sm:items-center sm:gap-x-6">
+              <div>
+                <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  Version
+                </dt>
+                <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+                  {status.version}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  Runtime
+                </dt>
+                <dd className="mt-0.5 font-medium text-foreground">
+                  {formatRuntime(status.runtime)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                  Disk usage
+                </dt>
+                <dd className="mt-0.5 font-medium tabular-nums text-foreground">
+                  {megabytes(status.diskBytes)}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
               {status.state === 'running' || status.state === 'starting' ? (
-                <button
-                  type="button"
+                <ActionButton
                   disabled={busy}
-                  onClick={() => void act(stopAnimeEngine, "Couldn't stop the anime engine.")}
-                  className={button}
+                  onClick={() => void act(stopAnimeEngine, "Couldn't stop ProMa-Engines.")}
                 >
-                  Stop
-                </button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <Square className="h-3 w-3" />
+                    Stop
+                  </span>
+                </ActionButton>
               ) : (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void act(startAnimeEngine, "Couldn't start the anime engine.")}
-                  className={button}
+                  onClick={() => void act(startAnimeEngine, "Couldn't start ProMa-Engines.")}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition hover:opacity-95 disabled:opacity-50"
                 >
+                  <Play className="h-3 w-3" />
                   Start
                 </button>
               )}
+
               {status.update ? (
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => void act(updateAnimeEngine, "Couldn't start the update.")}
-                  className={button}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-primary/50 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary transition hover:bg-primary/15 disabled:opacity-50"
                 >
+                  <Download className="h-3.5 w-3.5" />
                   Update to {status.update.version}
                   {typeof status.update.downloadBytes === 'number' &&
                   status.update.downloadBytes > 0
@@ -247,91 +278,163 @@ export function AnimeEngine() {
                     : ''}
                 </button>
               ) : (
-                <button
-                  type="button"
+                <ActionButton
                   disabled={busy}
                   onClick={() =>
                     void act(checkAnimeEngineUpdates, "Couldn't check for updates.", (next) =>
-                      next.update ? undefined : 'You have the latest versions.',
+                      next.update
+                        ? `ProMa-Engines ${next.update.version} is available.`
+                        : 'You have the latest versions.',
                     )
                   }
-                  className={button}
                 >
-                  Check for updates
-                </button>
+                  <span className="inline-flex items-center gap-1.5">
+                    <RefreshCw className="h-3 w-3" />
+                    Check for updates
+                  </span>
+                </ActionButton>
               )}
             </div>
           </div>
+
           {status.state === 'error' && (
-            <div role="alert" className="space-y-1">
-              <p className="text-xs text-destructive">{status.error}</p>
+            <div
+              role="alert"
+              className="space-y-1.5 rounded-xl border border-destructive/30 bg-destructive/10 p-3"
+            >
+              <p className="text-xs font-medium text-destructive">{status.error}</p>
               {status.lastLines.length > 0 && (
-                <pre className="max-h-32 overflow-auto rounded-lg bg-muted p-2 text-[11px] leading-snug">
+                <pre className="max-h-36 overflow-auto rounded-lg bg-background/80 p-2 text-[11px] leading-snug text-muted-foreground">
                   {status.lastLines.join('\n')}
                 </pre>
               )}
             </div>
           )}
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={status.startWithServer === true}
-              disabled={busy}
-              onChange={(event) => {
-                const next = event.target.checked;
-                void act(() => setAnimeEngineStartWithServer(next), "Couldn't save that.");
-              }}
-            />
-            Start with the server
-          </label>
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={status.autoUpdate !== false}
-              disabled={busy}
-              onChange={(event) => {
-                const next = event.target.checked;
-                void act(() => setAnimeEngineAutoUpdate(next), "Couldn't save that.");
-              }}
-            />
-            Update automatically when there’s a new version
-          </label>
-          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-border/40 pt-3">
-            <label className="flex items-center gap-2 text-xs text-muted-foreground">
-              <input
-                type="checkbox"
-                checked={keepData}
-                onChange={(event) => setKeepData(event.target.checked)}
+
+          {/* Engine Behaviour Toggles */}
+          <div className="divide-y divide-border/45 rounded-xl border border-border/50 bg-background/50">
+            <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">Start with the server</div>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Starts ProMa-Engines automatically when the app starts.
+                </p>
+              </div>
+              <ToggleSwitch
+                label="Start with the server"
+                on={status.startWithServer !== false}
+                disabled={busy}
+                onToggle={() => {
+                  const next = status.startWithServer === false;
+                  void act(() => setAnimeEngineStartWithServer(next), "Couldn't save that.");
+                }}
               />
-              Keep installed anime extensions
-            </label>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={async () => {
-                const confirmed = await confirm({
-                  title: 'Uninstall the anime engine?',
-                  description: keepData
-                    ? 'Its Java runtime and the engine are deleted. Its extensions and their settings are kept, for when you download it again.'
-                    : 'Its Java runtime, the engine, and its extensions with their settings are deleted. Titles added from its sources stay in your library but can’t play until the engine and those extensions are back.',
-                  confirmLabel: 'Uninstall',
-                });
-                if (!confirmed) return;
-                void act(() => removeAnimeEngine(keepData), "Couldn't uninstall the anime engine.");
-              }}
-              className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-xs font-medium text-destructive disabled:opacity-50"
-            >
-              Uninstall
-            </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 px-3.5 py-3">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">Update automatically</div>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Installs verified ProMa-Engines releases when a newer version is found.
+                </p>
+              </div>
+              <ToggleSwitch
+                label="Update automatically when there’s a new version"
+                on={status.autoUpdate !== false}
+                disabled={busy}
+                onToggle={() => {
+                  const next = status.autoUpdate === false;
+                  void act(() => setAnimeEngineAutoUpdate(next), "Couldn't save that.");
+                }}
+              />
+            </div>
+          </div>
+
+          {/* Cloudflare Solver (FlareSolverr / Byparr) */}
+          {status.cloudflareBypass && (
+            <ProMaSolverSection solver={status.cloudflareBypass} disabled={busy} onMutate={act} />
+          )}
+
+          {/* Footer: Credits + Uninstall */}
+          <div className="flex flex-col gap-3 border-t border-border/45 pt-3.5 sm:flex-row sm:items-center sm:justify-between">
+            <LicenseLinks repository={status.repository} licenses={status.licenses} />
+
+            <div className="flex flex-wrap items-center justify-end gap-3">
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={keepData}
+                  onChange={(event) => setKeepData(event.target.checked)}
+                />
+                Keep installed extensions
+              </label>
+              <ActionButton
+                variant="destructive"
+                disabled={busy}
+                onClick={async () => {
+                  const confirmed = await confirm({
+                    title: 'Uninstall ProMa-Engines?',
+                    description: keepData
+                      ? 'The engine binary, worker, and Java runtime are deleted. Installed manga and anime extensions and their settings are kept for when you reinstall.'
+                      : 'The engine, its Java runtime, and all installed manga and anime extensions with their settings are deleted. Titles in your library stay until you reinstall.',
+                    confirmLabel: 'Uninstall',
+                  });
+                  if (!confirmed) return;
+                  void act(() => removeAnimeEngine(keepData), "Couldn't uninstall ProMa-Engines.");
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Trash2 className="h-3 w-3" />
+                  Uninstall
+                </span>
+              </ActionButton>
+            </div>
           </div>
         </div>
       )}
-      {message && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {message}
-        </p>
-      )}
+
       {dialog}
+    </div>
+  );
+}
+
+function LicenseLinks({
+  repository,
+  licenses,
+}: {
+  repository: string;
+  licenses: AnimeEngineStatus['licenses'];
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+      <a
+        href={`https://github.com/${repository}`}
+        target="_blank"
+        rel="noreferrer"
+        className="inline-flex items-center gap-1 font-medium text-foreground/85 underline-offset-2 hover:underline"
+      >
+        {repository}
+        <ExternalLink className="h-3 w-3" />
+      </a>
+      {licenses.length > 0 && (
+        <span>
+          ·{' '}
+          {licenses.map((item, index) => (
+            <span key={item.name}>
+              {index > 0 && ', '}
+              <a
+                href={item.url}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-2 hover:text-foreground"
+              >
+                {item.name}
+              </a>{' '}
+              ({item.license})
+            </span>
+          ))}
+        </span>
+      )}
     </div>
   );
 }

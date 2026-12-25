@@ -22,7 +22,16 @@ export function useWakeLock(enabled: boolean) {
     const acquire = async () => {
       if (released || document.visibilityState !== 'visible') return;
       try {
-        sentinel = await navigator.wakeLock.request('screen');
+        const next = await navigator.wakeLock.request('screen');
+        if (released || document.visibilityState !== 'visible') {
+          void next.release().catch(() => {});
+          return;
+        }
+        const prev = sentinel;
+        sentinel = next;
+        if (prev && prev !== next) {
+          void prev.release().catch(() => {});
+        }
       } catch {
         /* denied (battery saver, no user activation) — reading still works */
       }

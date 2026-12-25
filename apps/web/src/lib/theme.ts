@@ -77,7 +77,7 @@ export const ACCENTS: Array<{ value: string; label: string }> = [
 export type UiStyle = 'classic' | 'frost' | 'ink';
 
 export const UI_STYLES: Array<{ id: UiStyle; label: string; hint: string }> = [
-  { id: 'classic', label: 'Classic', hint: 'The look you know: rounded and roomy' },
+  { id: 'classic', label: 'Classic', hint: 'Clean and roomy, with subtle corners' },
   { id: 'frost', label: 'Frost', hint: 'Frosted glass, compact and quiet' },
   { id: 'ink', label: 'Ink', hint: 'Bold outlines and hard shadows, like a comic panel' },
 ];

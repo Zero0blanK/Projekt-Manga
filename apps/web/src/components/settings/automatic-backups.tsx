@@ -139,7 +139,18 @@ export function AutomaticBackups({
   const bridge = desktop();
   const openFolder = () => {
     if (!status || !bridge?.openPath) return;
-    bridge.openPath(status.folder).catch(() => toast({ description: "Couldn't open the folder." }));
+    bridge
+      .openPath(status.folder)
+      .then((result) => {
+        const env = result as { success?: boolean; message?: string } | null | undefined;
+        if (env && env.success === false) {
+          toast({
+            variant: 'destructive',
+            description: env.message || "Couldn't open the folder.",
+          });
+        }
+      })
+      .catch(() => toast({ variant: 'destructive', description: "Couldn't open the folder." }));
   };
 
   if (unavailable) {

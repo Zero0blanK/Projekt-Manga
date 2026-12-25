@@ -75,6 +75,12 @@ const readDesktopInitState = async (): Promise<DesktopInitState | null> => {
   return data as DesktopInitState;
 };
 
+function formatLimitGbInput(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  const gb = bytes / 1024 ** 3;
+  return String(Number(gb.toFixed(2)));
+}
+
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -130,7 +136,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
     getDownloadStats(controller.signal)
       .then((value) => {
         setStats(value);
-        setLimitGb(String(value.storageLimit / 1024 ** 3));
+        setLimitGb(formatLimitGbInput(value.storageLimit));
       })
       .catch((error) => {
         if (!isAborted(error)) reportError(error, "Couldn't load download storage usage.");
@@ -153,7 +159,7 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
     try {
       const { bytes } = await setDownloadStorageLimit(limitBytes);
       setStats((current) => (current ? { ...current, storageLimit: bytes } : current));
-      setLimitGb(String(bytes / 1024 ** 3));
+      setLimitGb(formatLimitGbInput(bytes));
       setLimitNotice('Storage limit saved.');
     } catch (error) {
       reportError(error, "Couldn't save the storage limit.");
@@ -270,7 +276,9 @@ export function SyncPanel({ show = 'sync' }: { show?: 'sync' | 'downloads' | 'li
               </form>
               <p className="text-xs tabular-nums text-muted-foreground">
                 {stats
-                  ? `${formatBytes(stats.totalSize)} of ${formatBytes(stats.storageLimit)} used`
+                  ? stats.storageLimit > 0
+                    ? `${formatBytes(stats.totalSize)} of ${formatBytes(stats.storageLimit)} used`
+                    : `${formatBytes(stats.totalSize)} used · Unlimited`
                   : 'Loading storage limit…'}
               </p>
               {stats && validLimit && limitBytes < stats.totalSize && (

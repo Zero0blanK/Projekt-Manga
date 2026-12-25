@@ -106,7 +106,7 @@ export function AutomaticEngineUpdates() {
     if (readNotifiedKeys(notifiedRef.current).has(key)) return;
     rememberNotifiedKey(key, notifiedRef.current);
 
-    const title = `Anime engine ${offer.version} available`;
+    const title = `ProMa-Engines ${offer.version} available`;
     const description =
       typeof offer.downloadBytes === 'number' && offer.downloadBytes > 0
         ? offer.incremental

@@ -378,7 +378,12 @@ function ocrWorker(): Promise<TesseractWorker> {
         workerBlobURL: false,
         gzip: true,
       });
-      await created.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK_VERT_TEXT });
+      try {
+        await created.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_BLOCK_VERT_TEXT });
+      } catch (error) {
+        await created.terminate().catch(() => undefined);
+        throw error;
+      }
       return created;
     })
     .catch((error) => {
@@ -499,7 +504,7 @@ export async function cropAsPng({ grey }: PageCrop): Promise<string> {
 
 /** Runs client-side Tesseract OCR on `url` and returns dialogue regions in reading order. */
 export async function readPageText(url: string): Promise<TextRegion[]> {
-  const crops = await cropPageText(url);
+  const crops = (await cropPageText(url)).slice(0, 60);
   if (crops.length === 0) return [];
   activeOcrJobs += 1;
   clearWorkerIdleTimer();
