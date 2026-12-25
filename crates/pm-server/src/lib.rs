@@ -783,15 +783,46 @@ async fn patch_library_state(
     Json(body): Json<Value>,
 ) -> Response {
     let uid = current_user_id(&state, &headers);
+    let shelf_push = body
+        .get("shelf_status")
+        .or_else(|| body.get("status"))
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let score_push = body
+        .get("score")
+        .and_then(|v| v.as_f64())
+        .filter(|s| s.is_finite())
+        .map(|s| if s <= 10.0 { (s * 10.0).round() as i64 } else { s.round() as i64 });
     let db_path = state.config.db_path.clone();
+    let uid_for_db = uid.clone();
+    let mid_for_db = manga_id.clone();
     match tokio::task::spawn_blocking(move || {
         let conn = db::open_db(&db_path)?;
-        db::upsert_library_state_for_user(&conn, &manga_id, &body, uid.as_deref())
+        db::upsert_library_state_for_user(&conn, &mid_for_db, &body, uid_for_db.as_deref())
     })
     .await
     {
         Ok(Ok(row)) => {
             state.announce("library");
+            if let Some(u) = uid {
+                if shelf_push.is_some() || score_push.is_some() {
+                    let st = state.clone();
+                    tokio::spawn(async move {
+                        trackers::push_library_state_for_manga(
+                            &st.guarded_http,
+                            &st.direct_http,
+                            &st.config.db_path,
+                            &st.config.data_dir,
+                            st.port,
+                            &u,
+                            &manga_id,
+                            shelf_push,
+                            score_push,
+                        )
+                        .await;
+                    });
+                }
+            }
             ok_json(row).into_response()
         }
         Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
@@ -849,14 +880,64 @@ async fn mark_chapter_read(
 ) -> Response {
     let uid = current_user_id(&state, &headers);
     let db_path = state.config.db_path.clone();
-    match tokio::task::spawn_blocking(move || {
+    let uid_for_db = uid.clone();
+    let slug_for_db = manga_slug.clone();
+    let key_for_db = chapter_key.clone();
+    let source_hint = body
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    match tokio::task::spawn_blocking(move || -> rusqlite::Result<(usize, Option<(String, i64)>)> {
         let conn = db::open_db(&db_path)?;
-        db::update_chapter_state_for_user(&conn, uid.as_deref(), &manga_slug, &chapter_key, &body, Some(true), None, None, None)
+        let count = db::update_chapter_state_for_user(
+            &conn,
+            uid_for_db.as_deref(),
+            &slug_for_db,
+            &key_for_db,
+            &body,
+            Some(true),
+            None,
+            None,
+            None,
+        )?;
+        let tracker_info = if uid_for_db.is_some() {
+            conn.query_row::<(Option<String>, f64), _, _>(
+                "SELECT manga_id, chapter_number FROM chapters
+                 WHERE manga_slug = ?1 AND source_chapter_key = ?2
+                   AND (?3 IS NULL OR source = ?3)
+                 LIMIT 1",
+                params![&slug_for_db, &key_for_db, source_hint.as_deref()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok()
+            .and_then(|(mid, num)| mid.map(|m| (m, num.floor() as i64)))
+        } else {
+            None
+        };
+        Ok((count, tracker_info))
     })
     .await
     {
-        Ok(Ok(count)) => {
+        Ok(Ok((count, tracker_info))) => {
             state.announce("progress");
+            if let (Some(u), Some((mid, progress))) = (uid, tracker_info) {
+                if progress > 0 {
+                    let st = state.clone();
+                    tokio::spawn(async move {
+                        trackers::push_progress_for_manga(
+                            &st.guarded_http,
+                            &st.direct_http,
+                            &st.config.db_path,
+                            &st.config.data_dir,
+                            st.port,
+                            &u,
+                            &mid,
+                            progress,
+                        )
+                        .await;
+                    });
+                }
+            }
             ok_json(json!({ "count": count })).into_response()
         }
         Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
@@ -3760,12 +3841,25 @@ async fn add_ext_repo(State(state): State<AppState>, Json(body): Json<Value>) ->
 
 async fn delete_ext_repo(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     let db_path = state.config.db_path.clone();
-    let _ = tokio::task::spawn_blocking(move || {
-        if let Ok(conn) = db::open_db(&db_path) {
-            let _ = conn.execute("DELETE FROM extension_repositories WHERE id = ?1", params![&id]);
-        }
+    let was_mihon = tokio::task::spawn_blocking(move || -> bool {
+        let Ok(conn) = db::open_db(&db_path) else {
+            return false;
+        };
+        let fmt: Option<String> = conn
+            .query_row(
+                "SELECT format FROM extension_repositories WHERE id = ?1",
+                params![&id],
+                |r| r.get(0),
+            )
+            .ok();
+        let _ = conn.execute("DELETE FROM extension_repositories WHERE id = ?1", params![&id]);
+        fmt.as_deref() == Some("mihon")
     })
-    .await;
+    .await
+    .unwrap_or(false);
+    if was_mihon {
+        state.engines.sync_mihon_repos(&state.config.db_path).await;
+    }
     ok_json(Value::Null).into_response()
 }
 

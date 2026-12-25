@@ -214,8 +214,9 @@ fn fresh_migrations_auth_crypto_notifications_translate_and_restore() {
     )
     .expect("login");
     assert_eq!(logged["id"].as_str(), Some(uid));
-    let revoked = auth::change_password(&db_path, uid, &tok1, "password123", "newpassword456")
-        .expect("change pw");
+    let (revoked, _rotated_tok) =
+        auth::change_password(&db_path, uid, &tok1, "password123", "newpassword456", None)
+            .expect("change pw");
     assert_eq!(revoked, 1);
 
     // Notification channels (encrypted at rest, masked on read)
@@ -1046,5 +1047,210 @@ async fn batch_1a_migration_notifications_and_download_restore_contracts() {
     assert_eq!(res2["restored"], 0);
     assert_eq!(res2["relinked"], 1);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn batch_2_linked_read_propagation_sync_conflicts_and_komga_tracker() {
+    use crate::{auth, migrations, trackers};
+
+    let dir = temp_dir("batch-2");
+    let db_path = dir.join("pm.db");
+    {
+        let conn = db::open_db(&db_path).expect("open db");
+        migrations::ensure_schema(&conn).expect("schema");
+    }
+
+    // 1. Linked-source read-state propagation across manga_links.
+    {
+        let conn = db::open_db(&db_path).unwrap();
+        let (m1, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({ "source": "src-1", "slug": "hero", "title": "Hero", "in_library": true }),
+        )
+        .unwrap();
+        let (m2, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({ "source": "src-2", "slug": "hero-alt", "title": "Hero Alt", "in_library": false }),
+        )
+        .unwrap();
+        let id1 = m1["id"].as_str().unwrap();
+        let id2 = m2["id"].as_str().unwrap();
+        db::upsert_chapter_from_value(
+            &conn,
+            Some(id1),
+            "src-1",
+            "hero",
+            &json!({ "source_chapter_key": "k1-5", "chapter_number": 5.0 }),
+        )
+        .unwrap();
+        db::upsert_chapter_from_value(
+            &conn,
+            Some(id2),
+            "src-2",
+            "hero-alt",
+            &json!({ "source_chapter_key": "k2-5", "chapter_number": 5.0 }),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO manga_links (id, user_id, primary_id, linked_id, priority, created_at)
+             VALUES ('lnk1', NULL, ?1, ?2, 0, '2026-01-01T00:00:00Z')",
+            rusqlite::params![id1, id2],
+        )
+        .unwrap();
+
+        db::update_chapter_state_for_user(
+            &conn,
+            None,
+            "hero",
+            "k1-5",
+            &json!({ "source": "src-1", "manga_id": id1, "chapter_number": 5.0 }),
+            Some(true),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let peer_read: bool = conn
+            .query_row(
+                "SELECT is_read FROM chapters WHERE manga_id = ?1 AND chapter_number = 5.0",
+                rusqlite::params![id2],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(peer_read, "marking ch 5 read on primary must propagate to linked source");
+    }
+
+    // 2. Sync push: generation 409 conflict & auto-creating missing chapter rows.
+    let (user, _) = auth::register(
+        &db_path,
+        &json!({ "email": "sync2@example.com", "password": "password123" }),
+        None,
+    )
+    .unwrap();
+    let uid = user["id"].as_str().unwrap();
+    let conflict = auth::sync_push(&db_path, uid, &json!({ "generation": 999 }));
+    assert!(matches!(conflict, Err(auth::SyncPushError::ResetRequired(0))));
+
+    let pushed = auth::sync_push(
+        &db_path,
+        uid,
+        &json!({
+            "generation": 0,
+            "chapter_state": [{
+                "source": "src-1",
+                "manga_slug": "hero",
+                "source_chapter_key": "k-new-99",
+                "chapter_number": 99.0,
+                "is_read": true,
+                "updated_at": "2099-01-01T00:00:00Z"
+            }]
+        }),
+    )
+    .expect("sync push should auto-create stub chapter and clamp future timestamp");
+    assert_eq!(pushed["chapter_state"]["applied"], 1);
+
+    // 3. Komga tracker search + live entry + sync against mock loopback server.
+    let pushed_progress = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0));
+    let pushed_clone = pushed_progress.clone();
+    let app = axum::Router::new()
+        .route(
+            "/api/v1/series",
+            axum::routing::get(|| async {
+                axum::Json(json!({ "content": [{ "id": "series-42", "name": "Chainsaw Man" }] }))
+            }),
+        )
+        .route(
+            "/api/v2/series/series-42/read-progress/tachiyomi",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "booksCount": 12,
+                    "booksReadCount": 7,
+                    "booksUnreadCount": 5,
+                    "booksInProgressCount": 0,
+                    "lastReadContinuousNumberSort": 7,
+                    "maxNumberSort": 12
+                }))
+            })
+            .put(move |axum::Json(body): axum::Json<serde_json::Value>| {
+                let p = pushed_clone.clone();
+                async move {
+                    if let Some(n) = body.get("lastBookNumberSortRead").and_then(|v| v.as_i64()) {
+                        p.store(n, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    axum::http::StatusCode::NO_CONTENT
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    // Store Komga credentials in tracker_accounts.
+    {
+        let conn = db::open_db(&db_path).unwrap();
+        let enc = crate::crypto::encrypt_secret(
+            &dir,
+            &json!({ "base_url": format!("http://127.0.0.1:{port}"), "api_key": "k-secret" }).to_string(),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO tracker_accounts (id, user_id, tracker, tracker_user_id, tracker_username, access_token, created_at, updated_at)
+             VALUES ('ta1', ?1, 'KOMGA', 'komga-u1', 'komga@example.com', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            rusqlite::params![uid, &enc],
+        )
+        .unwrap();
+    }
+    let direct = crate::ssrf::direct_http_builder().build().unwrap();
+    let found = trackers::search_media_for_user(
+        &direct,
+        &direct,
+        &db_path,
+        &dir,
+        42100,
+        Some(uid),
+        "KOMGA",
+        "Chainsaw",
+        "manga",
+    )
+    .await
+    .expect("komga search");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["tracker_media_id"], "series-42");
+
+    let manga_id: String = db::open_db(&db_path)
+        .unwrap()
+        .query_row("SELECT id FROM mangas WHERE slug = 'hero'", [], |r| r.get(0))
+        .unwrap();
+    trackers::link_manga(
+        &db_path,
+        uid,
+        &manga_id,
+        &json!({ "tracker": "KOMGA", "tracker_media_id": "series-42" }),
+    )
+    .expect("link komga");
+
+    let live_entries = trackers::list_manga_entries_live(
+        &direct,
+        &direct,
+        &db_path,
+        &dir,
+        42100,
+        uid,
+        &manga_id,
+    )
+    .await
+    .expect("live entries");
+    assert_eq!(live_entries[0]["progress"], 7);
+    assert_eq!(live_entries[0]["shelf_status"], "READING");
+
+    let sync_res = trackers::sync_all_links(&direct, &direct, &db_path, &dir, 42100, uid).await;
+    assert_eq!(sync_res["updated"], 1);
+    assert_eq!(sync_res["failed"], 0);
+    assert!(pushed_progress.load(std::sync::atomic::Ordering::SeqCst) >= 7);
+
+    srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }

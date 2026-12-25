@@ -1242,6 +1242,94 @@ pub fn update_chapter_state(
     )
 }
 
+/// Propagates read/unread state by `chapter_number` across all peer titles in the same
+/// `manga_links` group (matching Node's `chapter.service.ts::shareReadState`).
+pub fn share_read_state_for_user(
+    conn: &Connection,
+    user_id: Option<&str>,
+    manga_id: &str,
+    chapter_number: f64,
+    is_read: bool,
+) -> rusqlite::Result<usize> {
+    if !chapter_number.is_finite() || chapter_number < 0.0 {
+        return Ok(0);
+    }
+    let mut peers: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut primary_ids: Vec<String> = vec![manga_id.to_string()];
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT primary_id FROM manga_links WHERE linked_id = ?1 AND user_id IS ?2",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![manga_id, user_id], |r| r.get::<_, String>(0)) {
+            for pid in rows.flatten() {
+                primary_ids.push(pid);
+            }
+        }
+    }
+    for pid in &primary_ids {
+        peers.insert(pid.clone());
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT linked_id FROM manga_links WHERE primary_id = ?1 AND user_id IS ?2",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![pid, user_id], |r| r.get::<_, String>(0)) {
+                for lid in rows.flatten() {
+                    peers.insert(lid);
+                }
+            }
+        }
+    }
+    peers.remove(manga_id);
+    if peers.is_empty() {
+        return Ok(0);
+    }
+
+    let now = now_iso();
+    let mut propagated = 0usize;
+    for peer_id in peers {
+        let mut stmt = conn.prepare(
+            "SELECT id FROM chapters WHERE manga_id = ?1 AND chapter_number = ?2",
+        )?;
+        let target_cids: Vec<String> = stmt
+            .query_map(params![&peer_id, chapter_number], |r| r.get(0))?
+            .filter_map(Result::ok)
+            .collect();
+        for tcid in target_cids {
+            if let Some(uid) = user_id {
+                let page_reset = if is_read { None } else { Some(0i64) };
+                if let Some(p) = page_reset {
+                    propagated += conn.execute(
+                        "INSERT INTO user_chapter_state
+                         (id, user_id, chapter_id, is_read, is_bookmark, last_page_read, last_position_sec, updated_at, edited_at)
+                         VALUES (?1, ?2, ?3, 0, 0, ?4, 0, ?5, ?5)
+                         ON CONFLICT(user_id, chapter_id) DO UPDATE SET
+                           is_read = 0, last_page_read = ?4, updated_at = excluded.updated_at, edited_at = excluded.edited_at",
+                        params![new_id(), uid, &tcid, p, &now],
+                    )?;
+                } else {
+                    propagated += conn.execute(
+                        "INSERT INTO user_chapter_state
+                         (id, user_id, chapter_id, is_read, is_bookmark, last_page_read, last_position_sec, updated_at, edited_at)
+                         VALUES (?1, ?2, ?3, 1, 0, 0, 0, ?4, ?4)
+                         ON CONFLICT(user_id, chapter_id) DO UPDATE SET
+                           is_read = 1, updated_at = excluded.updated_at, edited_at = excluded.edited_at",
+                        params![new_id(), uid, &tcid, &now],
+                    )?;
+                }
+            } else if is_read {
+                propagated += conn.execute(
+                    "UPDATE chapters SET is_read = 1, updated_at = ?1 WHERE id = ?2",
+                    params![&now, &tcid],
+                )?;
+            } else {
+                propagated += conn.execute(
+                    "UPDATE chapters SET is_read = 0, last_page_read = 0, updated_at = ?1 WHERE id = ?2",
+                    params![&now, &tcid],
+                )?;
+            }
+        }
+    }
+    Ok(propagated)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn update_chapter_state_for_user(
     conn: &Connection,
@@ -1284,7 +1372,7 @@ pub fn update_chapter_state_for_user(
         );
     }
 
-    if let Some(uid) = user_id {
+    let updated = if let Some(uid) = user_id {
         let existing: Option<(bool, bool, i64, i64)> = conn
             .query_row(
                 "SELECT is_read, is_bookmark, last_page_read, last_position_sec
@@ -1301,7 +1389,7 @@ pub fn update_chapter_state_for_user(
             last_page_read.unwrap_or(cur_page)
         };
         let next_pos = position_sec.unwrap_or(cur_pos);
-        return conn.execute(
+        conn.execute(
             "INSERT INTO user_chapter_state
              (id, user_id, chapter_id, is_read, is_bookmark, last_page_read, last_position_sec, updated_at, edited_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)
@@ -1312,25 +1400,35 @@ pub fn update_chapter_state_for_user(
                updated_at = excluded.updated_at,
                edited_at = excluded.edited_at",
             params![new_id(), uid, &ch_id, next_read, cur_bm, next_page, next_pos, &now],
-        );
-    }
-
-    if let Some(r) = computed_read {
+        )?
+    } else if let Some(r) = computed_read {
         let page = if !r { Some(0) } else { last_page_read };
         conn.execute(
             "UPDATE chapters SET is_read = ?1, last_page_read = COALESCE(?2, last_page_read),
              last_position_sec = COALESCE(?3, last_position_sec),
              duration_sec = COALESCE(?4, duration_sec), updated_at = ?5 WHERE id = ?6",
             params![r, page, position_sec, duration_sec, &now, &ch_id],
-        )
+        )?
     } else {
         conn.execute(
             "UPDATE chapters SET last_page_read = COALESCE(?1, last_page_read),
              last_position_sec = COALESCE(?2, last_position_sec),
              duration_sec = COALESCE(?3, duration_sec), updated_at = ?4 WHERE id = ?5",
             params![last_page_read, position_sec, duration_sec, &now, &ch_id],
-        )
+        )?
+    };
+
+    if let Some(read_flag) = computed_read {
+        if let Ok((Some(mid), ch_num)) = conn.query_row::<(Option<String>, f64), _, _>(
+            "SELECT manga_id, chapter_number FROM chapters WHERE id = ?1",
+            params![&ch_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ) {
+            let _ = share_read_state_for_user(conn, user_id, &mid, ch_num, read_flag);
+        }
     }
+
+    Ok(updated)
 }
 
 pub fn get_recent_chapters(conn: &Connection) -> rusqlite::Result<Vec<Value>> {

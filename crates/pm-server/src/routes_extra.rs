@@ -46,7 +46,7 @@ async fn auth_register(
         Ok(Ok((user, token))) => {
             let mut resp = (StatusCode::CREATED, ok_json(json!({ "user": user }))).into_response();
             resp.headers_mut()
-                .append(header::SET_COOKIE, auth::make_session_cookie(&token, 30 * 86400));
+                .append(header::SET_COOKIE, auth::make_session_cookie(&token, 90 * 86400));
             resp
         }
         Ok(Err(msg)) => err_json(StatusCode::BAD_REQUEST, &msg, None, None),
@@ -68,7 +68,7 @@ async fn auth_login(
         Ok(Ok((user, token))) => {
             let mut resp = ok_json(json!({ "user": user })).into_response();
             resp.headers_mut()
-                .append(header::SET_COOKIE, auth::make_session_cookie(&token, 30 * 86400));
+                .append(header::SET_COOKIE, auth::make_session_cookie(&token, 90 * 86400));
             resp
         }
         Ok(Err(msg)) => err_json(StatusCode::UNAUTHORIZED, &msg, None, None),
@@ -126,9 +126,22 @@ async fn auth_change_password(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(ToString::to_string);
     let db_path = state.config.db_path.clone();
-    match tokio::task::spawn_blocking(move || auth::change_password(&db_path, &uid, &sid, &cur, &next)).await {
-        Ok(Ok(revoked)) => ok_json(json!({ "revoked": revoked })).into_response(),
+    match tokio::task::spawn_blocking(move || {
+        auth::change_password(&db_path, &uid, &sid, &cur, &next, ua.as_deref())
+    })
+    .await
+    {
+        Ok(Ok((revoked, new_token))) => {
+            let mut resp = ok_json(json!({ "revoked": revoked })).into_response();
+            resp.headers_mut()
+                .append(header::SET_COOKIE, auth::make_session_cookie(&new_token, 90 * 86400));
+            resp
+        }
         Ok(Err(msg)) => err_json(StatusCode::BAD_REQUEST, &msg, None, None),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("Task error: {e}"), None, None),
     }
@@ -148,8 +161,12 @@ async fn auth_delete_account(
         .unwrap_or("")
         .to_string();
     let db_path = state.config.db_path.clone();
+    let data_dir = state.config.data_dir.clone();
+    let uid_for_backup = uid.clone();
     match tokio::task::spawn_blocking(move || auth::delete_account(&db_path, &uid, &pw)).await {
         Ok(Ok(())) => {
+            let owner_dir = crate::backup::owner_dir(&data_dir, &crate::backup::owner_key(Some(&uid_for_backup)));
+            let _ = std::fs::remove_dir_all(&owner_dir);
             let mut resp = ok_json(Value::Null).into_response();
             resp.headers_mut()
                 .append(header::SET_COOKIE, auth::make_session_cookie("", 0));
@@ -243,7 +260,25 @@ async fn sync_push(
     let db_path = state.config.db_path.clone();
     match tokio::task::spawn_blocking(move || auth::sync_push(&db_path, &uid, &body)).await {
         Ok(Ok(v)) => ok_json(v).into_response(),
-        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
+        Ok(Err(auth::SyncPushError::ResetRequired(gen))) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "success": false,
+                "error": "Sync generation changed; full pull required",
+                "code": "SYNC_RESET_REQUIRED",
+                "generation": gen,
+            })),
+        )
+            .into_response(),
+        Ok(Err(auth::SyncPushError::RestoreInProgress)) => err_json(
+            StatusCode::CONFLICT,
+            "A backup restore is currently in progress",
+            Some("RESTORE_IN_PROGRESS"),
+            None,
+        ),
+        Ok(Err(auth::SyncPushError::Database(e))) => {
+            err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None)
+        }
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("Task error: {e}"), None, None),
     }
 }
@@ -681,10 +716,24 @@ struct TrackerSearchQuery {
 
 async fn tracker_search(
     State(state): State<AppState>,
+    headers: HeaderMap,
     AxumPath(tracker): AxumPath<String>,
     Query(q): Query<TrackerSearchQuery>,
 ) -> Response {
-    match trackers::search_media(&state.guarded_http, &tracker, &q.query, q.kind.as_deref().unwrap_or("manga")).await {
+    let uid = current_user_id(&state, &headers);
+    match trackers::search_media_for_user(
+        &state.guarded_http,
+        &state.direct_http,
+        &state.config.db_path,
+        &state.config.data_dir,
+        state.port,
+        uid.as_deref(),
+        &tracker,
+        &q.query,
+        q.kind.as_deref().unwrap_or("manga"),
+    )
+    .await
+    {
         Ok(rows) => ok_json(Value::Array(rows)).into_response(),
         Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
     }
@@ -695,7 +744,15 @@ async fn tracker_sync(State(state): State<AppState>, headers: HeaderMap) -> Resp
     let Ok(owner) = trackers::resolve_tracker_owner(&state.config.db_path, uid.as_deref()) else {
         return ok_json(json!({ "synced": 0, "failed": 0 })).into_response();
     };
-    let res = trackers::sync_all_links(&state.guarded_http, &state.config.db_path, &state.config.data_dir, &owner).await;
+    let res = trackers::sync_all_links(
+        &state.guarded_http,
+        &state.direct_http,
+        &state.config.db_path,
+        &state.config.data_dir,
+        state.port,
+        &owner,
+    )
+    .await;
     ok_json(res).into_response()
 }
 
@@ -717,9 +774,20 @@ async fn manga_tracker_entries_get(
     AxumPath(manga_id): AxumPath<String>,
 ) -> Json<Value> {
     let uid = current_user_id(&state, &headers);
-    let rows = trackers::resolve_tracker_owner(&state.config.db_path, uid.as_deref())
-        .and_then(|owner| trackers::list_manga_entries(&state.config.db_path, &owner, &manga_id))
-        .unwrap_or_default();
+    let Ok(owner) = trackers::resolve_tracker_owner(&state.config.db_path, uid.as_deref()) else {
+        return ok_json(Value::Array(vec![]));
+    };
+    let rows = trackers::list_manga_entries_live(
+        &state.guarded_http,
+        &state.direct_http,
+        &state.config.db_path,
+        &state.config.data_dir,
+        state.port,
+        &owner,
+        &manga_id,
+    )
+    .await
+    .unwrap_or_default();
     ok_json(Value::Array(rows))
 }
 
@@ -734,7 +802,31 @@ async fn manga_tracker_links_post(
         return err_json(StatusCode::UNAUTHORIZED, "Sign in required to connect a tracker", None, None);
     };
     match trackers::link_manga(&state.config.db_path, &owner, &manga_id, &body) {
-        Ok(row) => (StatusCode::CREATED, ok_json(row)).into_response(),
+        Ok(row) => {
+            if let (Some(tr), Some(mid)) = (
+                row.get("tracker").and_then(|v| v.as_str()).map(ToString::to_string),
+                row.get("tracker_media_id").and_then(|v| v.as_str()).map(ToString::to_string),
+            ) {
+                let st = state.clone();
+                let own = owner.clone();
+                let manga_id_bg = manga_id.clone();
+                tokio::spawn(async move {
+                    trackers::pull_progress_after_link(
+                        &st.guarded_http,
+                        &st.direct_http,
+                        &st.config.db_path,
+                        &st.config.data_dir,
+                        st.port,
+                        &own,
+                        &manga_id_bg,
+                        &tr,
+                        &mid,
+                    )
+                    .await;
+                });
+            }
+            (StatusCode::CREATED, ok_json(row)).into_response()
+        }
         Err(msg) => err_json(StatusCode::BAD_REQUEST, &msg, None, None),
     }
 }
@@ -962,8 +1054,13 @@ async fn suw_test(State(state): State<AppState>) -> Response {
     }
 }
 
-async fn suw_import(State(state): State<AppState>) -> Response {
-    match state.engines.import_suwayomi_library(&state.config.db_path).await {
+async fn suw_import(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let uid = current_user_id(&state, &headers);
+    match state
+        .engines
+        .import_suwayomi_library(&state.config.db_path, uid.as_deref())
+        .await
+    {
         Ok(v) => {
             state.announce("library");
             ok_json(v).into_response()
@@ -1021,7 +1118,13 @@ async fn suw_engine_install(State(state): State<AppState>) -> Response {
 
 async fn suw_engine_start(State(state): State<AppState>) -> Response {
     match state.engines.start_suwayomi().await {
-        Ok(v) => ok_json(v).into_response(),
+        Ok(v) => {
+            let st = state.clone();
+            tokio::spawn(async move {
+                st.engines.sync_mihon_repos(&st.config.db_path).await;
+            });
+            ok_json(v).into_response()
+        }
         Err(msg) => err_json(StatusCode::BAD_GATEWAY, &msg, None, None),
     }
 }

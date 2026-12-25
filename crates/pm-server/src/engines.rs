@@ -2756,11 +2756,25 @@ impl EngineManager {
         }))
     }
 
-    pub async fn import_suwayomi_library(&self, db_path: &Path) -> Result<Value, String> {
+    pub async fn import_suwayomi_library(
+        &self,
+        db_path: &Path,
+        user_id: Option<&str>,
+    ) -> Result<Value, String> {
         let (base, user, pass) = self.ensure_suwayomi_endpoint().await?;
-        let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({
-            "query": "query { mangas(condition: { inLibrary: true }) { nodes { id title author artist description thumbnailUrl status genre sourceId } } }"
-        }));
+        let query = r#"query {
+            mangas(condition: { inLibrary: true }) {
+                nodes {
+                    id sourceId title thumbnailUrl author artist description genre status
+                    chapters {
+                        nodes {
+                            id name url chapterNumber scanlator uploadDate pageCount isRead isBookmarked lastPageRead
+                        }
+                    }
+                }
+            }
+        }"#;
+        let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({ "query": query }));
         if let (Some(u), Some(p)) = (user, pass) {
             req = req.basic_auth(u, Some(p));
         }
@@ -2776,33 +2790,116 @@ impl EngineManager {
             .unwrap_or_default();
         let count = nodes.len();
         let db_p = db_path.to_path_buf();
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<()> {
+        let uid = user_id.map(ToString::to_string);
+        let base_for_thumb = base.clone();
+        let chapters_imported = tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
             let conn = db::open_db(&db_p)?;
+            let now = db::now_iso();
+            let mut ch_count = 0usize;
             for m in nodes {
                 let id = m.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                 let src_id = m.get("sourceId").and_then(|v| v.as_str()).unwrap_or("0");
+                let raw_thumb = m.get("thumbnailUrl").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let thumb = if raw_thumb.starts_with('/') {
+                    format!("{base_for_thumb}{raw_thumb}")
+                } else {
+                    raw_thumb.to_string()
+                };
+                let source_key = format!("suwayomi-{src_id}");
+                let slug = format!("{id}");
                 let payload = json!({
-                    "slug": format!("{id}"),
-                    "source": format!("suwayomi-{src_id}"),
+                    "slug": &slug,
+                    "source": &source_key,
                     "title": m.get("title").and_then(|v| v.as_str()).unwrap_or("Untitled"),
                     "author": m.get("author").and_then(|v| v.as_str()).unwrap_or("Unknown"),
                     "artist": m.get("artist").and_then(|v| v.as_str()).unwrap_or("Unknown"),
                     "description": m.get("description").and_then(|v| v.as_str()).unwrap_or(""),
-                    "thumbnail_url": m.get("thumbnailUrl").and_then(|v| v.as_str()).unwrap_or(""),
+                    "thumbnail_url": thumb,
                     "status": m.get("status").and_then(|v| v.as_str()).unwrap_or("ONGOING"),
                     "genres": m.get("genre").cloned().unwrap_or(json!([])),
                     "in_library": true,
                     "kind": "manga",
                 });
-                let _ = db::add_or_upsert_manga(&conn, &payload);
+                let Ok((manga_row, _)) =
+                    db::add_or_upsert_manga_for_user(&conn, &payload, uid.as_deref())
+                else {
+                    continue;
+                };
+                let Some(manga_id) = manga_row.get("id").and_then(|v| v.as_str()).map(ToString::to_string) else {
+                    continue;
+                };
+                if let Some(chapters) = m.pointer("/chapters/nodes").and_then(|v| v.as_array()) {
+                    for ch in chapters {
+                        let ch_raw_id = ch
+                            .get("id")
+                            .and_then(|v| v.as_i64().map(|n| n.to_string()).or_else(|| v.as_str().map(ToString::to_string)))
+                            .unwrap_or_default();
+                        if ch_raw_id.is_empty() {
+                            continue;
+                        }
+                        let release_date = ch
+                            .get("uploadDate")
+                            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                            .filter(|&ms| ms > 0)
+                            .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms))
+                            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                        let ch_val = json!({
+                            "source_chapter_key": ch_raw_id,
+                            "url": ch.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                            "name": ch.get("name").cloned().unwrap_or(Value::Null),
+                            "scanlator": ch.get("scanlator").cloned().unwrap_or(Value::Null),
+                            "chapter_number": ch.get("chapterNumber").and_then(|v| v.as_f64()).unwrap_or(-1.0),
+                            "page_count": ch.get("pageCount").and_then(|v| v.as_i64()).filter(|&n| n > 0),
+                            "release_date": release_date,
+                        });
+                        if let Ok(cid) = db::upsert_chapter_from_value(
+                            &conn,
+                            Some(&manga_id),
+                            &source_key,
+                            &slug,
+                            &ch_val,
+                        ) {
+                            ch_count += 1;
+                            let is_read = ch.get("isRead").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let is_bm = ch.get("isBookmarked").and_then(|v| v.as_bool()).unwrap_or(false);
+                            let last_page = ch.get("lastPageRead").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+                            if is_read || is_bm || last_page > 0 {
+                                if let Some(ref u) = uid {
+                                    let _ = conn.execute(
+                                        "INSERT INTO user_chapter_state
+                                         (id, user_id, chapter_id, is_read, is_bookmark, last_page_read, last_position_sec, updated_at, edited_at)
+                                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)
+                                         ON CONFLICT(user_id, chapter_id) DO UPDATE SET
+                                           is_read = MAX(user_chapter_state.is_read, excluded.is_read),
+                                           is_bookmark = MAX(user_chapter_state.is_bookmark, excluded.is_bookmark),
+                                           last_page_read = MAX(user_chapter_state.last_page_read, excluded.last_page_read),
+                                           updated_at = excluded.updated_at,
+                                           edited_at = excluded.edited_at",
+                                        rusqlite::params![db::new_id(), u, &cid, is_read, is_bm, last_page, &now],
+                                    );
+                                } else {
+                                    let _ = conn.execute(
+                                        "UPDATE chapters
+                                         SET is_read = MAX(is_read, ?1),
+                                             is_bookmark = MAX(is_bookmark, ?2),
+                                             last_page_read = MAX(last_page_read, ?3),
+                                             updated_at = ?4
+                                         WHERE id = ?5",
+                                        rusqlite::params![is_read, is_bm, last_page, &now, &cid],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Ok(())
+            Ok(ch_count)
         })
         .await
         .map_err(|e| format!("Task error: {e}"))?
         .map_err(|e| format!("DB error: {e}"))?;
 
-        Ok(json!({ "id": db::new_id(), "titles": count }))
+        Ok(json!({ "id": db::new_id(), "titles": count, "chapters": chapters_imported }))
     }
 
     // ─── Unified Anime + Manga APK Engine (ProMa-Engines) ────────────────────
@@ -3584,7 +3681,7 @@ impl EngineManager {
             return;
         };
         let db_p = db_path.to_path_buf();
-        let urls: Vec<String> = tokio::task::spawn_blocking(move || {
+        let wanted: Vec<String> = tokio::task::spawn_blocking(move || {
             let Ok(conn) = db::open_db(&db_p) else {
                 return vec![];
             };
@@ -3598,19 +3695,84 @@ impl EngineManager {
                 .into_iter()
                 .flatten()
                 .filter_map(Result::ok)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
                 .collect()
         })
         .await
         .unwrap_or_default();
 
-        let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({
-            "query": "mutation ($repos: [String!]!) { setSettings(input: { settings: { extensionRepos: $repos } }) { settings { extensionRepos } } }",
-            "variables": { "repos": urls }
-        }));
-        if let (Some(u), Some(p)) = (user, pass) {
-            req = req.basic_auth(u, Some(p));
+        let post_gql = |query: &str, variables: Value| {
+            let mut req = self
+                .http
+                .post(format!("{base}/api/graphql"))
+                .json(&json!({ "query": query, "variables": variables }));
+            if let (Some(ref u), Some(ref p)) = (&user, &pass) {
+                req = req.basic_auth(u, Some(p));
+            }
+            req
+        };
+
+        // Suwayomi 2.4 uses `extensionStores` + `addExtensionStore` / `removeExtensionStore` + `fetchExtensions`.
+        let list_resp = post_gql("query { extensionStores { nodes { indexUrl name } } }", json!({}))
+            .send()
+            .await
+            .ok();
+        let current_stores: Option<Vec<String>> = match list_resp {
+            Some(r) if r.status().is_success() => r.json::<Value>().await.ok().and_then(|v| {
+                v.pointer("/data/extensionStores/nodes")
+                    .and_then(|n| n.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|item| item.get("indexUrl").and_then(|u| u.as_str()).map(ToString::to_string))
+                            .collect()
+                    })
+            }),
+            _ => None,
+        };
+
+        if let Some(current) = current_stores {
+            let mut changed = false;
+            for existing in &current {
+                if !wanted.contains(existing) {
+                    let _ = post_gql(
+                        "mutation RemoveRepository($url: String!) { removeExtensionStore(input: { indexUrl: $url }) { extensionStore { indexUrl } } }",
+                        json!({ "url": existing }),
+                    )
+                    .send()
+                    .await;
+                    changed = true;
+                }
+            }
+            for url in &wanted {
+                if !current.contains(url) {
+                    let _ = post_gql(
+                        "mutation AddRepository($url: String!) { addExtensionStore(input: { indexUrl: $url }) { extensionStore { indexUrl } } }",
+                        json!({ "url": url }),
+                    )
+                    .send()
+                    .await;
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = post_gql(
+                    "mutation { fetchExtensions(input: {}) { extensions { pkgName } } }",
+                    json!({}),
+                )
+                .send()
+                .await;
+            }
+            return;
         }
-        let _ = req.send().await;
+
+        // Legacy Suwayomi fallback (<2.4)
+        let _ = post_gql(
+            "mutation ($repos: [String!]!) { setSettings(input: { settings: { extensionRepos: $repos } }) { settings { extensionRepos } } }",
+            json!({ "repos": wanted }),
+        )
+        .send()
+        .await;
     }
 
     // ─── Live Anime Engine (`aniyomi-*`) Sources ─────────────────────────────

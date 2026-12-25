@@ -157,6 +157,12 @@ fn valid_registration_email(email: &str) -> bool {
 }
 
 pub fn register(db_path: &Path, body: &Value, ua: Option<&str>) -> Result<(Value, String), String> {
+    if std::env::var("REGISTRATION")
+        .map(|v| v.trim().eq_ignore_ascii_case("closed"))
+        .unwrap_or(false)
+    {
+        return Err("Registration is closed on this server.".to_string());
+    }
     let email = body
         .get("email")
         .and_then(|v| v.as_str())
@@ -335,10 +341,11 @@ pub fn update_profile(db_path: &Path, user_id: &str, display_name: Option<&str>)
 pub fn change_password(
     db_path: &Path,
     user_id: &str,
-    current_session: &str,
+    _current_session: &str,
     current_pw: &str,
     new_pw: &str,
-) -> Result<usize, String> {
+    ua: Option<&str>,
+) -> Result<(usize, String), String> {
     if new_pw.encode_utf16().count() < 8 {
         return Err("New password must be at least 8 characters.".to_string());
     }
@@ -359,14 +366,13 @@ pub fn change_password(
         params![&new_hash, &now, user_id],
     )
     .map_err(|e| format!("Update password failed: {e}"))?;
-    let hashed = hash_session_token(current_session);
+    // Rotate session: revoke every existing session and issue a fresh token.
     let revoked = conn
-        .execute(
-            "DELETE FROM sessions WHERE user_id = ?1 AND id != ?2 AND id != ?3",
-            params![user_id, current_session, &hashed],
-        )
+        .execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
         .unwrap_or(0);
-    Ok(revoked)
+    let (new_token, new_session_id) = insert_session(&conn, user_id, ua)?;
+    write_active_local_session_id(db_path, &new_session_id);
+    Ok((revoked.saturating_sub(1), new_token))
 }
 
 pub fn delete_account(db_path: &Path, user_id: &str, password: &str) -> Result<(), String> {
@@ -789,9 +795,59 @@ pub fn sync_pull(db_path: &Path, user_id: &str, since: Option<&str>) -> Result<V
     }))
 }
 
-pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Result<Value> {
-    let conn = db::open_db(db_path)?;
+#[derive(Debug)]
+pub enum SyncPushError {
+    ResetRequired(i64),
+    RestoreInProgress,
+    Database(rusqlite::Error),
+}
+
+fn clamp_client_timestamp(raw: Option<&str>, fallback: &str) -> String {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return fallback.to_string();
+    };
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(s) else {
+        return fallback.to_string();
+    };
+    let max_allowed = chrono::Utc::now() + chrono::Duration::minutes(5);
+    if parsed.with_timezone(&chrono::Utc) > max_allowed {
+        fallback.to_string()
+    } else {
+        parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    }
+}
+
+pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> Result<Value, SyncPushError> {
+    let conn = db::open_db(db_path).map_err(SyncPushError::Database)?;
     let now = db::now_iso();
+
+    // 1. Reject pushes while a restore job is running for this owner.
+    let active_restore: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM restore_jobs WHERE owner_key = ?1 AND status IN ('pending', 'running'))",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false);
+    if active_restore {
+        return Err(SyncPushError::RestoreInProgress);
+    }
+
+    // 2. Enforce sync_generation match when provided by client.
+    let current_gen: i64 = conn
+        .query_row(
+            "SELECT COALESCE(sync_generation, 0) FROM users WHERE id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if let Some(client_gen) = body.get("generation").and_then(|v| v.as_i64()) {
+        if client_gen != current_gen {
+            return Err(SyncPushError::ResetRequired(current_gen));
+        }
+    }
 
     let mut lib_applied = 0usize;
     let mut lib_failed: Vec<String> = Vec::new();
@@ -800,15 +856,21 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
             let Some(manga_id) = row.get("manga_id").and_then(|v| v.as_str()) else {
                 continue;
             };
-            let deleted_at = row.get("deleted_at").and_then(|v| v.as_str());
-            let updated_at = row.get("updated_at").and_then(|v| v.as_str()).unwrap_or(&now);
+            let deleted_at = row
+                .get("deleted_at")
+                .and_then(|v| v.as_str())
+                .map(|s| clamp_client_timestamp(Some(s), &now));
+            let updated_at = clamp_client_timestamp(
+                row.get("updated_at").and_then(|v| v.as_str()),
+                &now,
+            );
             let res = conn.execute(
                 "INSERT INTO user_library (id, user_id, manga_id, created_at, updated_at, deleted_at)
                  VALUES (?1, ?2, ?3, ?4, ?4, ?5)
                  ON CONFLICT(user_id, manga_id) DO UPDATE SET
                    updated_at = CASE WHEN excluded.updated_at >= user_library.updated_at THEN excluded.updated_at ELSE user_library.updated_at END,
                    deleted_at = CASE WHEN excluded.updated_at >= user_library.updated_at THEN excluded.deleted_at ELSE user_library.deleted_at END",
-                params![db::new_id(), user_id, manga_id, updated_at, deleted_at],
+                params![db::new_id(), user_id, manga_id, &updated_at, deleted_at.as_deref()],
             );
             if res.is_ok() { lib_applied += 1; } else { lib_failed.push(manga_id.to_string()); }
         }
@@ -825,7 +887,10 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
             let shelf = row.get("shelf_status").and_then(|v| v.as_str());
             let score = row.get("score").and_then(|v| v.as_f64());
             let notif = row.get("notification_read").and_then(|v| v.as_bool()).unwrap_or(false);
-            let updated_at = row.get("updated_at").and_then(|v| v.as_str()).unwrap_or(&now);
+            let updated_at = clamp_client_timestamp(
+                row.get("updated_at").and_then(|v| v.as_str()),
+                &now,
+            );
             let res = conn.execute(
                 "INSERT INTO user_manga_state
                  (id, user_id, manga_id, is_bookmarked, shelf_status, score, notification_read, updated_at, edited_at)
@@ -837,7 +902,7 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                    notification_read = CASE WHEN excluded.updated_at >= user_manga_state.updated_at THEN excluded.notification_read ELSE user_manga_state.notification_read END,
                    updated_at = CASE WHEN excluded.updated_at >= user_manga_state.updated_at THEN excluded.updated_at ELSE user_manga_state.updated_at END,
                    edited_at = CASE WHEN excluded.updated_at >= user_manga_state.updated_at THEN excluded.edited_at ELSE user_manga_state.edited_at END",
-                params![db::new_id(), user_id, manga_id, is_bm, shelf, score, notif, updated_at],
+                params![db::new_id(), user_id, manga_id, is_bm, shelf, score, notif, &updated_at],
             );
             if res.is_ok() { ms_applied += 1; } else { ms_failed.push(manga_id.to_string()); }
         }
@@ -855,14 +920,34 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                     let src = row.get("source").and_then(|v| v.as_str())?;
                     let slug = row.get("manga_slug").and_then(|v| v.as_str())?;
                     let key = row.get("source_chapter_key").and_then(|v| v.as_str())?;
-                    conn.query_row(
-                        "SELECT id FROM chapters WHERE source = ?1 AND manga_slug = ?2 AND source_chapter_key = ?3",
-                        params![src, slug, key],
-                        |r| r.get::<_, String>(0),
-                    )
-                    .optional()
-                    .ok()
-                    .flatten()
+                    let found = conn
+                        .query_row(
+                            "SELECT id FROM chapters WHERE source = ?1 AND manga_slug = ?2 AND source_chapter_key = ?3",
+                            params![src, slug, key],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten();
+                    if found.is_some() {
+                        return found;
+                    }
+                    // Auto-create stub chapter row matching Node sync.service.ts::resolveChapter.
+                    let manga_id = row
+                        .get("manga_id")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            conn.query_row(
+                                "SELECT id FROM mangas WHERE source = ?1 AND slug = ?2 LIMIT 1",
+                                params![src, slug],
+                                |r| r.get::<_, String>(0),
+                            )
+                            .optional()
+                            .ok()
+                            .flatten()
+                        });
+                    db::upsert_chapter_from_value(&conn, manga_id.as_deref(), src, slug, row).ok()
                 });
             let Some(chapter_id) = cid else {
                 if let Some(k) = row.get("source_chapter_key").and_then(|v| v.as_str()) {
@@ -874,7 +959,10 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
             let is_bm = row.get("is_bookmark").and_then(|v| v.as_bool()).unwrap_or(false);
             let last_page = row.get("last_page_read").and_then(|v| v.as_i64()).unwrap_or(0);
             let last_pos = row.get("last_position_sec").and_then(|v| v.as_i64()).unwrap_or(0);
-            let updated_at = row.get("updated_at").and_then(|v| v.as_str()).unwrap_or(&now);
+            let updated_at = clamp_client_timestamp(
+                row.get("updated_at").and_then(|v| v.as_str()),
+                &now,
+            );
             let res = conn.execute(
                 "INSERT INTO user_chapter_state
                  (id, user_id, chapter_id, is_read, is_bookmark, last_page_read, last_position_sec, updated_at, edited_at)
@@ -886,9 +974,20 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                    last_position_sec = CASE WHEN excluded.updated_at >= user_chapter_state.updated_at THEN excluded.last_position_sec ELSE user_chapter_state.last_position_sec END,
                    updated_at = CASE WHEN excluded.updated_at >= user_chapter_state.updated_at THEN excluded.updated_at ELSE user_chapter_state.updated_at END,
                    edited_at = CASE WHEN excluded.updated_at >= user_chapter_state.updated_at THEN excluded.edited_at ELSE user_chapter_state.edited_at END",
-                params![db::new_id(), user_id, &chapter_id, is_read, is_bm, last_page, last_pos, updated_at],
+                params![db::new_id(), user_id, &chapter_id, is_read, is_bm, last_page, last_pos, &updated_at],
             );
-            if res.is_ok() { cs_applied += 1; } else { cs_failed.push(chapter_id); }
+            if res.is_ok() {
+                cs_applied += 1;
+                if let Ok((Some(mid), ch_num)) = conn.query_row::<(Option<String>, f64), _, _>(
+                    "SELECT manga_id, chapter_number FROM chapters WHERE id = ?1",
+                    params![&chapter_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                ) {
+                    let _ = db::share_read_state_for_user(&conn, Some(user_id), &mid, ch_num, is_read);
+                }
+            } else {
+                cs_failed.push(chapter_id);
+            }
         }
     }
 
@@ -903,8 +1002,28 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                 continue;
             };
             let kind = row.get("category_kind").and_then(|v| v.as_str()).unwrap_or("manga");
-            let deleted_at = row.get("deleted_at").and_then(|v| v.as_str());
-            let updated_at = row.get("updated_at").and_then(|v| v.as_str()).unwrap_or(&now);
+            let manga_kind: Option<String> = conn
+                .query_row(
+                    "SELECT COALESCE(kind, 'manga') FROM mangas WHERE id = ?1",
+                    params![manga_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(SyncPushError::Database)?;
+            if let Some(ref mk) = manga_kind {
+                if !mk.eq_ignore_ascii_case(kind) {
+                    mc_failed.push(format!("{manga_id}:{cat_name}"));
+                    continue;
+                }
+            }
+            let deleted_at = row
+                .get("deleted_at")
+                .and_then(|v| v.as_str())
+                .map(|s| clamp_client_timestamp(Some(s), &now));
+            let updated_at = clamp_client_timestamp(
+                row.get("updated_at").and_then(|v| v.as_str()),
+                &now,
+            );
             let key = db::canonical_category_key(cat_name);
             let cat_id: Option<String> = conn
                 .query_row(
@@ -912,8 +1031,9 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                     params![user_id, kind, &key],
                     |r| r.get(0),
                 )
-                .optional()?;
-            let cat_id = match (cat_id, deleted_at) {
+                .optional()
+                .map_err(SyncPushError::Database)?;
+            let cat_id = match (cat_id, deleted_at.as_deref()) {
                 (Some(id), _) => id,
                 (None, Some(_)) => continue,
                 (None, None) => {
@@ -932,7 +1052,7 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                  ON CONFLICT(user_id, manga_id, category_id) DO UPDATE SET
                    updated_at = CASE WHEN excluded.updated_at >= user_manga_category.updated_at THEN excluded.updated_at ELSE user_manga_category.updated_at END,
                    deleted_at = CASE WHEN excluded.updated_at >= user_manga_category.updated_at THEN excluded.deleted_at ELSE user_manga_category.deleted_at END",
-                params![db::new_id(), user_id, manga_id, &cat_id, updated_at, deleted_at],
+                params![db::new_id(), user_id, manga_id, &cat_id, &updated_at, deleted_at.as_deref()],
             );
             if res.is_ok() { mc_applied += 1; } else { mc_failed.push(format!("{manga_id}:{cat_name}")); }
         }
@@ -955,24 +1075,30 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> rusqlite::Resul
                 .get("source_chapter_key")
                 .or_else(|| row.get("chapter_id"))
                 .and_then(|v| v.as_str());
-            let read_at = row.get("read_at").and_then(|v| v.as_str()).unwrap_or(&now);
-            let last_read = row.get("last_read").and_then(|v| v.as_str()).unwrap_or(read_at);
+            let read_at = clamp_client_timestamp(row.get("read_at").and_then(|v| v.as_str()), &now);
+            let last_read = clamp_client_timestamp(
+                row.get("last_read").and_then(|v| v.as_str()),
+                &read_at,
+            );
             let pages_read = row.get("pages_read").and_then(|v| v.as_i64()).unwrap_or(0);
             let time_read = row.get("time_read").and_then(|v| v.as_i64()).unwrap_or(0);
-            let deleted_at = row.get("deleted_at").and_then(|v| v.as_str());
+            let deleted_at = row
+                .get("deleted_at")
+                .and_then(|v| v.as_str())
+                .map(|s| clamp_client_timestamp(Some(s), &now));
             let res = conn.execute(
                 "INSERT INTO histories
                  (id, user_id, source, manga_id, manga_slug, source_manga_id, title, thumbnail_url,
                   chapter_id, read_at, last_read, pages_read, time_read, deleted_at, sync_updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                  ON CONFLICT(id) DO UPDATE SET
-                   last_read = excluded.last_read,
-                   pages_read = excluded.pages_read,
-                   time_read = excluded.time_read,
-                   deleted_at = excluded.deleted_at,
+                   last_read = CASE WHEN excluded.last_read >= COALESCE(histories.last_read, '') THEN excluded.last_read ELSE histories.last_read END,
+                   pages_read = CASE WHEN excluded.last_read >= COALESCE(histories.last_read, '') THEN excluded.pages_read ELSE histories.pages_read END,
+                   time_read = CASE WHEN excluded.last_read >= COALESCE(histories.last_read, '') THEN excluded.time_read ELSE histories.time_read END,
+                   deleted_at = CASE WHEN excluded.last_read >= COALESCE(histories.last_read, '') THEN excluded.deleted_at ELSE histories.deleted_at END,
                    sync_updated_at = excluded.sync_updated_at
                  WHERE histories.user_id = excluded.user_id",
-                params![id, user_id, source, manga_id, manga_slug, source_manga_id, title, thumb, ch_id, read_at, last_read, pages_read, time_read, deleted_at, &now],
+                params![id, user_id, source, manga_id, manga_slug, source_manga_id, title, thumb, ch_id, &read_at, &last_read, pages_read, time_read, deleted_at.as_deref(), &now],
             );
             if res.is_ok() { hist_applied += 1; } else { hist_failed.push(id.to_string()); }
         }
