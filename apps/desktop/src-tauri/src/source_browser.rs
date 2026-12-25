@@ -45,18 +45,20 @@ unsafe fn pwstr_to_string_and_free(ptr: windows::core::PWSTR) -> Option<String> 
     out
 }
 
+const FALLBACK_WEBVIEW_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+
 #[cfg(target_os = "windows")]
-async fn extract_webview2_cookies(
+async fn extract_webview2_session(
     win: &tauri::WebviewWindow,
     target_url: String,
-) -> Vec<Value> {
+) -> (Vec<Value>, Option<String>) {
     use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2CookieList, ICoreWebView2_2,
+        ICoreWebView2CookieList, ICoreWebView2Settings2, ICoreWebView2_2,
     };
     use webview2_com::GetCookiesCompletedHandler;
-    use windows::core::{Interface, HSTRING, PWSTR};
+    use windows::core::{Interface, BOOL, HSTRING, PWSTR};
 
-    let (tx, rx) = oneshot::channel::<Vec<Value>>();
+    let (tx, rx) = oneshot::channel::<(Vec<Value>, Option<String>)>();
     let tx_arc = Arc::new(std::sync::Mutex::new(Some(tx)));
 
     let res = win.with_webview(move |webview| unsafe {
@@ -64,6 +66,16 @@ async fn extract_webview2_cookies(
         let Ok(core) = controller.CoreWebView2() else {
             return;
         };
+        let real_ua = core
+            .Settings()
+            .ok()
+            .and_then(|s| s.cast::<ICoreWebView2Settings2>().ok())
+            .and_then(|s2| {
+                let mut ua_p = PWSTR::null();
+                s2.UserAgent(&mut ua_p).ok()?;
+                pwstr_to_string_and_free(ua_p)
+            })
+            .filter(|s| !s.trim().is_empty());
         let Ok(core2) = core.cast::<ICoreWebView2_2>() else {
             return;
         };
@@ -84,28 +96,47 @@ async fn extract_webview2_cookies(
                             let mut val_p = PWSTR::null();
                             let mut dom_p = PWSTR::null();
                             let mut path_p = PWSTR::null();
+                            let mut expires = -1.0_f64;
+                            let mut is_session = BOOL(0);
+                            let mut is_http_only = BOOL(0);
+                            let mut is_secure = BOOL(0);
                             let _ = c.Name(&mut name_p);
                             let _ = c.Value(&mut val_p);
                             let _ = c.Domain(&mut dom_p);
                             let _ = c.Path(&mut path_p);
+                            let _ = c.Expires(&mut expires);
+                            let _ = c.IsSession(&mut is_session);
+                            let _ = c.IsHttpOnly(&mut is_http_only);
+                            let _ = c.IsSecure(&mut is_secure);
                             let name = pwstr_to_string_and_free(name_p).unwrap_or_default();
                             let value = pwstr_to_string_and_free(val_p).unwrap_or_default();
-                            let domain = pwstr_to_string_and_free(dom_p).unwrap_or_default();
+                            let raw_domain = pwstr_to_string_and_free(dom_p).unwrap_or_default();
                             let path = pwstr_to_string_and_free(path_p)
                                 .unwrap_or_else(|| "/".to_string());
-                            if !name.is_empty() {
+                            let host_only = !raw_domain.starts_with('.');
+                            let domain = raw_domain.trim_start_matches('.').to_ascii_lowercase();
+                            let expires_val = if is_session.as_bool() || !expires.is_finite() || expires <= 0.0 {
+                                Value::Null
+                            } else {
+                                json!(expires.floor())
+                            };
+                            if !name.is_empty() && !domain.is_empty() {
                                 out.push(json!({
                                     "name": name,
                                     "value": value,
                                     "domain": domain,
+                                    "hostOnly": host_only,
                                     "path": path,
+                                    "expires": expires_val,
+                                    "httpOnly": is_http_only.as_bool(),
+                                    "secure": is_secure.as_bool(),
                                 }));
                             }
                         }
                     }
                 }
                 if let Some(sender) = tx_inner.lock().unwrap().take() {
-                    let _ = sender.send(out);
+                    let _ = sender.send((out, real_ua.clone()));
                 }
                 Ok(())
             },
@@ -114,7 +145,7 @@ async fn extract_webview2_cookies(
     });
 
     if res.is_err() {
-        return vec![];
+        return (vec![], None);
     }
     tokio::time::timeout(std::time::Duration::from_secs(3), rx)
         .await
@@ -124,11 +155,11 @@ async fn extract_webview2_cookies(
 }
 
 #[cfg(not(target_os = "windows"))]
-async fn extract_webview2_cookies(
+async fn extract_webview2_session(
     _win: &tauri::WebviewWindow,
     _target_url: String,
-) -> Vec<Value> {
-    vec![]
+) -> (Vec<Value>, Option<String>) {
+    (vec![], None)
 }
 
 fn is_challenge_title(title: &str) -> bool {
@@ -286,6 +317,7 @@ pub async fn open_and_capture(
     });
 
     let mut latest_cookies: Vec<Value> = Vec::new();
+    let mut captured_ua: Option<String> = None;
     let mut passed = false;
     let start = std::time::Instant::now();
     let max_wait = if close_when_passed && !show_window {
@@ -302,7 +334,10 @@ pub async fn open_and_capture(
             let _ = win.close();
             break;
         }
-        let cookies = extract_webview2_cookies(&win, base_url.clone()).await;
+        let (cookies, real_ua) = extract_webview2_session(&win, base_url.clone()).await;
+        if real_ua.is_some() {
+            captured_ua = real_ua;
+        }
         if !cookies.is_empty() {
             let has_cf = cookies
                 .iter()
@@ -328,7 +363,7 @@ pub async fn open_and_capture(
             .expect("valid loopback source URL");
         save_url.path_segments_mut().expect("HTTP URL supports paths")
             .extend([source_id.as_str(), "browser-session"]);
-        let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
+        let ua = captured_ua.as_deref().unwrap_or(FALLBACK_WEBVIEW_UA);
         if let Ok(client) = local_client() {
             if let Ok(resp) = client
                 .put(save_url)

@@ -18,7 +18,8 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
     { id: 'current', provider: 'extension' },
     { id: 'blocked', provider: 'extension' },
     { id: 'never', provider: 'extension' },
-    { id: 'suwa', provider: 'suwayomi' },
+    { id: 'suwa-expired', provider: 'suwayomi' },
+    { id: 'suwa-current', provider: 'suwayomi' },
   ],
   getSourceHealth: async () => [],
   getSourceBrowserSession: async (id: string) =>
@@ -80,10 +81,20 @@ describe('background browser checks', () => {
       expired: { cookies: [{ name: 'cf_clearance', expires: seconds(Date.now() - 60_000) }] },
       current: { cookies: [{ name: 'cf_clearance', expires: seconds(Date.now() + 86_400_000) }] },
       blocked: { cookies: [{ name: 'cf_clearance', expires: seconds(Date.now() + 86_400_000) }] },
+      'suwa-expired': {
+        cookies: [{ name: 'cf_clearance', expires: seconds(Date.now() - 60_000) }],
+      },
+      'suwa-current': {
+        cookies: [{ name: 'cf_clearance', expires: seconds(Date.now() + 86_400_000) }],
+      },
     };
     const probe = vi.fn(async (id: string) => id === 'blocked');
-    await expect(sourcesNeedingCheck(probe)).resolves.toEqual(['expired', 'blocked']);
-    // Asked only of sources that have needed a check, and not of one already known.
+    await expect(sourcesNeedingCheck(probe)).resolves.toEqual([
+      'expired',
+      'suwa-expired',
+      'blocked',
+    ]);
+    // Asked only of JS extension sources with saved sessions (never waking sleeping engine JVMs).
     expect(probe.mock.calls.map(([id]) => id)).toEqual(['current', 'blocked']);
   });
 
