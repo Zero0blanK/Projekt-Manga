@@ -256,6 +256,37 @@ pub fn apply_os_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
+/// Queries the actual OS launch-at-login registration state rather than relying solely on saved prefs.
+pub fn query_os_autostart() -> Option<bool> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE_NAME: &str = "ProjektManga";
+        let out = std::process::Command::new("reg.exe")
+            .args(["query", RUN_KEY, "/v", VALUE_NAME])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        Some(out.status.success())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let desktop_file = dirs::config_dir()?
+            .join("autostart")
+            .join("projekt-manga.desktop");
+        Some(desktop_file.is_file())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist = dirs::home_dir()?
+            .join("Library/LaunchAgents")
+            .join("com.projektmanga.desktop.plist");
+        Some(plist.is_file())
+    }
+}
+
 /// Bounded in-memory ring buffer of recent desktop shell logs for diagnostics.
 pub struct LogBuffer {
     lines: Mutex<VecDeque<String>>,

@@ -235,8 +235,10 @@ impl AppLockManager {
             g.locked = true;
         }
         self.sync_server_flag(true);
-        if let Some(main_win) = app.get_webview_window("main") {
-            let _ = main_win.hide();
+        for (label, win) in app.webview_windows() {
+            if label != "lock" {
+                let _ = win.hide();
+            }
         }
         show_lock_window(app);
         self.state_json()
@@ -298,7 +300,7 @@ pub fn show_lock_window(app: &AppHandle) {
         let _ = existing.set_focus();
         return;
     }
-    let html = r#"<!doctype html><html><head><meta charset="utf-8"><title>Projekt Manga is locked</title>
+    let html = r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>Projekt Manga is locked</title>
 <style>
   html,body{height:100%;margin:0;background:#131720;color:#eef2f8;font:14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;}
   body{display:flex;align-items:center;justify-content:center;}
@@ -325,12 +327,17 @@ pub fn show_lock_window(app: &AppHandle) {
         "data:text/html;charset=utf-8,{}",
         urlencoding_encode(html)
     );
+    let capture_hidden = app
+        .try_state::<crate::ShellState>()
+        .map(|s| s.prefs.lock().unwrap().capture_hidden)
+        .unwrap_or(false);
     if let Ok(parsed) = url::Url::parse(&url) {
         if let Ok(win) = WebviewWindowBuilder::new(app, "lock", WebviewUrl::External(parsed))
             .title("Projekt Manga is locked")
             .inner_size(420.0, 340.0)
             .resizable(false)
             .maximizable(false)
+            .content_protected(capture_hidden)
             .on_navigation(|_| false)
             .build()
         {
@@ -416,6 +423,147 @@ pub fn system_idle_seconds() -> u64 {
     }
     0
 }
+
+/// Spawns a background OS screen-lock / suspend listener so the app automatically locks
+/// whenever the user locks their workstation or puts it to sleep (matching Electron's
+/// `powerMonitor.on('lock-screen' | 'suspend')`).
+#[cfg(target_os = "windows")]
+pub fn spawn_os_screen_lock_listener(app: AppHandle, lock: Arc<AppLockManager>) {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+    const WM_POWERBROADCAST: u32 = 0x0218;
+    const WTS_SESSION_LOCK: usize = 0x7;
+    const PBT_APMSUSPEND: usize = 0x4;
+    const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+    const HWND_MESSAGE: isize = -3;
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct WndClassW {
+        style: u32,
+        lpfnWndProc: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+        cbClsExtra: i32,
+        cbWndExtra: i32,
+        hInstance: isize,
+        hIcon: isize,
+        hCursor: isize,
+        hbrBackground: isize,
+        lpszMenuName: *const u16,
+        lpszClassName: *const u16,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct Msg {
+        hwnd: isize,
+        message: u32,
+        wParam: usize,
+        lParam: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(wc: *const WndClassW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: isize,
+            menu: isize,
+            instance: isize,
+            param: *mut c_void,
+        ) -> isize;
+        fn DefWindowProcW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize;
+        fn GetMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const Msg) -> i32;
+        fn DispatchMessageW(msg: *const Msg) -> isize;
+    }
+
+    #[link(name = "wtsapi32")]
+    extern "system" {
+        fn WTSRegisterSessionNotification(hwnd: isize, flags: u32) -> i32;
+    }
+
+    static LISTENER_CTX: OnceLock<(AppHandle, Arc<AppLockManager>)> = OnceLock::new();
+    let _ = LISTENER_CTX.set((app, lock));
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: isize,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        let should_lock = (msg == WM_WTSSESSION_CHANGE && wparam == WTS_SESSION_LOCK)
+            || (msg == WM_POWERBROADCAST && wparam == PBT_APMSUSPEND);
+        if should_lock {
+            if let Some((app, lock)) = LISTENER_CTX.get() {
+                if !lock.is_locked()
+                    && lock.state_json().get("enabled").and_then(|v| v.as_bool()) == Some(true)
+                {
+                    let app_clone = app.clone();
+                    let lock_clone = Arc::clone(lock);
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = lock_clone.lock_now(&app_clone);
+                    });
+                }
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+
+    std::thread::spawn(move || unsafe {
+        let class_name: Vec<u16> = "ProjektMangaSessionLockListener\0".encode_utf16().collect();
+        let wc = WndClassW {
+            style: 0,
+            lpfnWndProc: wnd_proc,
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: 0,
+            hIcon: 0,
+            hCursor: 0,
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: class_name.as_ptr(),
+        };
+        let _ = RegisterClassW(&wc);
+        let hwnd = CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            class_name.as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            0,
+            0,
+            std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            return;
+        }
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+        let mut msg = std::mem::zeroed::<Msg>();
+        while GetMessageW(&mut msg, hwnd, 0, 0) > 0 {
+            let _ = TranslateMessage(&msg);
+            let _ = DispatchMessageW(&msg);
+        }
+    });
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn spawn_os_screen_lock_listener(_app: AppHandle, _lock: Arc<AppLockManager>) {}
 
 #[cfg(test)]
 mod lifecycle_tests {

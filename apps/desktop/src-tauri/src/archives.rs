@@ -20,6 +20,10 @@ pub struct LocalArchiveRecord {
     pub series: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub writer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub genre: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub linked: Option<bool>,
     #[serde(rename = "contentKey", skip_serializing_if = "Option::is_none")]
@@ -244,6 +248,8 @@ fn import_electron_archive_profile(source: &Path, data_dir: &Path) -> Result<(),
             page_count: manifest.pages.len(),
             series: manifest.series.or(info_series),
             writer,
+            summary: None,
+            genre: None,
             linked: Some(linked),
             content_key: manifest.content_key,
             source_path: file.to_string_lossy().into_owned(),
@@ -257,6 +263,65 @@ fn import_electron_archive_profile(source: &Path, data_dir: &Path) -> Result<(),
 }
 
 const MAX_PAGE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_COPY_IN_BYTES: u64 = 100 * 1024 * 1024;
+const LIBRARY_FOLDER_LIMIT: usize = 20;
+const LIBRARY_ITEM_LIMIT: usize = 5_000;
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 8 && &bytes[..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"avif" | b"avis" | b"mif1" | b"msf1") {
+            return Some("image/avif");
+        }
+    }
+    None
+}
+
+fn looks_like_markup_or_script(bytes: &[u8]) -> bool {
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(64)])
+        .unwrap_or("")
+        .trim_start()
+        .to_ascii_lowercase();
+    head.starts_with("<svg")
+        || head.starts_with("<?xml")
+        || head.starts_with("<!doctype")
+        || head.starts_with("<html")
+        || head.starts_with("<script")
+}
+
+/// Rename-stable SHA-256 over up to the first 1 MiB + last 64 KiB + total file length.
+fn hash_file_content(path: &Path) -> Result<String, String> {
+    use std::io::{Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| format!("Open file for hashing: {e}"))?;
+    let len = f.metadata().map_err(|e| format!("Stat file: {e}"))?.len();
+    let mut hasher = Sha256::new();
+    hasher.update(len.to_le_bytes());
+    let head_len = len.min(1024 * 1024) as usize;
+    let mut buf = vec![0u8; head_len];
+    f.read_exact(&mut buf).map_err(|e| format!("Read file head: {e}"))?;
+    hasher.update(&buf);
+    if len > 1024 * 1024 {
+        let tail_len = (len - 1024 * 1024).min(64 * 1024) as usize;
+        f.seek(SeekFrom::End(-(tail_len as i64)))
+            .map_err(|e| format!("Seek file tail: {e}"))?;
+        let mut tail = vec![0u8; tail_len];
+        f.read_exact(&mut tail).map_err(|e| format!("Read file tail: {e}"))?;
+        hasher.update(&tail);
+    }
+    Ok(hasher.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
 
 fn is_image_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -366,27 +431,129 @@ fn hash_bytes(bytes: &[u8]) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn normalize_zip_rel(base_dir: &str, href: &str) -> String {
+    let stripped = href.split('#').next().unwrap_or(href).split('?').next().unwrap_or(href);
+    let combined = if base_dir.is_empty() || stripped.starts_with('/') {
+        stripped.trim_start_matches('/').to_string()
+    } else {
+        format!("{base_dir}/{stripped}")
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in combined.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let pat = format!("{attr}={quote}");
+        if let Some(idx) = tag.find(&pat) {
+            let after = &tag[idx + pat.len()..];
+            if let Some(end) = after.find(quote) {
+                return Some(after[..end].to_string());
+            }
+        }
+    }
+    None
+}
+
 fn order_epub_pages(images: &[String], docs: &std::collections::HashMap<String, String>) -> Vec<String> {
-    let Some((opf_path, opf)) = docs.iter().find(|(k, _)| k.to_ascii_lowercase().ends_with(".opf")) else {
+    // 1. Locate OPF via META-INF/container.xml full-path, falling back to first `.opf`.
+    let container_opf = docs
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("META-INF/container.xml"))
+        .and_then(|(_, xml)| extract_tag_attr(xml, "full-path"));
+    let opf_entry = container_opf
+        .as_deref()
+        .and_then(|p| docs.iter().find(|(k, _)| k.eq_ignore_ascii_case(p)))
+        .or_else(|| docs.iter().find(|(k, _)| k.to_ascii_lowercase().ends_with(".opf")));
+    let Some((opf_path, opf)) = opf_entry else {
         let mut sorted = images.to_vec();
         sorted.sort_by(|a, b| natural_cmp(a, b));
         return sorted;
     };
-    let opf_dir = Path::new(opf_path).parent().unwrap_or(Path::new(""));
-    let available: HashSet<&str> = images.iter().map(String::as_str).collect();
-    let mut ordered = Vec::with_capacity(images.len());
-    let mut seen: HashSet<String> = HashSet::new();
 
-    // Match image hrefs referenced in OPF/XHTML spine order when present.
-    for img in images {
-        let fname = Path::new(img).file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !fname.is_empty() && opf.contains(fname) && seen.insert(img.clone()) {
-            let rel = opf_dir.join(fname).to_string_lossy().replace('\\', "/");
-            if available.contains(img.as_str()) || available.contains(rel.as_str()) {
-                ordered.push(img.clone());
+    let opf_dir = opf_path
+        .rsplit_once('/')
+        .map(|(d, _)| d)
+        .unwrap_or("");
+    let by_lower: std::collections::HashMap<String, &String> = images
+        .iter()
+        .map(|img| (img.to_ascii_lowercase(), img))
+        .collect();
+    let docs_by_lower: std::collections::HashMap<String, (&String, &String)> = docs
+        .iter()
+        .map(|(k, v)| (k.to_ascii_lowercase(), (k, v)))
+        .collect();
+
+    // 2. Parse <manifest> <item id="..." href="..."/>
+    let mut manifest_hrefs: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut scan = opf.as_str();
+    while let Some(idx) = scan.find("<item") {
+        let after = &scan[idx + 5..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..end];
+        if !tag.starts_with("ref") {
+            if let (Some(id), Some(href)) = (extract_tag_attr(tag, "id"), extract_tag_attr(tag, "href")) {
+                manifest_hrefs.insert(id, normalize_zip_rel(opf_dir, &href));
             }
         }
+        scan = &after[end + 1..];
     }
+
+    // 3. Walk <spine> <itemref idref="..."/> in exact reading order, extracting image references.
+    let mut ordered = Vec::with_capacity(images.len());
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut spine_scan = opf.as_str();
+    while let Some(idx) = spine_scan.find("<itemref") {
+        let after = &spine_scan[idx + 8..];
+        let Some(end) = after.find('>') else { break };
+        let tag = &after[..end];
+        if let Some(idref) = extract_tag_attr(tag, "idref") {
+            if let Some(doc_rel) = manifest_hrefs.get(&idref) {
+                if let Some(matched_img) = by_lower.get(&doc_rel.to_ascii_lowercase()) {
+                    if seen.insert((*matched_img).clone()) {
+                        ordered.push((*matched_img).clone());
+                    }
+                } else if let Some((doc_key, html)) = docs_by_lower.get(&doc_rel.to_ascii_lowercase()) {
+                    let html_dir = doc_key.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
+                    let mut h = html.as_str();
+                    while let Some(pos) = h.find('<') {
+                        let after_lt = &h[pos + 1..];
+                        let Some(gt) = after_lt.find('>') else { break };
+                        let el = &after_lt[..gt];
+                        let el_lower = el.to_ascii_lowercase();
+                        let img_ref = if el_lower.starts_with("img") {
+                            extract_tag_attr(el, "src")
+                        } else if el_lower.starts_with("image") {
+                            extract_tag_attr(el, "xlink:href").or_else(|| extract_tag_attr(el, "href"))
+                        } else {
+                            None
+                        };
+                        if let Some(raw_href) = img_ref {
+                            let resolved = normalize_zip_rel(html_dir, &raw_href);
+                            if let Some(matched_img) = by_lower.get(&resolved.to_ascii_lowercase()) {
+                                if seen.insert((*matched_img).clone()) {
+                                    ordered.push((*matched_img).clone());
+                                }
+                            }
+                        }
+                        h = &after_lt[gt + 1..];
+                    }
+                }
+            }
+        }
+        spine_scan = &after[end + 1..];
+    }
+
+    // 4. Append any remaining images not explicitly referenced in spine in natural order.
     let mut rest: Vec<String> = images
         .iter()
         .filter(|i| !seen.contains(*i))
@@ -427,19 +594,32 @@ fn comic_display_title(
     combined.chars().take(200).collect()
 }
 
+#[derive(Default)]
+struct ComicXmlMeta {
+    series: Option<String>,
+    number: Option<String>,
+    title: Option<String>,
+    writer: Option<String>,
+    summary: Option<String>,
+    genre: Option<String>,
+}
+
+fn parse_comic_info(xml: &str) -> ComicXmlMeta {
+    ComicXmlMeta {
+        series: extract_xml_tag(xml, "Series"),
+        number: extract_xml_tag(xml, "Number"),
+        title: extract_xml_tag(xml, "Title"),
+        writer: extract_xml_tag(xml, "Writer"),
+        summary: extract_xml_tag(xml, "Summary"),
+        genre: extract_xml_tag(xml, "Genre"),
+    }
+}
+
 fn inspect_archive_file(
     path: &Path,
-) -> Result<(Vec<String>, Option<String>, Option<String>, Option<String>, Option<String>, String), String> {
+) -> Result<(Vec<String>, ComicXmlMeta, String), String> {
+    let content_key = hash_file_content(path)?;
     let file = std::fs::File::open(path).map_err(|e| format!("Open archive failed: {e}"))?;
-    let meta = file.metadata().map_err(|e| format!("Stat failed: {e}"))?;
-    let content_key = hash_bytes(
-        format!(
-            "{}:{}",
-            path.file_name().and_then(|n| n.to_str()).unwrap_or(""),
-            meta.len()
-        )
-        .as_bytes(),
-    );
     let is_epub = path
         .extension()
         .and_then(|e| e.to_str())
@@ -447,15 +627,13 @@ fn inspect_archive_file(
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("Invalid CBZ/ZIP/EPUB: {e}"))?;
     let mut pages = Vec::new();
     let mut epub_docs = std::collections::HashMap::new();
-    let mut series = None;
-    let mut number = None;
-    let mut xml_title = None;
-    let mut writer = None;
+    let mut comic_meta = ComicXmlMeta::default();
 
     const MAX_ARCHIVE_ENTRIES: usize = 10_000;
     const MAX_ARCHIVE_PAGES: usize = 5_000;
     const MAX_COMICINFO_BYTES: u64 = 64 * 1024;
     const MAX_OPF_BYTES: u64 = 256 * 1024;
+    const MAX_EPUB_DOCS: usize = 600;
     let entry_count = archive.len().min(MAX_ARCHIVE_ENTRIES);
     for i in 0..entry_count {
         let Ok(entry) = archive.by_index(i) else {
@@ -471,12 +649,17 @@ fn inspect_archive_file(
             if entry.take(MAX_COMICINFO_BYTES + 1).read_to_string(&mut xml).is_ok()
                 && (xml.len() as u64) <= MAX_COMICINFO_BYTES
             {
-                series = extract_xml_tag(&xml, "Series");
-                number = extract_xml_tag(&xml, "Number");
-                xml_title = extract_xml_tag(&xml, "Title");
-                writer = extract_xml_tag(&xml, "Writer");
+                comic_meta = parse_comic_info(&xml);
             }
-        } else if is_epub && lower.ends_with(".opf") && entry.size() < MAX_OPF_BYTES {
+        } else if is_epub
+            && epub_docs.len() < MAX_EPUB_DOCS
+            && (lower == "meta-inf/container.xml"
+                || lower.ends_with(".opf")
+                || lower.ends_with(".xhtml")
+                || lower.ends_with(".html")
+                || lower.ends_with(".htm"))
+            && entry.size() < MAX_OPF_BYTES
+        {
             let mut txt = String::new();
             if entry.take(MAX_OPF_BYTES + 1).read_to_string(&mut txt).is_ok()
                 && (txt.len() as u64) <= MAX_OPF_BYTES
@@ -484,7 +667,12 @@ fn inspect_archive_file(
                 epub_docs.insert(name, txt);
             }
         } else if is_image_name(&name) && pages.len() < MAX_ARCHIVE_PAGES {
-            pages.push(name);
+            // Verify magic bytes so disguised non-image entries are never indexed.
+            let mut head = [0u8; 16];
+            let n = entry.take(16).read(&mut head).unwrap_or(0);
+            if sniff_image_mime(&head[..n]).is_some() {
+                pages.push(name);
+            }
         }
     }
     if pages.is_empty() {
@@ -495,32 +683,56 @@ fn inspect_archive_file(
     } else {
         pages.sort_by(|a, b| natural_cmp(a, b));
     }
-    Ok((pages, series, number, xml_title, writer, content_key))
+    Ok((pages, comic_meta, content_key))
 }
 
-fn inspect_image_folder(dir: &Path) -> Result<(Vec<String>, String), String> {
+fn inspect_image_folder(dir: &Path) -> Result<(Vec<String>, ComicXmlMeta, String), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| format!("Read folder failed: {e}"))?;
-    let mut pages: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            if !p.is_file() {
-                return None;
+    let mut comic_meta = ComicXmlMeta::default();
+    let mut sized_pages: Vec<(String, u64)> = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()).map(ToString::to_string) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("comicinfo.xml") {
+            if let Ok(meta) = std::fs::metadata(&p) {
+                if meta.len() <= 64 * 1024 {
+                    if let Ok(xml) = std::fs::read_to_string(&p) {
+                        comic_meta = parse_comic_info(&xml);
+                    }
+                }
             }
-            let name = p.file_name()?.to_str()?.to_string();
-            if is_image_name(&name) {
-                Some(name)
-            } else {
-                None
+            continue;
+        }
+        if is_image_name(&name) {
+            let mut head = [0u8; 16];
+            if let Ok(mut f) = std::fs::File::open(&p) {
+                let n = f.read(&mut head).unwrap_or(0);
+                if sniff_image_mime(&head[..n]).is_some() {
+                    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    sized_pages.push((name, len));
+                }
             }
-        })
-        .collect();
-    if pages.is_empty() {
+        }
+    }
+    if sized_pages.is_empty() {
         return Err("Folder contains no supported image pages".to_string());
     }
-    pages.sort_by(|a, b| natural_cmp(a, b));
-    let content_key = hash_bytes(format!("{}:{}", dir.to_string_lossy(), pages.len()).as_bytes());
-    Ok((pages, content_key))
+    sized_pages.sort_by(|a, b| natural_cmp(&a.0, &b.0));
+    let mut hasher = Sha256::new();
+    for (name, len) in &sized_pages {
+        hasher.update(name.as_bytes());
+        hasher.update(b":");
+        hasher.update(len.to_le_bytes());
+        hasher.update(b"\n");
+    }
+    let content_key: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let pages = sized_pages.into_iter().map(|(n, _)| n).collect();
+    Ok((pages, comic_meta, content_key))
 }
 
 fn make_record(
@@ -539,14 +751,22 @@ fn make_record(
     let id = id_hash[..16].to_string();
 
     if path.is_dir() {
-        let (pages, content_key) = inspect_image_folder(path)?;
+        let (pages, meta, content_key) = inspect_image_folder(path)?;
+        let display_title = comic_display_title(
+            meta.series.as_deref(),
+            meta.number.as_deref(),
+            meta.title.as_deref(),
+            &title,
+        );
         Ok(LocalArchiveRecord {
             id,
-            title,
+            title: display_title,
             imported_at: now,
             page_count: pages.len(),
-            series: series_hint,
-            writer: None,
+            series: meta.series.or(series_hint),
+            writer: meta.writer,
+            summary: meta.summary,
+            genre: meta.genre,
             linked: if linked { Some(true) } else { None },
             content_key: Some(content_key),
             source_path: path.to_string_lossy().to_string(),
@@ -555,12 +775,11 @@ fn make_record(
             pages: Some(pages),
         })
     } else if is_supported_archive_file(path) {
-        let (pages, xml_series, xml_number, xml_title, writer, content_key) =
-            inspect_archive_file(path)?;
+        let (pages, meta, content_key) = inspect_archive_file(path)?;
         let display_title = comic_display_title(
-            xml_series.as_deref(),
-            xml_number.as_deref(),
-            xml_title.as_deref(),
+            meta.series.as_deref(),
+            meta.number.as_deref(),
+            meta.title.as_deref(),
             &title,
         );
         Ok(LocalArchiveRecord {
@@ -568,8 +787,10 @@ fn make_record(
             title: display_title,
             imported_at: now,
             page_count: pages.len(),
-            series: xml_series.or(series_hint),
-            writer,
+            series: meta.series.or(series_hint),
+            writer: meta.writer,
+            summary: meta.summary,
+            genre: meta.genre,
             linked: if linked { Some(true) } else { None },
             content_key: Some(content_key),
             source_path: path.to_string_lossy().to_string(),
@@ -601,19 +822,22 @@ pub fn import_path(data_dir: &Path, source: &Path, copy_in: bool) -> Result<Loca
     if is_unc_network_path(&canonical) || canon_str.starts_with(r"\\?\UNC\") {
         return Err("Network paths are not supported for local imports.".to_string());
     }
+    let mut file_size = 0u64;
     if canonical.is_file() {
         if !is_supported_archive_file(&canonical) {
             return Err("Unsupported comic format (expected CBZ, ZIP, EPUB, or image folder)".to_string());
         }
         const MAX_ARCHIVE_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
         if let Ok(meta) = std::fs::metadata(&canonical) {
-            if meta.len() > MAX_ARCHIVE_FILE_BYTES {
+            file_size = meta.len();
+            if file_size > MAX_ARCHIVE_FILE_BYTES {
                 return Err("Comic archive exceeds the 2 GiB limit.".to_string());
             }
         }
     }
+    let effective_copy_in = copy_in && canonical.is_file() && file_size <= MAX_COPY_IN_BYTES;
     let mut copied_dst: Option<PathBuf> = None;
-    let target = if copy_in && canonical.is_file() {
+    let target = if effective_copy_in {
         let dst_dir = archives_storage_dir(data_dir);
         std::fs::create_dir_all(&dst_dir).map_err(|e| format!("Create archives dir: {e}"))?;
         let raw_fname = canonical
@@ -634,7 +858,7 @@ pub fn import_path(data_dir: &Path, source: &Path, copy_in: bool) -> Result<Loca
         canonical
     };
 
-    let record = match make_record(&target, !copy_in, None) {
+    let record = match make_record(&target, !effective_copy_in, None) {
         Ok(r) => r,
         Err(e) => {
             if let Some(dst) = copied_dst {
@@ -722,6 +946,9 @@ pub fn rescan_library_folders(data_dir: &Path) -> Result<LibraryScan, String> {
         let mut found = Vec::new();
         scan_folder_recursive(&root, &root, 0, &mut found);
         for (item, series) in found {
+            if store.archives.len() >= LIBRARY_ITEM_LIMIT {
+                break;
+            }
             let sp = item.to_string_lossy().to_string();
             if existing_paths.contains(&sp) {
                 continue;
@@ -761,6 +988,9 @@ pub fn add_library_folder(data_dir: &Path, folder: String) -> Result<(Vec<String
         let _guard = store_lock().lock().unwrap_or_else(|e| e.into_inner());
         let mut store = try_load_store(data_dir)?;
         if !store.library_folders.contains(&folder) {
+            if store.library_folders.len() >= LIBRARY_FOLDER_LIMIT {
+                return Err(format!("You can add up to {LIBRARY_FOLDER_LIMIT} library folders."));
+            }
             store.library_folders.push(folder);
             save_store(data_dir, &store)?;
         }
@@ -819,10 +1049,14 @@ pub fn read_archive_page(data_dir: &Path, id: &str, index: usize) -> Result<Arch
     if bytes.len() as u64 > MAX_PAGE_BYTES {
         return Err("The comic page exceeds the 32 MiB limit.".into());
     }
+    if looks_like_markup_or_script(&bytes) {
+        return Err("Unsupported or unsafe comic page content.".into());
+    }
+    let detected_mime = sniff_image_mime(&bytes).unwrap_or_else(|| mime_for_name(page_name));
 
     Ok(ArchivePagePayload {
         bytes_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
-        mime: mime_for_name(page_name).to_string(),
+        mime: detected_mime.to_string(),
     })
 }
 
@@ -891,5 +1125,78 @@ mod migration_tests {
         assert_eq!(list_archives(&dest).len(), 1);
         assert!(old.is_dir());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn batch_4_epub_spine_folder_comicinfo_magic_bytes_and_rename_stable_key() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!("pm-comic-b4-{}", pm_server::db::new_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let png_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+
+        // 1. Folder ComicInfo.xml + magic-byte filtering + rename-stable contentKey.
+        let folder_a = root.join("vol-a");
+        std::fs::create_dir_all(&folder_a).unwrap();
+        std::fs::write(folder_a.join("01.png"), png_bytes).unwrap();
+        std::fs::write(folder_a.join("fake.jpg"), b"<svg><script>alert(1)</script></svg>").unwrap();
+        std::fs::write(
+            folder_a.join("ComicInfo.xml"),
+            "<ComicInfo><Series>Dungeon Meshi</Series><Number>1</Number><Writer>Ryoko Kui</Writer><Summary>Cooking monsters</Summary><Genre>Fantasy</Genre></ComicInfo>",
+        )
+        .unwrap();
+        let rec_a = make_record(&folder_a, true, None).expect("folder record");
+        assert_eq!(rec_a.title, "Dungeon Meshi #1");
+        assert_eq!(rec_a.writer.as_deref(), Some("Ryoko Kui"));
+        assert_eq!(rec_a.summary.as_deref(), Some("Cooking monsters"));
+        assert_eq!(rec_a.genre.as_deref(), Some("Fantasy"));
+        assert_eq!(rec_a.page_count, 1, "disguised SVG fake.jpg must be filtered out");
+
+        let folder_b = root.join("vol-renamed");
+        std::fs::rename(&folder_a, &folder_b).unwrap();
+        let rec_b = make_record(&folder_b, true, None).expect("renamed folder record");
+        assert_eq!(rec_a.content_key, rec_b.content_key, "contentKey must survive folder rename");
+
+        // 2. EPUB OPF spine reading order (z_first.png referenced before a_second.png).
+        let epub_path = root.join("spine.epub");
+        {
+            let f = std::fs::File::create(&epub_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#).unwrap();
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(br#"<package><manifest>
+                <item id="p1" href="text/p1.xhtml"/>
+                <item id="p2" href="text/p2.xhtml"/>
+            </manifest><spine>
+                <itemref idref="p1"/>
+                <itemref idref="p2"/>
+            </spine></package>"#).unwrap();
+            zw.start_file("OEBPS/text/p1.xhtml", opts).unwrap();
+            zw.write_all(br#"<html><body><img src="../images/z_first.png"/></body></html>"#).unwrap();
+            zw.start_file("OEBPS/text/p2.xhtml", opts).unwrap();
+            zw.write_all(br#"<html><body><img src="../images/a_second.png"/></body></html>"#).unwrap();
+            zw.start_file("OEBPS/images/a_second.png", opts).unwrap();
+            zw.write_all(png_bytes).unwrap();
+            zw.start_file("OEBPS/images/z_first.png", opts).unwrap();
+            zw.write_all(png_bytes).unwrap();
+            zw.finish().unwrap();
+        }
+        let epub_rec = make_record(&epub_path, true, None).expect("epub record");
+        assert_eq!(
+            epub_rec.pages.as_deref(),
+            Some(&[
+                "OEBPS/images/z_first.png".to_string(),
+                "OEBPS/images/a_second.png".to_string()
+            ][..]),
+            "EPUB pages must follow OPF spine order rather than filename sort"
+        );
+
+        let epub_renamed = root.join("renamed-spine.epub");
+        std::fs::copy(&epub_path, &epub_renamed).unwrap();
+        let epub_rec2 = make_record(&epub_renamed, true, None).expect("renamed epub");
+        assert_eq!(epub_rec.content_key, epub_rec2.content_key, "contentKey must be rename-stable");
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }

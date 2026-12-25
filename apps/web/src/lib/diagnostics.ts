@@ -279,9 +279,13 @@ function appHealthSection(d: DesktopDiagnostics | null): string[] {
   }
   const appUptime = d.appUptimeSeconds ?? d.uptimeSeconds?.app;
   const appMemory = d.appMemoryMb ?? d.memory?.appProcessesMb;
+  const shellLabel = d.electronVersion.startsWith('Tauri')
+    ? d.electronVersion
+    : `Electron ${d.electronVersion}`;
+  const backendLabel = d.nodeVersion.startsWith('Rust') ? d.nodeVersion : `Node ${d.nodeVersion}`;
   const lines = [
     `- App version: ${d.appVersion}${d.packaged === false ? ' (development)' : ''}`,
-    `- Runtime: Desktop (Electron ${d.electronVersion}, Node ${d.nodeVersion}, ${d.platform} ${d.arch})`,
+    `- Runtime: Desktop (${shellLabel}, ${backendLabel}, ${d.platform} ${d.arch})`,
     `- Network online: ${yesNo(online)}`,
   ];
   if (appUptime !== undefined) lines.push(`- App uptime: ${duration(appUptime)}`);
@@ -406,8 +410,11 @@ function runtimeSection(runtime: ServerRuntimeDiagnostics | null): string[] {
       : 'unreadable';
   const m = runtime.migrations;
   const mem = runtime.memoryMb;
+  const runtimeLabel = runtime.node?.startsWith('rust-')
+    ? runtime.node
+    : `Node ${runtime.node ?? 'unknown'}`;
   return [
-    `- Server runtime: Node ${runtime.node ?? 'unknown'} (${runtime.nodeEnv ?? 'no NODE_ENV'})`,
+    `- Server runtime: ${runtimeLabel} (${runtime.nodeEnv ?? 'no NODE_ENV'})`,
     `- Uptime: ${duration(runtime.uptimeSeconds)}`,
     mem
       ? `- Server memory: ${mem.rss} MB RSS (heap ${mem.heapUsed}/${mem.heapTotal} MB)`

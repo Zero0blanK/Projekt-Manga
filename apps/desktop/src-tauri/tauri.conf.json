@@ -16,6 +16,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "fileAssociations": [
+      {
+        "ext": ["cbz"],
+        "name": "Comic Book Archive",
+        "description": "Comic Book Archive (.cbz)",
+        "mimeType": "application/vnd.comicbook+zip",
+        "role": "Viewer"
+      }
+    ],
     "resources": {
       "../../web/dist-spa/": "web-spa/",
       "../../../target/release/pm-sandbox*": "./"

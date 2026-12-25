@@ -10,17 +10,18 @@ use app_lock::AppLockManager;
 use base64::Engine;
 use pm_server::{bind_server_with_handle, ServerConfig, ServerHandle, DESKTOP_COOKIE};
 use prefs::{
-    apply_os_autostart, load_prefs, restorable_bounds, save_prefs, DesktopPrefs, LogBuffer,
-    WindowBounds,
+    apply_os_autostart, load_prefs, query_os_autostart, restorable_bounds, save_prefs,
+    DesktopPrefs, LogBuffer, WindowBounds,
 };
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     window::{ProgressBarState, ProgressBarStatus},
     AppHandle, Emitter, Manager, State, WebviewUrl,
@@ -51,9 +52,88 @@ pub(crate) struct ShellState {
     pub(crate) lock: Arc<AppLockManager>,
     updater: DesktopUpdater,
     logs: LogBuffer,
+    tray_available: bool,
+    _instance_guard: Option<SingleInstanceGuard>,
     pending_open: Mutex<std::collections::VecDeque<PathBuf>>,
     allowed_drops: Mutex<HashSet<PathBuf>>,
     last_bounds_save: Mutex<Option<Instant>>,
+}
+
+struct SingleInstanceGuard {
+    #[cfg(target_os = "windows")]
+    handle: isize,
+    #[cfg(not(target_os = "windows"))]
+    _file: std::fs::File,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for SingleInstanceGuard {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for SingleInstanceGuard {}
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        #[cfg(target_os = "windows")]
+        {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn CloseHandle(h: isize) -> i32;
+            }
+            if self.handle != 0 {
+                unsafe {
+                    let _ = CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+}
+
+/// Acquires an OS-level single-instance lock scoped to `prefs_dir`.
+/// Returns `Ok(Some(guard))` if this process is the primary instance, or `Ok(None)` if another
+/// instance already holds the lock.
+fn acquire_single_instance_lock(prefs_dir: &Path) -> Option<SingleInstanceGuard> {
+    #[cfg(target_os = "windows")]
+    {
+        const ERROR_ALREADY_EXISTS: u32 = 183;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn CreateMutexW(
+                attrs: *mut std::ffi::c_void,
+                initial_owner: i32,
+                name: *const u16,
+            ) -> isize;
+            fn GetLastError() -> u32;
+            fn CloseHandle(h: isize) -> i32;
+        }
+        let digest = Sha256::digest(prefs_dir.to_string_lossy().to_ascii_lowercase().as_bytes());
+        let suffix: String = digest.iter().take(12).map(|b| format!("{b:02x}")).collect();
+        let name: Vec<u16> = format!("Local\\ProjektManga_{suffix}\0")
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr());
+            if handle == 0 {
+                return None;
+            }
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                let _ = CloseHandle(handle);
+                return None;
+            }
+            Some(SingleInstanceGuard { handle })
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::fs::create_dir_all(prefs_dir);
+        let lock_path = prefs_dir.join("desktop-instance.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .open(lock_path)
+            .ok()?;
+        Some(SingleInstanceGuard { _file: file })
+    }
 }
 
 impl ShellState {
@@ -126,12 +206,39 @@ impl ShellState {
     }
 }
 
+fn is_allowed_external_url(url_str: &str) -> Option<Url> {
+    let parsed = Url::parse(url_str).ok()?;
+    match parsed.scheme() {
+        "http" | "https" | "mailto" => Some(parsed),
+        _ => None,
+    }
+}
+
+fn check_rate_limit(timestamps: &mut VecDeque<Instant>, now: Instant, limit: usize, window: Duration) -> bool {
+    while timestamps
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= window)
+    {
+        timestamps.pop_front();
+    }
+    if timestamps.len() >= limit {
+        return false;
+    }
+    timestamps.push_back(now);
+    true
+}
+
 fn open_external_url(url_str: &str) {
-    let Ok(parsed) = Url::parse(url_str) else {
+    static OPEN_TIMES: OnceLock<Mutex<VecDeque<Instant>>> = OnceLock::new();
+    let Some(parsed) = is_allowed_external_url(url_str) else {
         return;
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return;
+    let limiter = OPEN_TIMES.get_or_init(|| Mutex::new(VecDeque::new()));
+    {
+        let mut guard = limiter.lock().unwrap();
+        if !check_rate_limit(&mut guard, Instant::now(), 5, Duration::from_secs(10)) {
+            return;
+        }
     }
     #[cfg(target_os = "windows")]
     {
@@ -157,6 +264,121 @@ fn open_external_url(url_str: &str) {
                 let _ = child.wait();
             });
         }
+    }
+}
+
+fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
+    let aux_count = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("aux-"))
+        .count();
+    if aux_count >= 8 {
+        return;
+    }
+    let Some(state) = app.try_state::<ShellState>() else {
+        return;
+    };
+    let webview_token = state.server.webview_token.clone();
+    let capture_hidden = state.prefs.lock().unwrap().capture_hidden;
+    let label = format!("aux-{}", &pm_server::db::new_id()[..8]);
+    let bridge_init = build_bridge_init_script(port);
+    let app_for_nav = app.clone();
+    let app_for_new = app.clone();
+    let blank = Url::parse("about:blank").expect("valid blank URL");
+    if let Ok(win) = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(blank))
+        .title("Projekt Manga")
+        .inner_size(1160.0, 800.0)
+        .min_inner_size(800.0, 560.0)
+        .content_protected(capture_hidden)
+        .initialization_script(&bridge_init)
+        .on_navigation(move |nav_url| {
+            let host = nav_url.host_str().unwrap_or("");
+            let is_self = nav_url.scheme() == "http"
+                && host == "127.0.0.1"
+                && nav_url.port() == Some(port);
+            if is_self {
+                return true;
+            }
+            if nav_url.scheme() == "https" && is_allowed_oauth_host(host) {
+                open_oauth_popup(&app_for_nav, nav_url.clone(), port);
+                return false;
+            }
+            if is_allowed_external_url(nav_url.as_str()).is_some() {
+                open_external_url(nav_url.as_str());
+            }
+            false
+        })
+        .on_new_window(move |new_url, _| {
+            let host = new_url.host_str().unwrap_or("");
+            if new_url.scheme() == "http" && host == "127.0.0.1" && new_url.port() == Some(port) {
+                open_secondary_app_window(&app_for_new, new_url, port);
+            } else if new_url.scheme() == "https" && is_allowed_oauth_host(host) {
+                open_oauth_popup(&app_for_new, new_url, port);
+            } else if is_allowed_external_url(new_url.as_str()).is_some() {
+                open_external_url(new_url.as_str());
+            }
+            tauri::webview::NewWindowResponse::Deny
+        })
+        .build()
+    {
+        if let Ok(cookie) = tauri::webview::Cookie::parse(format!(
+            "{DESKTOP_COOKIE}={webview_token}; Domain=127.0.0.1; Path=/; HttpOnly; SameSite=Strict"
+        )) {
+            let _ = win.set_cookie(cookie);
+        }
+        let _ = win.navigate(target_url);
+    }
+}
+
+fn open_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
+    if let Some(existing) = app.get_webview_window("oauth-popup") {
+        let _ = existing.navigate(oauth_url);
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return;
+    }
+    let Some(state) = app.try_state::<ShellState>() else {
+        return;
+    };
+    let capture_hidden = state.prefs.lock().unwrap().capture_hidden;
+    let profile_dir = state.prefs_dir.join("oauth-popup-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let app_for_nav = app.clone();
+    // Isolated OAuth popup: NO desktop bridge init script and separate WebView profile.
+    if let Ok(win) = WebviewWindowBuilder::new(app, "oauth-popup", WebviewUrl::External(oauth_url))
+        .title("Connect Tracker")
+        .data_directory(profile_dir)
+        .inner_size(640.0, 760.0)
+        .content_protected(capture_hidden)
+        .on_navigation(move |nav_url| {
+            let host = nav_url.host_str().unwrap_or("");
+            let is_local = nav_url.scheme() == "http"
+                && host == "127.0.0.1"
+                && nav_url.port() == Some(port);
+            if is_local {
+                // Allow the `/api/trackers/.../callback` hit so pm-server finishes token exchange,
+                // then once redirected to `/settings#...`, forward the hash to main and close.
+                if nav_url.path().starts_with("/api/trackers/") && nav_url.path().ends_with("/callback") {
+                    return true;
+                }
+                if let Some(frag) = nav_url.fragment() {
+                    if let Some(main_win) = app_for_nav.get_webview_window("main") {
+                        let escaped = serde_json::to_string(&format!("#{frag}")).unwrap_or_default();
+                        let _ = main_win.eval(&format!("window.location.hash = {escaped};"));
+                        let _ = main_win.set_focus();
+                    }
+                }
+                if let Some(popup) = app_for_nav.get_webview_window("oauth-popup") {
+                    let _ = popup.close();
+                }
+                return false;
+            }
+            nav_url.scheme() == "https"
+        })
+        .build()
+    {
+        let _ = win.set_focus();
     }
 }
 
@@ -446,23 +668,42 @@ fn resolve_sandbox_bin(app: &AppHandle) -> PathBuf {
     PathBuf::from(bin_name)
 }
 
-fn find_cli_archive_arg() -> Option<PathBuf> {
+fn find_cli_archive_args() -> Vec<PathBuf> {
+    let mut out = Vec::new();
     for arg in std::env::args().skip(1) {
         if arg.starts_with('-') {
             continue;
         }
         let p = PathBuf::from(&arg);
-        if p.exists() {
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|s| s.to_ascii_lowercase());
-            if matches!(ext.as_deref(), Some("cbz" | "zip" | "epub")) || p.is_dir() {
-                return Some(p);
+        if p.exists() && is_archive_or_folder_path(&p) {
+            out.push(p);
+            if out.len() >= 10 {
+                break;
             }
         }
     }
-    None
+    out
+}
+
+fn count_source_bundles_recursive(dir: &Path, depth: usize) -> usize {
+    if depth > 4 {
+        return 0;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0usize;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("js")) {
+                total += 1;
+            }
+        } else if p.is_dir() {
+            total += count_source_bundles_recursive(&p, depth + 1);
+        }
+    }
+    total
 }
 
 // ─── Tauri IPC Commands (100% `window.desktop.*` parity) ─────────────────────
@@ -829,7 +1070,7 @@ fn desktop_capture_set_hidden(
     if state.lock.is_locked() {
         return locked_json();
     }
-    if let Some(win) = app.get_webview_window("main") {
+    for win in app.webview_windows().values() {
         let _ = win.set_content_protected(hidden);
     }
     let mut p = state.prefs.lock().unwrap();
@@ -843,14 +1084,20 @@ fn desktop_close_to_tray_get(state: State<'_, ShellState>) -> Value {
     if state.lock.is_locked() {
         return locked_json();
     }
-    let enabled = state.prefs.lock().unwrap().close_to_tray;
-    json!({ "success": true, "data": { "supported": true, "enabled": enabled } })
+    let enabled = state.tray_available && state.prefs.lock().unwrap().close_to_tray;
+    json!({ "success": true, "data": { "supported": state.tray_available, "enabled": enabled } })
 }
 
 #[tauri::command]
 fn desktop_close_to_tray_set(state: State<'_, ShellState>, enabled: bool) -> Value {
     if state.lock.is_locked() {
         return locked_json();
+    }
+    if !state.tray_available {
+        return json!({
+            "success": true,
+            "data": { "supported": false, "enabled": false }
+        });
     }
     let mut p = state.prefs.lock().unwrap();
     p.close_to_tray = enabled;
@@ -863,8 +1110,9 @@ fn desktop_startup_background_get(state: State<'_, ShellState>) -> Value {
     if state.lock.is_locked() {
         return locked_json();
     }
-    let enabled = state.prefs.lock().unwrap().startup_background;
-    json!({ "success": true, "data": { "supported": true, "enabled": enabled } })
+    let saved = state.prefs.lock().unwrap().startup_background;
+    let actual = query_os_autostart().unwrap_or(saved);
+    json!({ "success": true, "data": { "supported": true, "enabled": actual } })
 }
 
 #[tauri::command]
@@ -940,12 +1188,26 @@ async fn desktop_diagnostics_collect(state: State<'_, ShellState>) -> Result<Val
     if state.lock.is_locked() {
         return Err("App is locked".to_string());
     }
-    let db_bytes = std::fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0);
+    let db_main = std::fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0);
+    let db_wal = std::fs::metadata(format!("{}-wal", state.db_path.to_string_lossy()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let db_shm = std::fs::metadata(format!("{}-shm", state.db_path.to_string_lossy()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let db_bytes = db_main.saturating_add(db_wal).saturating_add(db_shm);
     let server_db_mb = ((db_bytes as f64 / (1024.0 * 1024.0)) * 10.0).round() / 10.0;
     let ext_dir = state.data_dir.join("installed-extensions");
-    let installed_bundles = std::fs::read_dir(&ext_dir)
-        .map(|rd| rd.flatten().count())
-        .unwrap_or(0);
+    let installed_bundles = count_source_bundles_recursive(&ext_dir, 0);
+    let free_bytes = pm_server::downloads::free_disk_bytes(&state.data_dir);
+    let low_disk_space = free_bytes.is_some_and(|b| b < 512 * 1024 * 1024);
+    let free_gb = free_bytes
+        .map(|b| ((b as f64 / (1024.0 * 1024.0 * 1024.0)) * 10.0).round() / 10.0);
+    let rss_mb = pm_server::process_rss_mb();
+    let signed_in = pm_server::legacy_profile::active_user_id(&state.db_path)
+        .ok()
+        .flatten()
+        .is_some();
     let uptime = state.server.started_at.elapsed().as_secs();
     let prefs = state.prefs.lock().unwrap().clone();
     let upd = state.updater.state_json().await;
@@ -963,9 +1225,10 @@ async fn desktop_diagnostics_collect(state: State<'_, ShellState>) -> Result<Val
         "managedServers": true,
         "packaged": !cfg!(debug_assertions),
         "appUptimeSeconds": uptime,
-        "appMemoryMb": Value::Null,
+        "appMemoryMb": if rss_mb > 0 { json!(rss_mb) } else { Value::Null },
         "storage": {
-            "lowDiskSpace": false,
+            "lowDiskSpace": low_disk_space,
+            "freeGb": free_gb,
             "serverDbMb": server_db_mb,
             "localCacheMb": 0,
             "installedSourceBundles": installed_bundles,
@@ -998,10 +1261,10 @@ async fn desktop_diagnostics_collect(state: State<'_, ShellState>) -> Result<Val
             "error": upd.get("error").cloned().unwrap_or(Value::Null),
         },
         "settings": {
-            "closeToTray": prefs.close_to_tray,
+            "closeToTray": state.tray_available && prefs.close_to_tray,
             "hideFromCapture": prefs.capture_hidden,
             "appLock": state.lock.state_json().get("enabled").and_then(|v| v.as_bool()).unwrap_or(false),
-            "signedIn": false,
+            "signedIn": signed_in,
         },
         "startupErrors": [],
         "logs": {
@@ -1501,6 +1764,85 @@ fn show_or_unlock_main(app: &AppHandle) {
     }
 }
 
+fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    let settings_item = MenuItem::with_id(app, "menu-settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+    let quit_item = MenuItem::with_id(app, "menu-quit", "Quit Projekt Manga", true, Some("CmdOrCtrl+Q"))?;
+    let file_menu = Submenu::with_items(app, "File", true, &[&settings_item, &quit_item])?;
+
+    let undo = PredefinedMenuItem::undo(app, None)?;
+    let redo = PredefinedMenuItem::redo(app, None)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let cut = PredefinedMenuItem::cut(app, None)?;
+    let copy = PredefinedMenuItem::copy(app, None)?;
+    let paste = PredefinedMenuItem::paste(app, None)?;
+    let select_all = PredefinedMenuItem::select_all(app, None)?;
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[&undo, &redo, &sep1, &cut, &copy, &paste, &select_all],
+    )?;
+
+    let update_lib = MenuItem::with_id(app, "menu-update-library", "Update Library", true, None::<&str>)?;
+    let reload_item = MenuItem::with_id(app, "menu-reload", "Reload", true, Some("CmdOrCtrl+R"))?;
+    let fullscreen = MenuItem::with_id(app, "menu-fullscreen", "Toggle Fullscreen", true, Some("F11"))?;
+    let view_menu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[&update_lib, &reload_item, &fullscreen],
+    )?;
+
+    let shortcuts = MenuItem::with_id(app, "menu-shortcuts", "Command Palette", true, Some("CmdOrCtrl+Shift+P"))?;
+    let check_updates = MenuItem::with_id(app, "menu-check-updates", "Check for Updates", true, None::<&str>)?;
+    let help_menu = Submenu::with_items(app, "Help", true, &[&shortcuts, &check_updates])?;
+
+    let menu = Menu::with_items(app, &[&file_menu, &edit_menu, &view_menu, &help_menu])?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| match event.id().as_ref() {
+        "menu-settings" => {
+            show_or_unlock_main(app);
+            dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings" }));
+        }
+        "menu-quit" => {
+            if let Some(shell) = app.try_state::<ShellState>() {
+                shell.shutdown_and_exit(app);
+            }
+        }
+        "menu-update-library" => {
+            show_or_unlock_main(app);
+            dispatch_renderer_command(app, json!({ "type": "update-library" }));
+        }
+        "menu-reload" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.eval("window.location.reload();");
+            }
+        }
+        "menu-fullscreen" => {
+            if let Some(win) = app.get_webview_window("main") {
+                let cur = win.is_fullscreen().unwrap_or(false);
+                let _ = win.set_fullscreen(!cur);
+            }
+        }
+        "menu-shortcuts" => {
+            show_or_unlock_main(app);
+            dispatch_renderer_command(app, json!({ "type": "command-palette" }));
+        }
+        "menu-check-updates" => {
+            show_or_unlock_main(app);
+            dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings#about" }));
+            if let Some(shell) = app.try_state::<ShellState>() {
+                let upd = shell.updater.clone();
+                shell._rt.spawn(async move {
+                    let _ = upd.check().await;
+                });
+            }
+        }
+        _ => {}
+    });
+    Ok(())
+}
+
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "Show Projekt Manga", true, None::<&str>)?;
     let update_lib_item = MenuItem::with_id(app, "update-library", "Update Library", true, None::<&str>)?;
@@ -1522,7 +1864,13 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             }
             "check-updates" => {
                 show_or_unlock_main(app);
-                dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings" }));
+                dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings#about" }));
+                if let Some(shell) = app.try_state::<ShellState>() {
+                    let upd = shell.updater.clone();
+                    shell._rt.spawn(async move {
+                        let _ = upd.check().await;
+                    });
+                }
             }
             "quit" => {
                 app.state::<ShellState>().shutdown_and_exit(app);
@@ -1549,7 +1897,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 
 fn main() {
     let start_hidden = std::env::args().any(|a| a == "--hidden");
-    let pending_cli_archive = find_cli_archive_arg();
+    let pending_cli_archives = find_cli_archive_args();
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -1557,7 +1905,7 @@ fn main() {
         .build()
         .expect("create tokio runtime");
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             desktop_init_get_state,
@@ -1604,9 +1952,26 @@ fn main() {
         ])
         .setup(move |app| {
             let prefs_dir = resolve_desktop_prefs_dir();
-            // Single-instance check: if another desktop instance already owns this prefs_dir,
-            // focus it (and forward any CLI comic file) and exit cleanly.
-            if try_activate_existing_instance(&rt, &prefs_dir, pending_cli_archive.as_deref()) {
+            // OS-level single-instance lock + focus/CLI forwarding (eliminates dual-launch races).
+            let instance_guard = acquire_single_instance_lock(&prefs_dir);
+            if instance_guard.is_none() {
+                for _ in 0..3 {
+                    if try_activate_existing_instance(
+                        &rt,
+                        &prefs_dir,
+                        pending_cli_archives.first().map(|p| p.as_path()),
+                    ) {
+                        std::process::exit(0);
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                std::process::exit(0);
+            }
+            if try_activate_existing_instance(
+                &rt,
+                &prefs_dir,
+                pending_cli_archives.first().map(|p| p.as_path()),
+            ) {
                 std::process::exit(0);
             }
 
@@ -1732,6 +2097,12 @@ fn main() {
                 }
             });
 
+            // OS screen-lock & sleep listener (locks immediately on Win+L / suspend).
+            app_lock::spawn_os_screen_lock_listener(app.handle().clone(), Arc::clone(&lock_mgr));
+
+            let tray_available = setup_tray(app.handle()).is_ok();
+            let _ = setup_app_menu(app.handle());
+
             let webview_token = server_handle.webview_token.clone();
             app.manage(ShellState {
                 _rt: rt,
@@ -1749,14 +2120,14 @@ fn main() {
                 lock: lock_mgr,
                 updater: updater_mgr,
                 logs,
+                tray_available,
+                _instance_guard: instance_guard,
                 pending_open: Mutex::new(
-                    pending_cli_archive.into_iter().collect::<std::collections::VecDeque<PathBuf>>(),
+                    pending_cli_archives.into_iter().collect::<std::collections::VecDeque<PathBuf>>(),
                 ),
                 allowed_drops: Mutex::new(HashSet::new()),
                 last_bounds_save: Mutex::new(None),
             });
-
-            let _ = setup_tray(app.handle());
 
             let url = Url::parse(&format!("http://127.0.0.1:{port}/"))
                 .expect("valid loopback URL");
@@ -1764,7 +2135,7 @@ fn main() {
                 "identifier": "desktop-main",
                 "description": "Desktop bridge for the embedded frontend",
                 "local": false,
-                "windows": ["main"],
+                "windows": ["main", "aux-*"],
                 "remote": { "urls": [format!("http://127.0.0.1:{port}/*")] },
                 "permissions": ["core:default", "allow-desktop-bridge"],
             }).to_string())?;
@@ -1786,6 +2157,8 @@ fn main() {
                 .as_ref()
                 .and_then(|b| restorable_bounds(b, &monitors, 960, 640));
 
+            let app_for_nav = app.handle().clone();
+            let app_for_new_win = app.handle().clone();
             let blank = Url::parse("about:blank").expect("valid blank WebView URL");
             let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(blank))
                 .title("Projekt Manga")
@@ -1802,16 +2175,25 @@ fn main() {
                     let host = nav_url.host_str().unwrap_or("");
                     let is_self = nav_url.scheme() == "http" && host == "127.0.0.1"
                         && nav_url.port() == Some(port);
-                    if is_self || (nav_url.scheme() == "https" && is_allowed_oauth_host(host)) {
+                    if is_self {
                         return true;
                     }
-                    if matches!(nav_url.scheme(), "http" | "https") {
+                    if nav_url.scheme() == "https" && is_allowed_oauth_host(host) {
+                        open_oauth_popup(&app_for_nav, nav_url.clone(), port);
+                        return false;
+                    }
+                    if is_allowed_external_url(nav_url.as_str()).is_some() {
                         open_external_url(nav_url.as_str());
                     }
                     false
                 })
-                .on_new_window(|new_url, _| {
-                    if matches!(new_url.scheme(), "http" | "https") {
+                .on_new_window(move |new_url, _| {
+                    let host = new_url.host_str().unwrap_or("");
+                    if new_url.scheme() == "http" && host == "127.0.0.1" && new_url.port() == Some(port) {
+                        open_secondary_app_window(&app_for_new_win, new_url, port);
+                    } else if new_url.scheme() == "https" && is_allowed_oauth_host(host) {
+                        open_oauth_popup(&app_for_new_win, new_url, port);
+                    } else if is_allowed_external_url(new_url.as_str()).is_some() {
                         open_external_url(new_url.as_str());
                     }
                     tauri::webview::NewWindowResponse::Deny
@@ -1824,6 +2206,10 @@ fn main() {
             }
 
             let win = win_builder.build()?;
+            #[cfg(debug_assertions)]
+            if std::env::var("PROJEKT_MANGA_DEVTOOLS").as_deref() == Ok("1") {
+                win.open_devtools();
+            }
             let cookie = tauri::webview::Cookie::parse(format!(
                 "{DESKTOP_COOKIE}={webview_token}; Domain=127.0.0.1; Path=/; HttpOnly; SameSite=Strict"
             ))
@@ -1866,7 +2252,7 @@ fn main() {
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         state.flush_prefs();
-                        let close_to_tray = state.prefs.lock().unwrap().close_to_tray;
+                        let close_to_tray = state.tray_available && state.prefs.lock().unwrap().close_to_tray;
                         if close_to_tray && !state.quitting.load(Ordering::Relaxed) {
                             api.prevent_close();
                             let _ = win_clone.hide();
@@ -1923,8 +2309,43 @@ fn main() {
 
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running Projekt Manga Tauri shell");
+        .build(tauri::generate_context!())
+        .expect("error while building Projekt Manga Tauri shell");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        match event {
+            tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } => {
+                show_or_unlock_main(app_handle);
+            }
+            tauri::RunEvent::Opened { urls } => {
+                let mut queued = false;
+                if let Some(shell) = app_handle.try_state::<ShellState>() {
+                    let mut q = shell.pending_open.lock().unwrap();
+                    for u in urls {
+                        if let Ok(p) = u.to_file_path() {
+                            if is_archive_or_folder_path(&p) {
+                                push_pending_open(&mut q, p);
+                                queued = true;
+                            }
+                        }
+                    }
+                }
+                if queued {
+                    dispatch_renderer_command(app_handle, json!({ "type": "open-pending" }));
+                }
+                show_or_unlock_main(app_handle);
+            }
+            _ => {}
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (app_handle, event);
+        }
+    });
 }
 
 #[cfg(test)]
@@ -2038,5 +2459,28 @@ mod tests {
         assert!(!is_allowed_oauth_host("evil-anilist.co"));
         assert!(!is_allowed_oauth_host("anilist.co.attacker.test"));
         assert!(!is_allowed_oauth_host("127.0.0.1"));
+    }
+
+    #[test]
+    fn external_url_scheme_and_rate_limiter_enforce_safety() {
+        assert!(is_allowed_external_url("https://github.com/example").is_some());
+        assert!(is_allowed_external_url("http://example.org").is_some());
+        assert!(is_allowed_external_url("mailto:support@example.org").is_some());
+        assert!(is_allowed_external_url("file:///C:/Windows/cmd.exe").is_none());
+        assert!(is_allowed_external_url("javascript:alert(1)").is_none());
+        assert!(is_allowed_external_url("ms-msdt:foo").is_none());
+
+        let mut q = VecDeque::new();
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            assert!(check_rate_limit(&mut q, t0, 5, Duration::from_secs(10)));
+        }
+        assert!(!check_rate_limit(&mut q, t0, 5, Duration::from_secs(10)));
+        assert!(check_rate_limit(
+            &mut q,
+            t0 + Duration::from_secs(11),
+            5,
+            Duration::from_secs(10),
+        ));
     }
 }

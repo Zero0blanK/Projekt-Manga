@@ -4,11 +4,39 @@
 
 use pm_server::db;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
-use tokio::sync::oneshot;
+use tokio::sync::{broadcast, oneshot};
 use url::Url;
+
+const PASSED_WITHOUT_CLEARANCE_MS: u64 = 3_000;
+
+fn in_flight_captures() -> &'static Mutex<HashMap<String, broadcast::Sender<Value>>> {
+    static MAP: OnceLock<Mutex<HashMap<String, broadcast::Sender<Value>>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn source_profile_key(source_id: &str) -> String {
+    let digest = Sha256::digest(source_id.as_bytes());
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn cookie_matches_allowed_hosts(cookie_domain: &str, allowed_hosts: &[String]) -> bool {
+    let dom = cookie_domain.trim_start_matches('.').to_ascii_lowercase();
+    if dom.is_empty() {
+        return false;
+    }
+    allowed_hosts.iter().any(|h| {
+        let host = h.trim_start_matches('.').to_ascii_lowercase();
+        !host.is_empty()
+            && (host == dom
+                || host.ends_with(&format!(".{dom}"))
+                || dom.ends_with(&format!(".{host}")))
+    })
+}
 
 fn is_public_web_url(url: &Url) -> bool {
     if !matches!(url.scheme(), "http" | "https") {
@@ -231,11 +259,11 @@ pub async fn open_and_capture(
     .ok()
     .flatten();
 
-    let (source_name, base_url) = match spec {
-        Some(s) => (s.name, s.base_url),
+    let (source_name, base_url, mut allowed_hosts) = match spec {
+        Some(s) => (s.name, s.base_url, s.allowed_hosts),
         None if source_id.starts_with("suwayomi-") || source_id.starts_with("aniyomi-") => {
             match lookup_engine_source(server, &source_id).await {
-                Some(pair) => pair,
+                Some((name, url)) => (name, url, vec![]),
                 None => {
                     return json!({
                         "success": false,
@@ -264,6 +292,11 @@ pub async fn open_and_capture(
             "message": "Source base URL is not a public web address.",
         });
     }
+    if let Some(host) = parsed.host_str() {
+        if !allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host)) {
+            allowed_hosts.push(host.to_ascii_lowercase());
+        }
+    }
 
     let label = format!(
         "source-{}",
@@ -272,36 +305,81 @@ pub async fn open_and_capture(
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect::<String>()
     );
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
-        let _ = existing.set_focus();
-        return json!({
-            "success": true,
-            "message": "Focused existing source browser window.",
-            "data": { "saved": false, "passed": false, "cookieCount": 0, "message": "Window already open." }
-        });
+
+    // Deduplicate concurrent capture calls for the same source: await the in-flight capture
+    // instead of returning a stub "Window already open." error.
+    let existing_rx = {
+        let mut map = in_flight_captures().lock().unwrap();
+        if let Some(tx) = map.get(&source_id) {
+            Some(tx.subscribe())
+        } else {
+            let (tx, _) = broadcast::channel(4);
+            map.insert(source_id.clone(), tx);
+            None
+        }
+    };
+    if let Some(mut rx) = existing_rx {
+        if show_window {
+            if let Some(existing) = app.get_webview_window(&label) {
+                let _ = existing.show();
+                let _ = existing.set_focus();
+            }
+        }
+        return match rx.recv().await {
+            Ok(result) => result,
+            Err(_) => json!({
+                "success": false,
+                "message": "The source browser window closed before completing.",
+            }),
+        };
     }
 
+    struct InFlightGuard {
+        source_id: String,
+        result: Option<Value>,
+    }
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            if let Some(tx) = in_flight_captures().lock().unwrap().remove(&self.source_id) {
+                if let Some(res) = self.result.take() {
+                    let _ = tx.send(res);
+                }
+            }
+        }
+    }
+    let mut guard = InFlightGuard {
+        source_id: source_id.clone(),
+        result: None,
+    };
+
     let visible = show_window || !close_when_passed;
+    let capture_hidden = app
+        .try_state::<crate::ShellState>()
+        .map(|s| s.prefs.lock().unwrap().capture_hidden)
+        .unwrap_or(false);
     let isolated_profile_dir = db_path
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("source-browser-profile");
+        .join("source-browser-profiles")
+        .join(source_profile_key(&source_id));
     let _ = std::fs::create_dir_all(&isolated_profile_dir);
     let win = match WebviewWindowBuilder::new(&app, &label, WebviewUrl::External(parsed.clone()))
         .title(format!("{} — Browser Check", source_name))
         .data_directory(isolated_profile_dir)
         .inner_size(1040.0, 760.0)
+        .content_protected(capture_hidden)
         .visible(visible)
         .on_navigation(|url| is_public_web_url(url))
         .build()
     {
         Ok(w) => w,
         Err(e) => {
-            return json!({
+            let res = json!({
                 "success": false,
                 "message": format!("Could not open source browser window: {e}"),
             });
+            guard.result = Some(res.clone());
+            return res;
         }
     };
 
@@ -320,6 +398,7 @@ pub async fn open_and_capture(
     let mut captured_ua: Option<String> = None;
     let mut passed = false;
     let start = std::time::Instant::now();
+    let mut non_challenge_since: Option<std::time::Instant> = None;
     let max_wait = if close_when_passed && !show_window {
         std::time::Duration::from_secs(30)
     } else {
@@ -334,17 +413,35 @@ pub async fn open_and_capture(
             let _ = win.close();
             break;
         }
-        let (cookies, real_ua) = extract_webview2_session(&win, base_url.clone()).await;
+        let (raw_cookies, real_ua) = extract_webview2_session(&win, base_url.clone()).await;
         if real_ua.is_some() {
             captured_ua = real_ua;
+        }
+        let cookies: Vec<Value> = raw_cookies
+            .into_iter()
+            .filter(|c| {
+                c.get("domain")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|dom| cookie_matches_allowed_hosts(dom, &allowed_hosts))
+            })
+            .collect();
+        let title_now = win.title().unwrap_or_default();
+        let clean_title = !title_now.trim().is_empty()
+            && !title_now.contains("— Browser Check")
+            && !is_challenge_title(&title_now);
+        if clean_title {
+            non_challenge_since.get_or_insert_with(std::time::Instant::now);
+        } else {
+            non_challenge_since = None;
         }
         if !cookies.is_empty() {
             let has_cf = cookies
                 .iter()
                 .any(|c| c.get("name").and_then(|v| v.as_str()).is_some_and(|n| n.eq_ignore_ascii_case("cf_clearance")));
             latest_cookies = cookies;
-            let title_now = win.title().unwrap_or_default();
-            if has_cf && !is_challenge_title(&title_now) {
+            let settled_without_cf = non_challenge_since
+                .is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(PASSED_WITHOUT_CLEARANCE_MS));
+            if (has_cf && !is_challenge_title(&title_now)) || settled_without_cf {
                 passed = true;
                 if close_when_passed {
                     let _ = win.close();
@@ -380,7 +477,7 @@ pub async fn open_and_capture(
         }
     }
 
-    json!({
+    let final_result = json!({
         "success": true,
         "message": if saved { "Saved browser session cookies." } else { "Source browser closed." },
         "data": {
@@ -393,7 +490,9 @@ pub async fn open_and_capture(
                 "No session cookies were captured.".to_string()
             }
         }
-    })
+    });
+    guard.result = Some(final_result.clone());
+    final_result
 }
 
 #[cfg(test)]
@@ -433,5 +532,16 @@ mod tests {
                 "should block {bad}"
             );
         }
+    }
+
+    #[test]
+    fn allowed_hosts_cookie_filtering_and_per_source_profile_keys() {
+        let allowed = vec!["mangadex.org".to_string(), "api.mangadex.org".to_string()];
+        assert!(cookie_matches_allowed_hosts("mangadex.org", &allowed));
+        assert!(cookie_matches_allowed_hosts(".mangadex.org", &allowed));
+        assert!(cookie_matches_allowed_hosts("uploads.mangadex.org", &allowed));
+        assert!(!cookie_matches_allowed_hosts("evil-mangadex.org", &allowed));
+        assert!(!cookie_matches_allowed_hosts("doubleclick.net", &allowed));
+        assert_ne!(source_profile_key("source-a"), source_profile_key("source-b"));
     }
 }
