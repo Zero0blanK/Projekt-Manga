@@ -17,7 +17,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromExtensions = createRequire(path.join(root, 'apps/extensions/package.json'));
 const requireFromWeb = createRequire(path.join(root, 'apps/web/package.json'));
 const { chromium } = requireFromExtensions('playwright');
-const electronExecutable = requireFromExtensions('electron');
+const resolveElectronExecutable = () => requireFromExtensions('electron');
 const nextCli = requireFromWeb.resolve('next/dist/bin/next');
 const mode = process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'all';
 if (!['browser', 'desktop', 'all'].includes(mode)) {
@@ -1793,7 +1793,7 @@ try {
     const debugPort = await freePort();
     const launchDesktop = async () => {
       desktopProcess = spawn(
-        electronExecutable,
+        resolveElectronExecutable(),
         [
           '--disable-gpu',
           // Windows pauses rendering for a window it thinks is covered, which stalls every

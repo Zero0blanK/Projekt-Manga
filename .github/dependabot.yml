@@ -7,8 +7,8 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
-    # Direct dependencies as before, plus cross-spawn, which only arrives through other
-    # packages (eslint, prisma, electron-builder) and needs its security fixes all the same.
+    # Direct dependencies as before, plus cross-spawn, which arrives transitively through
+    # build/lint tooling and needs its security fixes all the same.
     allow:
       - dependency-type: direct
       - dependency-name: cross-spawn
@@ -17,6 +17,14 @@ updates:
       minor-and-patch:
         update-types: [minor, patch]
         exclude-patterns: [cross-spawn]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    groups:
+      rust-minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
     schedule:

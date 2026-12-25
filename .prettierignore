@@ -30,6 +30,7 @@ bun.lock
 # Generated sources
 **/routeTree.gen.ts
 **/next-env.d.ts
+apps/desktop/src-tauri/gen/schemas/
 
 # Captured upstream responses used as scraper test fixtures. Real sites emit malformed
 # markup — prettier refuses to parse some of these outright — and the point of a fixture

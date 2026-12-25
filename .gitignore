@@ -31,6 +31,8 @@ out/
 # ============================================================
 
 dist/
+dist-spa/
+/target/
 
 # Anchored to the repository root rather than matching every `build` directory anywhere.
 # electron-builder's buildResources directory is apps/desktop/build, and it holds
