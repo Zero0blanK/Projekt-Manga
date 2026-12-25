@@ -585,18 +585,53 @@ async fn migrate_manga_route(
     let Some(to_id) = body.get("to_manga_id").and_then(|v| v.as_str()).map(ToString::to_string) else {
         return err_json(StatusCode::BAD_REQUEST, "to_manga_id is required", None, None);
     };
+    if from_id == to_id {
+        return err_json(
+            StatusCode::BAD_REQUEST,
+            "Cannot migrate a title onto itself",
+            Some("VALIDATION_ERROR"),
+            None,
+        );
+    }
+    let opts_obj = body.get("options").filter(|v| v.is_object()).unwrap_or(&body);
+    let options = db::MigrationOptions {
+        remove_old: opts_obj
+            .get("removeOld")
+            .or_else(|| opts_obj.get("remove_old"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        move_history: opts_obj
+            .get("moveHistory")
+            .or_else(|| opts_obj.get("move_history"))
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true),
+    };
     let db_path = state.config.db_path.clone();
-    match tokio::task::spawn_blocking(move || {
-        let conn = db::open_db(&db_path)?;
-        db::migrate_manga_state_for_user(&conn, uid.as_deref(), &from_id, &to_id)
+    let check = tokio::task::spawn_blocking(move || -> Result<Result<Value, rusqlite::Error>, &'static str> {
+        let conn = match db::open_db(&db_path) {
+            Ok(c) => c,
+            Err(e) => return Ok(Err(e)),
+        };
+        let from_exists: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM mangas WHERE id = ?1)", params![&from_id], |r| r.get(0))
+            .unwrap_or(false);
+        let to_exists: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM mangas WHERE id = ?1)", params![&to_id], |r| r.get(0))
+            .unwrap_or(false);
+        if !from_exists || !to_exists {
+            return Err("NOT_FOUND");
+        }
+        Ok(db::migrate_manga_state_for_user(&conn, uid.as_deref(), &from_id, &to_id, options))
     })
-    .await
-    {
-        Ok(Ok(summary)) => {
+    .await;
+
+    match check {
+        Ok(Ok(Ok(summary))) => {
             state.announce("library");
             ok_json(summary).into_response()
         }
-        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
+        Ok(Err(_)) => err_json(StatusCode::NOT_FOUND, "Manga not found", Some("NOT_FOUND"), None),
+        Ok(Ok(Err(e))) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("Task error: {e}"), None, None),
     }
 }
@@ -1794,6 +1829,30 @@ async fn source_manga_thumbnail(
     State(state): State<AppState>,
     AxumPath((source_id, manga_id)): AxumPath<(String, String)>,
 ) -> Response {
+    if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+        return match state.engines.anime_source_details(raw_id, &manga_id).await {
+            Ok(v) => {
+                let thumb = v
+                    .get("thumbnail_url")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("");
+                ok_json(json!({ "thumbnail_url": thumb })).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
+        };
+    }
+    if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+        return match state.engines.suwayomi_source_details(raw_id, &manga_id).await {
+            Ok(v) => {
+                let thumb = v
+                    .get("thumbnail_url")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("");
+                ok_json(json!({ "thumbnail_url": thumb })).into_response()
+            }
+            Err(msg) => engine_err_response(&state, &source_id, "browse", &msg).await,
+        };
+    }
     let spec = match state.resolve_source(&source_id).await {
         Ok(s) => s,
         Err(r) => return r,
@@ -2403,73 +2462,311 @@ async fn source_filters(
     }
 }
 
+async fn fetch_manga_updates_impl(
+    state: &AppState,
+    source_id: &str,
+    manga_slug: &str,
+    manga_id_hint: Option<&str>,
+) -> Value {
+    let db_path = state.config.db_path.clone();
+    let sid_lookup = source_id.to_string();
+    let slug_lookup = manga_slug.to_string();
+    let hint_lookup = manga_id_hint.map(ToString::to_string);
+    let (resolved_manga_id, manga_title) = tokio::task::spawn_blocking(move || {
+        let Ok(conn) = db::open_db(&db_path) else {
+            return (hint_lookup, slug_lookup);
+        };
+        if let Some(ref mid) = hint_lookup {
+            if let Ok(title) = conn.query_row::<String, _, _>(
+                "SELECT title FROM mangas WHERE id = ?1",
+                params![mid],
+                |r| r.get(0),
+            ) {
+                return (Some(mid.clone()), title);
+            }
+        }
+        if let Ok((id, title)) = conn.query_row::<(String, String), _, _>(
+            "SELECT id, title FROM mangas WHERE source = ?1 AND slug = ?2 LIMIT 1",
+            params![&sid_lookup, &slug_lookup],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ) {
+            return (Some(id), title);
+        }
+        (hint_lookup, slug_lookup)
+    })
+    .await
+    .unwrap_or_else(|_| (manga_id_hint.map(ToString::to_string), manga_slug.to_string()));
+
+    let fetch_res: Result<(Vec<Value>, Option<Value>), (String, String)> =
+        if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+            match state.engines.suwayomi_source_details(raw_id, manga_slug).await {
+                Ok(details) => {
+                    let chs = details
+                        .get("chapters")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    Ok((chs, Some(details)))
+                }
+                Err(msg) => {
+                    let code = if msg.to_ascii_lowercase().contains("cloudflare")
+                        || msg.to_ascii_lowercase().contains("challenge")
+                        || state
+                            .engines
+                            .engine_asked_for_clearance_for_source(source_id)
+                            .await
+                    {
+                        "CHALLENGE_REQUIRED"
+                    } else if msg.to_ascii_lowercase().contains("timeout") {
+                        "TIMEOUT"
+                    } else {
+                        "UPSTREAM_ERROR"
+                    };
+                    Err((code.to_string(), msg))
+                }
+            }
+        } else if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+            match state.engines.anime_source_details(raw_id, manga_slug).await {
+                Ok(details) => {
+                    let chs = details
+                        .get("chapters")
+                        .and_then(|v| v.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    Ok((chs, Some(details)))
+                }
+                Err(msg) => {
+                    let code = if msg.to_ascii_lowercase().contains("cloudflare")
+                        || msg.to_ascii_lowercase().contains("challenge")
+                        || state
+                            .engines
+                            .engine_asked_for_clearance_for_source(source_id)
+                            .await
+                    {
+                        "CHALLENGE_REQUIRED"
+                    } else if msg.to_ascii_lowercase().contains("timeout") {
+                        "TIMEOUT"
+                    } else {
+                        "UPSTREAM_ERROR"
+                    };
+                    Err((code.to_string(), msg))
+                }
+            }
+        } else {
+            match state.resolve_source(source_id).await {
+                Ok(spec) => match state
+                    .sandbox
+                    .call(&spec, "fetchMangaUpdates", vec![json!(manga_slug)])
+                    .await
+                {
+                    Ok(v) => Ok((v.as_array().cloned().unwrap_or_default(), None)),
+                    Err(err) => Err((
+                        err.code.unwrap_or_else(|| "UNCLASSIFIED".to_string()),
+                        err.message,
+                    )),
+                },
+                Err(_) => Err((
+                    "NOT_FOUND".to_string(),
+                    format!("Source \"{source_id}\" is not installed"),
+                )),
+            }
+        };
+
+    match fetch_res {
+        Ok((chapters, details_opt)) => {
+            let db_path = state.config.db_path.clone();
+            let sid = source_id.to_string();
+            let slug = manga_slug.to_string();
+            let mid = resolved_manga_id.clone();
+            let title_for_log = manga_title.clone();
+            let sync_out = tokio::task::spawn_blocking(move || -> (usize, Vec<Value>, String) {
+                let Ok(conn) = db::open_db(&db_path) else {
+                    return (0, vec![], String::new());
+                };
+                let existing_keys: std::collections::HashSet<String> = conn
+                    .prepare(
+                        "SELECT source_chapter_key FROM chapters WHERE source = ?1 AND manga_slug = ?2",
+                    )
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map(params![&sid, &slug], |r| r.get::<_, String>(0))
+                            .ok()
+                            .map(|rows| rows.filter_map(Result::ok).collect())
+                    })
+                    .unwrap_or_default();
+
+                let mut added_list = Vec::new();
+                for ch in &chapters {
+                    let key = ch
+                        .get("source_chapter_key")
+                        .or_else(|| ch.get("id"))
+                        .or_else(|| ch.get("key"))
+                        .or_else(|| ch.get("url"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let is_new = !key.is_empty() && !existing_keys.contains(key);
+                    if db::upsert_chapter_from_value(&conn, mid.as_deref(), &sid, &slug, ch).is_ok()
+                        && is_new
+                    {
+                        added_list.push(json!({
+                            "source_chapter_key": key,
+                            "chapter_number": ch.get("chapter_number").or_else(|| ch.get("number")).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                            "name": ch.get("name").or_else(|| ch.get("title")).cloned().unwrap_or(Value::Null),
+                        }));
+                    }
+                }
+
+                let mut thumb = String::new();
+                if let (Some(ref m_id), Some(ref det)) = (&mid, &details_opt) {
+                    let new_thumb = det
+                        .get("thumbnail_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let new_author = det
+                        .get("author")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let new_status = det
+                        .get("status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let new_desc = det
+                        .get("description")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
+                    if !new_thumb.is_empty() {
+                        thumb = new_thumb.to_string();
+                        let _ = conn.execute(
+                            "UPDATE mangas SET thumbnail_url = ?1, updated_at = ?2 WHERE id = ?3",
+                            params![new_thumb, db::now_iso(), m_id],
+                        );
+                    }
+                    if !new_author.is_empty() {
+                        let _ = conn.execute(
+                            "UPDATE mangas SET author = ?1 WHERE id = ?2 AND (author IS NULL OR author = '' OR author = 'Unknown')",
+                            params![new_author, m_id],
+                        );
+                    }
+                    if !new_status.is_empty() {
+                        let _ = conn.execute(
+                            "UPDATE mangas SET status = ?1 WHERE id = ?2",
+                            params![new_status, m_id],
+                        );
+                    }
+                    if !new_desc.is_empty() {
+                        let _ = conn.execute(
+                            "UPDATE mangas SET description = ?1 WHERE id = ?2 AND (description IS NULL OR description = '')",
+                            params![new_desc, m_id],
+                        );
+                    }
+                }
+                if thumb.is_empty() {
+                    if let Some(ref m_id) = mid {
+                        thumb = conn
+                            .query_row::<String, _, _>(
+                                "SELECT COALESCE(thumbnail_url, '') FROM mangas WHERE id = ?1",
+                                params![m_id],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or_default();
+                    }
+                }
+
+                let added = added_list.len();
+                if added > 0 {
+                    let _ = db::record_update_log(
+                        &conn,
+                        &sid,
+                        mid.as_deref(),
+                        "new_chapters",
+                        &format!("{title_for_log}: {added} new chapter(s)"),
+                        "",
+                    );
+                    if let Some(ref m_id) = mid {
+                        let now = db::now_iso();
+                        let _ = conn.execute(
+                            "INSERT INTO manga_library (manga_id, is_bookmarked, shelf_status, notification_read, created_at, updated_at)
+                             VALUES (?1, 0, NULL, 0, ?2, ?2)
+                             ON CONFLICT(manga_id) DO UPDATE SET notification_read = 0, updated_at = ?2",
+                            params![m_id, &now],
+                        );
+                        let _ = conn.execute(
+                            "UPDATE user_manga_state SET notification_read = 0, updated_at = ?1, edited_at = ?1 WHERE manga_id = ?2",
+                            params![&now, m_id],
+                        );
+                    }
+                }
+                (added, added_list, thumb)
+            })
+            .await
+            .unwrap_or((0, vec![], String::new()));
+
+            let (added, added_list, thumb) = sync_out;
+            state.source_health.record_outcome(source_id, "update", None);
+            if added > 0 {
+                state.announce("library");
+            }
+            json!({
+                "newChapters": added,
+                "newChapterList": added_list,
+                "changedChapters": 0,
+                "thumbnail_url": thumb,
+                "failed": false,
+                "added": added,
+                "manga_slug": manga_slug,
+            })
+        }
+        Err((code, msg)) => {
+            state
+                .source_health
+                .record_outcome(source_id, "update", Some(&code));
+            let db_path = state.config.db_path.clone();
+            let sid = source_id.to_string();
+            let mid = resolved_manga_id.clone();
+            let title_for_log = manga_title.clone();
+            let err_detail = msg.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Ok(conn) = db::open_db(&db_path) {
+                    let _ = db::record_update_log(
+                        &conn,
+                        &sid,
+                        mid.as_deref(),
+                        "error",
+                        &format!("{title_for_log}: update failed"),
+                        &err_detail,
+                    );
+                }
+            })
+            .await;
+            json!({
+                "newChapters": 0,
+                "newChapterList": [],
+                "changedChapters": 0,
+                "thumbnail_url": "",
+                "failed": true,
+                "errorCode": code,
+                "added": 0,
+                "manga_slug": manga_slug,
+            })
+        }
+    }
+}
+
 async fn source_manga_updates(
     State(state): State<AppState>,
     AxumPath((source_id, manga_slug)): AxumPath<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
-    let spec = match state.resolve_source(&source_id).await {
-        Ok(s) => s,
-        Err(r) => return r,
-    };
-    let manga_id = body.get("manga_id").and_then(|v| v.as_str()).map(ToString::to_string);
-    let chapters_val = match state
-        .sandbox
-        .call(&spec, "fetchMangaUpdates", vec![json!(manga_slug)])
-        .await
-    {
-        Ok(v) => v,
-        Err(err) => return source_err_response(err),
-    };
-    let chapters = chapters_val.as_array().cloned().unwrap_or_default();
-    let db_path = state.config.db_path.clone();
-    let sid = source_id.clone();
-    let slug = manga_slug.clone();
-    let mid = manga_id.clone();
-
-    match tokio::task::spawn_blocking(move || -> rusqlite::Result<usize> {
-        let conn = db::open_db(&db_path)?;
-        let before: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM chapters WHERE source = ?1 AND manga_slug = ?2",
-                params![&sid, &slug],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        for ch in &chapters {
-            let _ = db::upsert_chapter_from_value(&conn, mid.as_deref(), &sid, &slug, ch);
-        }
-        let after: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM chapters WHERE source = ?1 AND manga_slug = ?2",
-                params![&sid, &slug],
-                |r| r.get(0),
-            )
-            .unwrap_or(before);
-        let added = (after - before).max(0) as usize;
-        if added > 0 {
-            let _ = db::record_update_log(
-                &conn,
-                &sid,
-                mid.as_deref(),
-                "new_chapters",
-                &format!("Found {added} new chapter(s)"),
-                "",
-            );
-        }
-        Ok(added)
-    })
-    .await
-    {
-        Ok(Ok(added)) => {
-            if added > 0 {
-                state.announce("library");
-            }
-            ok_json(json!({ "added": added, "manga_slug": manga_slug })).into_response()
-        }
-        Ok(Err(e)) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("DB error: {e}"), None, None),
-        Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("Task error: {e}"), None, None),
-    }
+    let manga_id = body
+        .get("manga_id")
+        .and_then(|v| v.as_str())
+        .map(ToString::to_string);
+    let result = fetch_manga_updates_impl(&state, &source_id, &manga_slug, manga_id.as_deref()).await;
+    ok_json(result).into_response()
 }
 
 async fn get_library_check_updates(State(state): State<AppState>) -> Json<Value> {
@@ -2530,50 +2827,33 @@ async fn start_library_check_updates(State(state): State<AppState>, headers: Hea
         .await
         .unwrap_or_default();
 
-        let mut checked = 0usize;
-        let mut updated = 0usize;
+        let checked = titles.len();
+        let mut manga_with_new_chapters = 0usize;
+        let mut total_new_chapters = 0usize;
         let mut failed = 0usize;
         for (mid, source_id, slug) in titles {
-            if let Ok(spec) = st.resolve_source(&source_id).await {
-                checked += 1;
-                match st.sandbox.call(&spec, "fetchMangaUpdates", vec![json!(slug)]).await {
-                    Ok(val) => {
-                        let chapters = val.as_array().cloned().unwrap_or_default();
-                        let db_p = st.config.db_path.clone();
-                        let added = tokio::task::spawn_blocking(move || {
-                            let Ok(conn) = db::open_db(&db_p) else {
-                                return 0usize;
-                            };
-                            let before: i64 = conn
-                                .query_row("SELECT COUNT(*) FROM chapters WHERE manga_id = ?1", params![&mid], |r| r.get(0))
-                                .unwrap_or(0);
-                            for ch in &chapters {
-                                let _ = db::upsert_chapter_from_value(&conn, Some(&mid), &source_id, &slug, ch);
-                            }
-                            let after: i64 = conn
-                                .query_row("SELECT COUNT(*) FROM chapters WHERE manga_id = ?1", params![&mid], |r| r.get(0))
-                                .unwrap_or(before);
-                            (after - before).max(0) as usize
-                        })
-                        .await
-                        .unwrap_or(0);
-                        if added > 0 {
-                            updated += 1;
-                        }
-                    }
-                    Err(_) => failed += 1,
-                }
+            let res = fetch_manga_updates_impl(&st, &source_id, &slug, Some(&mid)).await;
+            if res.get("failed").and_then(|v| v.as_bool()).unwrap_or(false) {
+                failed += 1;
+            }
+            let added = res.get("newChapters").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            if added > 0 {
+                manga_with_new_chapters += 1;
+                total_new_chapters += added;
             }
         }
         let mut guard = st.update_check.lock().await;
         guard.running = false;
         guard.last = Some(json!({
             "checked": checked,
-            "updated": updated,
+            "mangaWithNewChapters": manga_with_new_chapters,
+            "totalNewChapters": total_new_chapters,
+            "updated": manga_with_new_chapters,
             "failed": failed,
+            "alreadyRunning": false,
             "finished_at": db::now_iso(),
         }));
-        if updated > 0 {
+        if manga_with_new_chapters > 0 {
             st.announce("library");
         }
     });
@@ -3111,11 +3391,13 @@ async fn get_download_stats(State(state): State<AppState>) -> Json<Value> {
     let s = state.downloads.get_settings().await;
     let dir = PathBuf::from(&s.directory);
     let db_path = state.config.db_path.clone();
-    let (used, total, completed, in_progress, failed) = tokio::task::spawn_blocking(move || {
-        let used_bytes = dir_size_bytes(&dir);
-        let Ok(conn) = db::open_db(&db_path) else {
-            return (used_bytes, 0i64, 0i64, 0i64, 0i64);
-        };
+    let (used, manga_bytes, anime_bytes, free_bytes, total, completed, in_progress, failed) =
+        tokio::task::spawn_blocking(move || {
+            let used_bytes = dir_size_bytes(&dir);
+            let free_bytes = downloads::free_disk_bytes(&dir);
+            let Ok(conn) = db::open_db(&db_path) else {
+                return (used_bytes, used_bytes, 0u64, free_bytes, 0i64, 0i64, 0i64, 0i64);
+            };
         let total: i64 = conn
             .query_row("SELECT COUNT(*) FROM downloads", [], |r| r.get(0))
             .unwrap_or(0);
@@ -3140,10 +3422,33 @@ async fn get_download_stats(State(state): State<AppState>) -> Json<Value> {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        (used_bytes, total, completed, in_progress, failed)
+        let mut manga_bytes = 0u64;
+        let mut anime_bytes = 0u64;
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT COALESCE(m.kind, 'manga'), COALESCE(d.downloaded_path, d.file_path)
+             FROM downloads d
+             LEFT JOIN mangas m ON m.id = d.manga_id
+             WHERE UPPER(d.status) = 'COMPLETED' AND COALESCE(d.downloaded_path, d.file_path) IS NOT NULL",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for (kind, path_str) in rows.flatten() {
+                    let sz = dir_size_bytes(Path::new(&path_str));
+                    if kind.eq_ignore_ascii_case("anime") {
+                        anime_bytes = anime_bytes.saturating_add(sz);
+                    } else {
+                        manga_bytes = manga_bytes.saturating_add(sz);
+                    }
+                }
+            }
+        }
+        if manga_bytes == 0 && anime_bytes == 0 && used_bytes > 0 {
+            manga_bytes = used_bytes;
+        }
+        let free_bytes = downloads::free_disk_bytes(Path::new(&dir));
+        (used_bytes, manga_bytes, anime_bytes, free_bytes, total, completed, in_progress, failed)
     })
     .await
-    .unwrap_or((0, 0, 0, 0, 0));
+    .unwrap_or((0, 0, 0, None, 0, 0, 0, 0));
 
     ok_json(json!({
         "total": total,
@@ -3151,10 +3456,10 @@ async fn get_download_stats(State(state): State<AppState>) -> Json<Value> {
         "inProgress": in_progress,
         "failed": failed,
         "totalSize": used,
-        "sizeByKind": { "manga": used, "anime": 0 },
+        "sizeByKind": { "manga": manga_bytes, "anime": anime_bytes },
         "storageLimit": s.storage_limit_bytes,
         "atOnce": s.at_once,
-        "freeBytes": Value::Null,
+        "freeBytes": free_bytes,
         "usedBytes": used,
         "limitBytes": s.storage_limit_bytes,
         "directory": s.directory,
@@ -3296,40 +3601,58 @@ async fn get_downloaded_cbz(
 ) -> Response {
     let db_path = state.config.db_path.clone();
     let cid = chapter_id.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+    let res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, String), String> {
         let conn = db::open_db(&db_path).map_err(|e| e.to_string())?;
-        let dir: String = conn
+        let (dir, title, ch_num): (String, Option<String>, Option<f64>) = conn
             .query_row(
-                "SELECT downloaded_path FROM downloads WHERE chapter_id = ?1 AND status = 'COMPLETED' LIMIT 1",
+                "SELECT COALESCE(d.downloaded_path, d.file_path), m.title, c.chapter_number
+                 FROM downloads d
+                 LEFT JOIN chapters c ON c.id = d.chapter_id
+                 LEFT JOIN mangas m ON m.id = COALESCE(d.manga_id, c.manga_id)
+                 WHERE d.chapter_id = ?1 AND UPPER(d.status) = 'COMPLETED'
+                 LIMIT 1",
                 params![&cid],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .map_err(|_| "Chapter is not downloaded".to_string())?;
-        build_cbz_bytes(Path::new(&dir))
+        let bytes = build_cbz_bytes(Path::new(&dir))?;
+        let clean = |s: &str| -> String {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect::<String>()
+                .trim()
+                .to_string()
+        };
+        let label = match (title.as_deref().map(clean).filter(|s| !s.is_empty()), ch_num) {
+            (Some(t), Some(n)) => format!("{t} - Ch. {n}"),
+            (Some(t), None) => t,
+            _ => format!("chapter-{}", clean(&cid)),
+        };
+        let safe_name: String = label.chars().take(120).collect();
+        let safe_name = if safe_name.is_empty() { "download".to_string() } else { safe_name };
+        Ok((bytes, format!("{safe_name}.cbz")))
     })
     .await;
 
     match res {
-        Ok(Ok(bytes)) => {
-            let safe_cid: String = chapter_id
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-                .take(100)
-                .collect();
-            let safe_cid = if safe_cid.is_empty() { "download" } else { safe_cid.as_str() };
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "application/vnd.comicbook+zip".to_string()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"chapter-{safe_cid}.cbz\""),
-                    ),
-                ],
-                bytes,
-            )
-                .into_response()
-        }
+        Ok(Ok((bytes, filename))) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/vnd.comicbook+zip".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{filename}\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
         Ok(Err(msg)) => err_json(StatusCode::NOT_FOUND, &msg, None, None),
         Err(e) => err_json(StatusCode::INTERNAL_SERVER_ERROR, &format!("Task error: {e}"), None, None),
     }
@@ -3619,7 +3942,9 @@ async fn get_backup_status(State(state): State<AppState>, headers: HeaderMap) ->
         .to_string();
     ok_json(json!({
         "config": cfg,
+        "folder": dir,
         "directory": dir,
+        "lastBackupAt": last_run,
         "lastRunAt": last_run,
         "files": files,
     }))

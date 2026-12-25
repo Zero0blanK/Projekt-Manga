@@ -1220,7 +1220,8 @@ async fn download_restore_run(
     Json(body): Json<Value>,
 ) -> Json<Value> {
     let title_ids: Vec<String> = body
-        .get("titleIds")
+        .get("titles")
+        .or_else(|| body.get("titleIds"))
         .or_else(|| body.get("title_ids"))
         .and_then(|v| v.as_array())
         .map(|a| a.iter().filter_map(|v| v.as_str().map(ToString::to_string)).collect())
@@ -1241,7 +1242,9 @@ async fn download_restore_run(
     })
     .await
     .unwrap_or_else(|_| json!({ "restored": 0, "relinked": 0, "titles": [] }));
-    if res.get("restored").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+    if res.get("restored").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+        || res.get("relinked").and_then(|v| v.as_u64()).unwrap_or(0) > 0
+    {
         state.announce("library");
     }
     ok_json(res)
@@ -1313,12 +1316,7 @@ async fn download_chapter_media(
 
     match manifest_opt {
         Some(m) => ok_json(m).into_response(),
-        None => err_json(
-            StatusCode::NOT_FOUND,
-            "Downloaded episode media not found",
-            Some("NOT_FOUND"),
-            None,
-        ),
+        None => ok_json(Value::Null).into_response(),
     }
 }
 

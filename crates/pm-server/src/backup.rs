@@ -208,6 +208,35 @@ pub fn export_reading_data_for_user(
     }
     let mut library = db::get_library_states_for_user(&tx, user_id)?;
     library.retain(|state| state["manga_id"].as_str().is_some_and(|id| ids.contains(id)));
+    let downloads_list: Vec<Value> = if user_id.is_none() {
+        let mut dstmt = tx.prepare(
+            "SELECT id, manga_id, chapter_id, source_id, status, pages_total, pages_downloaded,
+                    downloaded_path, file_path, completed_at, created_at
+             FROM downloads
+             WHERE UPPER(status) = 'COMPLETED'",
+        )?;
+        let rows: Vec<Value> = dstmt
+            .query_map([], |r| {
+                Ok(json!({
+                    "id": r.get::<_, String>(0)?,
+                    "manga_id": r.get::<_, Option<String>>(1)?,
+                    "chapter_id": r.get::<_, String>(2)?,
+                    "source_id": r.get::<_, Option<String>>(3)?,
+                    "status": r.get::<_, String>(4)?,
+                    "pages_total": r.get::<_, Option<i64>>(5)?,
+                    "pages_downloaded": r.get::<_, Option<i64>>(6)?,
+                    "downloaded_path": r.get::<_, Option<String>>(7)?,
+                    "file_path": r.get::<_, Option<String>>(8)?,
+                    "completed_at": r.get::<_, Option<String>>(9)?,
+                    "created_at": r.get::<_, Option<String>>(10)?,
+                }))
+            })?
+            .filter_map(Result::ok)
+            .collect();
+        rows
+    } else {
+        vec![]
+    };
     tx.commit()?;
     Ok(json!({
         "version": 2,
@@ -216,7 +245,7 @@ pub fn export_reading_data_for_user(
         "categories": categories,
         "history": history,
         "library": library,
-        "downloads": [],
+        "downloads": downloads_list,
         "settings": null,
     }))
 }

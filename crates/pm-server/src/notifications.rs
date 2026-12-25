@@ -3,31 +3,49 @@
 use crate::{crypto, db, ssrf};
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-fn mask_target(kind: &str, target: &Value) -> String {
-    match kind {
-        "ntfy" => target
-            .get("url")
-            .and_then(|v| v.as_str())
-            .or_else(|| target.as_str())
-            .unwrap_or("ntfy topic")
-            .to_string(),
-        "discord" => "Discord webhook (saved)".to_string(),
-        "telegram" => {
-            let chat = target
-                .get("chat_id")
-                .and_then(|v| v.as_str())
-                .unwrap_or("chat");
-            format!("Telegram ({chat})")
-        }
-        _ => target
-            .get("url")
-            .and_then(|v| v.as_str())
-            .and_then(|u| url::Url::parse(u).ok())
-            .and_then(|u| u.host_str().map(|h| format!("https://{h}/…")))
-            .unwrap_or_else(|| "Webhook (saved)".to_string()),
+const MAX_CHANNELS: i64 = 10;
+const ALERT_INTERVAL: Duration = Duration::from_secs(30);
+const MAX_ALERT_ENTRIES: usize = 2000;
+const LISTED_TITLES: usize = 10;
+
+fn alert_limiter() -> &'static Mutex<HashMap<String, Instant>> {
+    static LIMITER: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    LIMITER.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[cfg(test)]
+pub fn reset_alert_rate_limit_for_tests() {
+    if let Ok(mut g) = alert_limiter().lock() {
+        g.clear();
     }
+}
+
+fn alerts_allow_private_hosts() -> bool {
+    std::env::var("ALERTS_ALLOW_PRIVATE_HOSTS")
+        .map(|v| v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+fn destination_of(kind: &str, target: &Value) -> String {
+    if kind == "telegram" {
+        return "Telegram".to_string();
+    }
+    target
+        .get("url")
+        .or_else(|| target.get("webhook_url"))
+        .and_then(|v| v.as_str())
+        .or_else(|| target.as_str())
+        .and_then(|u| url::Url::parse(u).ok())
+        .and_then(|u| u.host_str().map(|h| match u.port() {
+            Some(p) => format!("{h}:{p}"),
+            None => h.to_string(),
+        }))
+        .unwrap_or_else(|| kind.to_string())
 }
 
 pub fn list_channels(db_path: &Path, data_dir: &Path, user_id: Option<&str>) -> rusqlite::Result<Vec<Value>> {
@@ -42,16 +60,17 @@ pub fn list_channels(db_path: &Path, data_dir: &Path, user_id: Option<&str>) -> 
         .query_map(params![user_id], |r| {
             let kind: String = r.get(1)?;
             let enc: String = r.get(3)?;
-            let target_hint = crypto::decrypt_secret(data_dir, &enc)
+            let destination = crypto::decrypt_secret(data_dir, &enc)
                 .ok()
                 .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .map(|v| mask_target(&kind, &v))
-                .unwrap_or_else(|| "Saved target".to_string());
+                .map(|v| destination_of(&kind, &v))
+                .unwrap_or_else(|| "Unreadable: re-add this channel".to_string());
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "kind": kind,
                 "name": r.get::<_, String>(2)?,
-                "target": target_hint,
+                "destination": destination,
+                "target": destination,
                 "enabled": r.get::<_, bool>(4)?,
                 "created_at": r.get::<_, String>(5)?,
                 "last_sent_at": r.get::<_, Option<String>>(6)?,
@@ -90,6 +109,17 @@ pub fn create_channel(
     let now = db::now_iso();
 
     let conn = db::open_db(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let existing_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM notification_channels
+             WHERE (user_id IS NULL AND ?1 IS NULL) OR user_id = ?1",
+            params![user_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if existing_count >= MAX_CHANNELS {
+        return Err(format!("At most {MAX_CHANNELS} alert channels"));
+    }
     conn.execute(
         "INSERT INTO notification_channels (id, user_id, kind, name, target_encrypted, enabled, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -97,11 +127,13 @@ pub fn create_channel(
     )
     .map_err(|e| format!("Insert channel failed: {e}"))?;
 
+    let destination = destination_of(&kind, &target_obj);
     Ok(json!({
         "id": id,
         "kind": kind,
         "name": name,
-        "target": mask_target(&kind, &target_obj),
+        "destination": destination,
+        "target": destination,
         "enabled": enabled,
         "created_at": now,
         "last_sent_at": Value::Null,
@@ -164,7 +196,18 @@ async fn send_to_channel(
     target: &Value,
     title: &str,
     message: &str,
+    titles: &[Value],
 ) -> Result<(), String> {
+    let allow_private = alerts_allow_private_hosts();
+    let send_client = if allow_private {
+        ssrf::direct_http_builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| http.clone())
+    } else {
+        http.clone()
+    };
+
     match kind {
         "discord" => {
             let url = target
@@ -173,15 +216,21 @@ async fn send_to_channel(
                 .and_then(|v| v.as_str())
                 .or_else(|| target.as_str())
                 .ok_or("Missing Discord webhook URL")?;
-            ssrf::validate_public_http_url(url).await?;
-            let resp = http
+            if !allow_private {
+                ssrf::validate_public_http_url(url).await?;
+            }
+            let content: String = format!("**{title}**\n{message}").chars().take(2000).collect();
+            let resp = send_client
                 .post(url)
-                .json(&json!({ "content": format!("**{title}**\n{message}") }))
+                .json(&json!({
+                    "content": content,
+                    "allowed_mentions": { "parse": [] },
+                }))
                 .send()
                 .await
                 .map_err(|e| format!("Discord send failed: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Discord returned HTTP {}", resp.status().as_u16()));
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
             Ok(())
         }
@@ -191,10 +240,17 @@ async fn send_to_channel(
                 .and_then(|v| v.as_str())
                 .or_else(|| target.as_str())
                 .ok_or("Missing ntfy URL")?;
-            ssrf::validate_public_http_url(url).await?;
-            let mut req = http
+            if !allow_private {
+                ssrf::validate_public_http_url(url).await?;
+            }
+            let ascii_title: String = title
+                .chars()
+                .map(|c| if (' '..='~').contains(&c) { c } else { '?' })
+                .collect();
+            let mut req = send_client
                 .post(url)
-                .header("Title", title)
+                .header("Title", ascii_title)
+                .header("Tags", "books")
                 .body(message.to_string());
             if let Some(tok) = target.get("token").and_then(|v| v.as_str()) {
                 if !tok.is_empty() {
@@ -203,7 +259,7 @@ async fn send_to_channel(
             }
             let resp = req.send().await.map_err(|e| format!("ntfy send failed: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("ntfy returned HTTP {}", resp.status().as_u16()));
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
             Ok(())
         }
@@ -233,17 +289,19 @@ async fn send_to_channel(
                 .and_then(|v| v.as_str())
                 .ok_or("Missing Telegram chat_id")?;
             let url = format!("https://api.telegram.org/bot{token}/sendMessage");
-            let resp = http
+            let text: String = format!("{title}\n{message}").chars().take(4096).collect();
+            let resp = send_client
                 .post(&url)
                 .json(&json!({
                     "chat_id": chat_id,
-                    "text": format!("{title}\n{message}"),
+                    "text": text,
+                    "disable_web_page_preview": true,
                 }))
                 .send()
                 .await
                 .map_err(|e| format!("Telegram send failed: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Telegram returned HTTP {}", resp.status().as_u16()));
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
             Ok(())
         }
@@ -253,19 +311,24 @@ async fn send_to_channel(
                 .and_then(|v| v.as_str())
                 .or_else(|| target.as_str())
                 .ok_or("Missing webhook URL")?;
-            ssrf::validate_public_http_url(url).await?;
-            let resp = http
+            if !allow_private {
+                ssrf::validate_public_http_url(url).await?;
+            }
+            let resp = send_client
                 .post(url)
                 .json(&json!({
+                    "event": "new-chapters",
                     "title": title,
+                    "body": message,
                     "message": message,
+                    "titles": titles,
                     "source": "ProjektManga",
                 }))
                 .send()
                 .await
                 .map_err(|e| format!("Webhook send failed: {e}"))?;
             if !resp.status().is_success() {
-                return Err(format!("Webhook returned HTTP {}", resp.status().as_u16()));
+                return Err(format!("HTTP {}", resp.status().as_u16()));
             }
             Ok(())
         }
@@ -299,12 +362,14 @@ pub async fn test_channel(
 
     let target_raw = crypto::decrypt_secret(data_dir, &row.1)?;
     let target: Value = serde_json::from_str(&target_raw).unwrap_or(Value::String(target_raw));
+    let test_titles = vec![json!({ "title": "Projekt Manga test alert", "count": 1 })];
     let send_res = send_to_channel(
         http,
         &row.0,
         &target,
-        "Projekt Manga Test Alert",
-        "Your notification channel is configured and working.",
+        "1 new chapter",
+        "• Projekt Manga test alert: 1 new",
+        &test_titles,
     )
     .await;
 
@@ -346,28 +411,89 @@ pub async fn dispatch_chapter_alert(
     user_id: Option<&str>,
     body: &Value,
 ) -> Value {
-    let items = body
-        .get("updates")
+    let raw_items = body
+        .get("titles")
+        .or_else(|| body.get("updates"))
         .or_else(|| body.get("items"))
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    if items.is_empty() {
+    if raw_items.is_empty() {
         return json!({ "sent": 0, "skipped": true });
     }
-    let summary_lines: Vec<String> = items
+
+    let owner = user_id.unwrap_or("anonymous").to_string();
+    {
+        let now = Instant::now();
+        if let Ok(mut guard) = alert_limiter().lock() {
+            if guard.len() >= MAX_ALERT_ENTRIES {
+                guard.retain(|_, ts| now.saturating_duration_since(*ts) < ALERT_INTERVAL);
+                while guard.len() >= MAX_ALERT_ENTRIES {
+                    if let Some(oldest) = guard.iter().min_by_key(|(_, ts)| *ts).map(|(k, _)| k.clone()) {
+                        guard.remove(&oldest);
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if guard
+                .get(&owner)
+                .is_some_and(|last| now.saturating_duration_since(*last) < ALERT_INTERVAL)
+            {
+                return json!({ "sent": 0, "skipped": true });
+            }
+            guard.insert(owner, now);
+        }
+    }
+
+    let mut total_count = 0i64;
+    let mut kinds: HashSet<&str> = HashSet::new();
+    let mut normalized_titles = Vec::new();
+    for item in &raw_items {
+        let Some(t) = item.get("title").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let n = item
+            .get("count")
+            .or_else(|| item.get("added"))
+            .or_else(|| item.get("newChapters"))
+            .and_then(|v| v.as_i64())
+            .unwrap_or(1)
+            .max(1);
+        let k = item.get("kind").and_then(|v| v.as_str()).unwrap_or("manga");
+        total_count += n;
+        kinds.insert(if k == "anime" { "anime" } else { "manga" });
+        normalized_titles.push(json!({ "title": t, "count": n, "kind": k }));
+    }
+    if normalized_titles.is_empty() {
+        return json!({ "sent": 0, "skipped": true });
+    }
+
+    let units = if kinds.len() > 1 {
+        "chapters and episodes"
+    } else if kinds.contains("anime") {
+        if total_count == 1 { "episode" } else { "episodes" }
+    } else if total_count == 1 {
+        "chapter"
+    } else {
+        "chapters"
+    };
+    let headline = format!("{total_count} new {units}");
+    let mut summary_lines: Vec<String> = normalized_titles
         .iter()
-        .take(15)
+        .take(LISTED_TITLES)
         .filter_map(|i| {
             let t = i.get("title").and_then(|v| v.as_str())?;
-            let n = i
-                .get("added")
-                .or_else(|| i.get("newChapters"))
-                .and_then(|v| v.as_i64())
-                .unwrap_or(1);
-            Some(format!("• {t} (+{n})"))
+            let n = i.get("count").and_then(|v| v.as_i64()).unwrap_or(1);
+            Some(format!("• {t}: {n} new"))
         })
         .collect();
+    if normalized_titles.len() > LISTED_TITLES {
+        summary_lines.push(format!(
+            "and {} more titles",
+            normalized_titles.len() - LISTED_TITLES
+        ));
+    }
     let message = summary_lines.join("\n");
 
     let db_p = db_path.to_path_buf();
@@ -398,7 +524,7 @@ pub async fn dispatch_chapter_alert(
             continue;
         };
         let target: Value = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
-        let res = send_to_channel(http, &kind, &target, "New Chapters Available", &message).await;
+        let res = send_to_channel(http, &kind, &target, &headline, &message, &normalized_titles).await;
         let now = db::now_iso();
         let db_p2 = db_path.to_path_buf();
         let err_opt = res.as_ref().err().cloned();
@@ -423,5 +549,5 @@ pub async fn dispatch_chapter_alert(
         .await;
     }
 
-    json!({ "sent": sent, "skipped": sent == 0 })
+    json!({ "sent": sent, "skipped": false })
 }

@@ -65,7 +65,40 @@ pub fn run_backup_tick(db_path: &Path, data_dir: &Path) {
         };
 
         if due {
-            let _ = backup::create_backup_now_for_owner(db_path, data_dir, user_id.as_deref());
+            let has_data = db::open_db(db_path)
+                .ok()
+                .map(|conn| {
+                    let (m_count, h_count): (i64, i64) = if let Some(uid) = user_id.as_deref() {
+                        let m = conn
+                            .query_row(
+                                "SELECT COUNT(*) FROM user_library WHERE user_id = ?1 AND deleted_at IS NULL",
+                                rusqlite::params![uid],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        let h = conn
+                            .query_row(
+                                "SELECT COUNT(*) FROM histories WHERE user_id = ?1",
+                                rusqlite::params![uid],
+                                |r| r.get(0),
+                            )
+                            .unwrap_or(0);
+                        (m, h)
+                    } else {
+                        let m = conn
+                            .query_row("SELECT COUNT(*) FROM mangas WHERE in_library = 1", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let h = conn
+                            .query_row("SELECT COUNT(*) FROM histories WHERE user_id IS NULL", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        (m, h)
+                    };
+                    m_count > 0 || h_count > 0
+                })
+                .unwrap_or(false);
+            if has_data {
+                let _ = backup::create_backup_now_for_owner(db_path, data_dir, user_id.as_deref());
+            }
         }
         prune_old_backups(&owner_dir, cfg.keep_count.max(1));
     }

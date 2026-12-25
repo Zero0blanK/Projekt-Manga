@@ -388,8 +388,11 @@ struct ScannedTitle {
     source: String,
     slug: String,
     title: String,
+    kind: String,
     dir: PathBuf,
     chapters: Vec<ScannedChapter>,
+    already_in_app: usize,
+    incomplete: usize,
 }
 
 fn read_bounded_json(path: &Path, limit: u64) -> Option<Value> {
@@ -407,6 +410,19 @@ fn read_bounded_json(path: &Path, limit: u64) -> Option<Value> {
     serde_json::from_str(&buf).ok()
 }
 
+fn is_chapter_marker_dir(dir: &Path) -> bool {
+    dir.join(".projektmanga-chapter.json").is_file()
+        || dir.join(".pm-chapter.json").is_file()
+        || dir.join("media.json").is_file()
+        || dir.join("episode.mp4").is_file()
+        || dir.join("playlist.m3u8").is_file()
+        || !downloads::list_chapter_downloaded_files(dir).is_empty()
+}
+
+fn is_title_marker_dir(dir: &Path) -> bool {
+    dir.join(".projektmanga-title.json").is_file() || dir.join(".pm-title.json").is_file()
+}
+
 fn safe_restore_roots(default_root: &Path, root_override: Option<&str>) -> Vec<PathBuf> {
     match root_override.map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => {
@@ -419,7 +435,19 @@ fn safe_restore_roots(default_root: &Path, root_override: Option<&str>) -> Vec<P
             if canon.to_string_lossy().starts_with(r"\\?\UNC\") {
                 return vec![];
             }
-            vec![canon]
+            // If the user picked a title folder or chapter folder directly, step up to its root.
+            let resolved = if is_chapter_marker_dir(&canon) {
+                canon
+                    .parent()
+                    .and_then(|p| p.parent())
+                    .map(Path::to_path_buf)
+                    .unwrap_or(canon)
+            } else if is_title_marker_dir(&canon) {
+                canon.parent().map(Path::to_path_buf).unwrap_or(canon)
+            } else {
+                canon
+            };
+            vec![resolved]
         }
         None => vec![default_root.to_path_buf()],
     }
@@ -433,7 +461,12 @@ fn scan_disk_titles(db_path: &Path, roots: &[PathBuf]) -> Vec<ScannedTitle> {
         ) {
             if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
                 for p in rows.flatten() {
-                    known_paths.insert(p.to_ascii_lowercase());
+                    if Path::new(&p).exists() {
+                        known_paths.insert(p.to_ascii_lowercase());
+                        if let Ok(canon) = std::fs::canonicalize(&p) {
+                            known_paths.insert(canon.to_string_lossy().to_ascii_lowercase());
+                        }
+                    }
                 }
             }
         }
@@ -455,6 +488,12 @@ fn scan_disk_titles(db_path: &Path, roots: &[PathBuf]) -> Vec<ScannedTitle> {
             let title_ident = read_bounded_json(&tdir.join(".projektmanga-title.json"), 64 * 1024)
                 .or_else(|| read_bounded_json(&tdir.join(".pm-title.json"), 64 * 1024));
             let mut chapters = Vec::new();
+            let mut already_in_app = 0usize;
+            let mut incomplete = 0usize;
+            let mut detected_anime = title_ident
+                .as_ref()
+                .and_then(|v| v.get("kind").and_then(|s| s.as_str()))
+                .is_some_and(|k| k.eq_ignore_ascii_case("anime"));
             let Ok(ch_entries) = std::fs::read_dir(&tdir) else {
                 continue;
             };
@@ -463,20 +502,32 @@ fn scan_disk_titles(db_path: &Path, roots: &[PathBuf]) -> Vec<ScannedTitle> {
                 if !std::fs::symlink_metadata(&cdir).is_ok_and(|m| m.is_dir()) {
                     continue;
                 }
-                let canon_key = cdir.to_string_lossy().to_ascii_lowercase();
-                if known_paths.contains(&canon_key) {
+                let canon_key = std::fs::canonicalize(&cdir)
+                    .unwrap_or_else(|_| cdir.clone())
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if known_paths.contains(&canon_key)
+                    || known_paths.contains(&cdir.to_string_lossy().to_ascii_lowercase())
+                {
+                    already_in_app += 1;
                     continue;
                 }
                 let files = downloads::list_chapter_downloaded_files(&cdir);
                 let has_media = cdir.join("media.json").is_file()
                     || cdir.join("episode.mp4").is_file()
                     || cdir.join("playlist.m3u8").is_file();
-                if files.is_empty() && !has_media {
-                    continue;
+                if has_media {
+                    detected_anime = true;
                 }
                 let ch_ident =
                     read_bounded_json(&cdir.join(".projektmanga-chapter.json"), 64 * 1024)
                         .or_else(|| read_bounded_json(&cdir.join(".pm-chapter.json"), 64 * 1024));
+                if files.is_empty() && !has_media {
+                    if ch_ident.is_some() {
+                        incomplete += 1;
+                    }
+                    continue;
+                }
                 let folder_name = cdir
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -505,7 +556,7 @@ fn scan_disk_titles(db_path: &Path, roots: &[PathBuf]) -> Vec<ScannedTitle> {
                     size_bytes,
                 });
             }
-            if chapters.is_empty() {
+            if chapters.is_empty() && already_in_app == 0 && incomplete == 0 {
                 continue;
             }
             let folder_title = tdir
@@ -537,8 +588,11 @@ fn scan_disk_titles(db_path: &Path, roots: &[PathBuf]) -> Vec<ScannedTitle> {
                 source,
                 slug,
                 title,
+                kind: if detected_anime { "anime" } else { "manga" }.to_string(),
                 dir: tdir,
                 chapters,
+                already_in_app,
+                incomplete,
             });
         }
     }
@@ -558,18 +612,26 @@ pub fn scan_downloads_to_restore(
         .map(|t| {
             let ready = t.chapters.len();
             let size_bytes: u64 = t.chapters.iter().map(|c| c.size_bytes).sum();
+            let status = if ready > 0 {
+                "ready"
+            } else if t.already_in_app > 0 {
+                "already"
+            } else {
+                "incomplete"
+            };
             json!({
                 "id": t.id,
                 "source": t.source,
                 "sourceName": t.source,
                 "title": t.title,
+                "kind": t.kind,
                 "thumbnailUrl": Value::Null,
                 "folder": t.dir.to_string_lossy(),
-                "status": "ready",
+                "status": status,
                 "chapters": {
                     "ready": ready,
-                    "incomplete": 0,
-                    "alreadyInApp": 0,
+                    "incomplete": t.incomplete,
+                    "alreadyInApp": t.already_in_app,
                     "unmatched": 0,
                 },
                 "sizeBytes": size_bytes,
@@ -598,11 +660,15 @@ pub fn restore_downloads_from_disk(
     };
 
     let mut restored = 0usize;
+    let mut relinked = 0usize;
     let mut restored_titles = Vec::new();
     let now = db::now_iso();
 
     for t in found {
         if !wanted.is_empty() && !wanted.contains(t.id.as_str()) {
+            continue;
+        }
+        if t.chapters.is_empty() {
             continue;
         }
         let Ok((manga, _)) = db::add_or_upsert_manga(
@@ -614,7 +680,7 @@ pub fn restore_downloads_from_disk(
                 "author": "Unknown",
                 "thumbnail_url": "",
                 "in_library": false,
-                "kind": "manga",
+                "kind": t.kind,
             }),
         ) else {
             continue;
@@ -622,6 +688,7 @@ pub fn restore_downloads_from_disk(
         let Some(manga_id) = manga.get("id").and_then(|v| v.as_str()).map(ToString::to_string) else {
             continue;
         };
+        let mut title_touched = 0usize;
         for ch in &t.chapters {
             let ch_id = db::new_id();
             let _ = conn.execute(
@@ -646,37 +713,68 @@ pub fn restore_downloads_from_disk(
                     |r| r.get(0),
                 )
                 .unwrap_or(ch_id);
-            let dl_id = db::new_id();
             let dl_path = ch.dir.to_string_lossy().to_string();
-            if conn
-                .execute(
-                    "INSERT INTO downloads (id, manga_id, chapter_id, source_id, status, pages_total, pages_downloaded, current_page, file_path, downloaded_path, completed_at, created_at)
-                     VALUES (?1, ?2, ?3, ?4, 'COMPLETED', ?5, ?5, ?5, ?6, ?6, ?7, ?7)",
-                    params![
-                        &dl_id,
-                        &manga_id,
-                        &actual_ch_id,
-                        &t.source,
-                        ch.pages as i64,
-                        &dl_path,
-                        &now,
-                    ],
+            let existing_dl: Option<(String, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT id, status, COALESCE(downloaded_path, file_path) FROM downloads WHERE chapter_id = ?1 LIMIT 1",
+                    params![&actual_ch_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
-                .is_ok()
-            {
-                restored += 1;
+                .ok();
+            if let Some((existing_id, status, old_path)) = existing_dl {
+                if status.eq_ignore_ascii_case("COMPLETED")
+                    && old_path.as_deref().is_some_and(|p| Path::new(p).exists())
+                {
+                    continue;
+                }
+                if conn
+                    .execute(
+                        "UPDATE downloads
+                         SET status = 'COMPLETED', pages_total = ?1, pages_downloaded = ?1, current_page = ?1,
+                             file_path = ?2, downloaded_path = ?2, completed_at = ?3
+                         WHERE id = ?4",
+                        params![ch.pages as i64, &dl_path, &now, &existing_id],
+                    )
+                    .is_ok()
+                {
+                    relinked += 1;
+                    title_touched += 1;
+                }
+            } else {
+                let dl_id = db::new_id();
+                if conn
+                    .execute(
+                        "INSERT INTO downloads (id, manga_id, chapter_id, source_id, status, pages_total, pages_downloaded, current_page, file_path, downloaded_path, completed_at, created_at)
+                         VALUES (?1, ?2, ?3, ?4, 'COMPLETED', ?5, ?5, ?5, ?6, ?6, ?7, ?7)",
+                        params![
+                            &dl_id,
+                            &manga_id,
+                            &actual_ch_id,
+                            &t.source,
+                            ch.pages as i64,
+                            &dl_path,
+                            &now,
+                        ],
+                    )
+                    .is_ok()
+                {
+                    restored += 1;
+                    title_touched += 1;
+                }
             }
         }
-        restored_titles.push(json!({
-            "id": t.id,
-            "mangaId": manga_id,
-            "title": t.title,
-        }));
+        if title_touched > 0 {
+            restored_titles.push(json!({
+                "id": t.id,
+                "mangaId": manga_id,
+                "title": t.title,
+            }));
+        }
     }
 
     json!({
         "restored": restored,
-        "relinked": 0,
+        "relinked": relinked,
         "titles": restored_titles,
     })
 }

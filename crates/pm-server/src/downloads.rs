@@ -1106,6 +1106,54 @@ pub fn dir_size_bytes(dir: &Path) -> u64 {
     total
 }
 
+/// Returns available disk space in bytes for the volume containing `path` (or its existing ancestor).
+pub fn free_disk_bytes(path: &Path) -> Option<u64> {
+    let mut probe = path;
+    while !probe.exists() {
+        probe = probe.parent()?;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lp_directory_name: *const u16,
+                lp_free_bytes_available_to_caller: *mut u64,
+                lp_total_number_of_bytes: *mut u64,
+                lp_total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+        let wide: Vec<u16> = probe.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut free_avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(wide.as_ptr(), &mut free_avail, &mut total, &mut total_free)
+        };
+        if ok != 0 {
+            Some(free_avail)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let out = std::process::Command::new("df")
+            .args(["-kP"])
+            .arg(probe)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().nth(1)?;
+        let avail_kb: u64 = line.split_whitespace().nth(3)?.parse().ok()?;
+        Some(avail_kb.saturating_mul(1024))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

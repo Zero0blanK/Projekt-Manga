@@ -880,3 +880,171 @@ async fn audit_parity_user_scoping_crypto_configs_and_backups() {
     eng.shutdown_all().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn batch_1a_migration_notifications_and_download_restore_contracts() {
+    use crate::{migrations, notifications, parity};
+
+    let dir = temp_dir("batch-1a");
+    let db_path = dir.join("pm.db");
+    {
+        let conn = db::open_db(&db_path).expect("open db");
+        migrations::ensure_schema(&conn).expect("schema");
+
+        // 1. Atomic manga migration: monotonic <= max_read, moveHistory, removeOld, MigrationSummary.
+        let (from_m, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({ "source": "src-a", "slug": "old-series", "title": "Series", "in_library": true }),
+        )
+        .unwrap();
+        let (to_m, _) = db::add_or_upsert_manga(
+            &conn,
+            &json!({ "source": "src-b", "slug": "new-series", "title": "Series", "in_library": false }),
+        )
+        .unwrap();
+        let from_id = from_m["id"].as_str().unwrap().to_string();
+        let to_id = to_m["id"].as_str().unwrap().to_string();
+
+        db::upsert_chapter_from_value(
+            &conn,
+            Some(&from_id),
+            "src-a",
+            "old-series",
+            &json!({ "source_chapter_key": "a-3", "chapter_number": 3.0, "name": "Ch 3" }),
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE chapters SET is_read = 1 WHERE manga_id = ?1",
+            rusqlite::params![&from_id],
+        )
+        .unwrap();
+        for n in [1.0, 2.0, 3.0, 4.0] {
+            db::upsert_chapter_from_value(
+                &conn,
+                Some(&to_id),
+                "src-b",
+                "new-series",
+                &json!({ "source_chapter_key": format!("b-{n}"), "chapter_number": n, "name": format!("Ch {n}") }),
+            )
+            .unwrap();
+        }
+        let cat = db::add_category(&conn, "Action", "manga").unwrap();
+        db::set_category_membership(&conn, cat["id"].as_str().unwrap(), &from_id, true).unwrap();
+        let from_ch_id: String = conn
+            .query_row("SELECT id FROM chapters WHERE manga_id = ?1 LIMIT 1", rusqlite::params![&from_id], |r| r.get(0))
+            .unwrap();
+        db::add_history_for_user(
+            &conn,
+            None,
+            &json!({
+                "manga_id": from_id,
+                "source": "src-a",
+                "manga_slug": "old-series",
+                "chapter_id": from_ch_id,
+                "chapter_key": "a-3",
+                "chapter_number": 3.0,
+            }),
+        )
+        .unwrap();
+
+        let summary = db::migrate_manga_state_for_user(
+            &conn,
+            None,
+            &from_id,
+            &to_id,
+            db::MigrationOptions {
+                remove_old: true,
+                move_history: true,
+            },
+        )
+        .expect("migrate");
+        assert_eq!(summary["progress"], 3);
+        assert_eq!(summary["chapters_marked"], 3);
+        assert_eq!(summary["categories_moved"], 1);
+        assert_eq!(summary["history_moved"], 1);
+        assert_eq!(summary["old_entry_removed"], true);
+        let old_in_lib: bool = conn
+            .query_row("SELECT in_library FROM mangas WHERE id = ?1", rusqlite::params![&from_id], |r| r.get(0))
+            .unwrap();
+        assert!(!old_in_lib);
+        let old_cats: i64 = conn
+            .query_row("SELECT COUNT(*) FROM manga_categories WHERE manga_id = ?1", rusqlite::params![&from_id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(old_cats, 0);
+
+        // 2. Notification channels: destination field, 10-channel cap, and `titles` alert payload.
+        for i in 0..10 {
+            let ch = notifications::create_channel(
+                &db_path,
+                &dir,
+                None,
+                &json!({ "kind": "webhook", "name": format!("Hook {i}"), "url": format!("https://hook{i}.example.com/in") }),
+            )
+            .expect("create channel");
+            assert_eq!(ch["destination"].as_str(), Some(format!("hook{i}.example.com").as_str()));
+        }
+        assert!(notifications::create_channel(
+            &db_path,
+            &dir,
+            None,
+            &json!({ "kind": "webhook", "name": "Too many", "url": "https://hook11.example.com/in" }),
+        )
+        .is_err());
+    }
+
+    // 3. Download folder restore: selective titles + anime kind + relinking broken rows.
+    let dl_root = dir.join("downloads");
+    let t1_dir = dl_root.join("Anime Show");
+    let c1_dir = t1_dir.join("ep-1");
+    let t2_dir = dl_root.join("Other Manga");
+    let c2_dir = t2_dir.join("ch-1");
+    std::fs::create_dir_all(&c1_dir).unwrap();
+    std::fs::create_dir_all(&c2_dir).unwrap();
+    std::fs::write(
+        t1_dir.join(".projektmanga-title.json"),
+        r#"{"source":"aniyomi-1","slug":"anime-show","title":"Anime Show","kind":"anime"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        c1_dir.join(".projektmanga-chapter.json"),
+        r#"{"chapterKey":"ep-1","chapterNumber":1}"#,
+    )
+    .unwrap();
+    std::fs::write(c1_dir.join("episode.mp4"), b"fake-mp4").unwrap();
+    std::fs::write(c2_dir.join("001.jpg"), b"\xff\xd8\xff\xe0").unwrap();
+
+    let scanned = parity::scan_downloads_to_restore(&db_path, &dl_root, None);
+    let titles = scanned["titles"].as_array().unwrap();
+    assert_eq!(titles.len(), 2);
+    let anime_entry = titles
+        .iter()
+        .find(|t| t["title"] == "Anime Show")
+        .expect("anime entry");
+    assert_eq!(anime_entry["kind"], "anime");
+    let anime_tid = anime_entry["id"].as_str().unwrap().to_string();
+
+    // Restore ONLY Anime Show -> Other Manga must NOT be restored.
+    let res1 = parity::restore_downloads_from_disk(&db_path, &dl_root, &[anime_tid.clone()], None);
+    assert_eq!(res1["restored"], 1);
+    assert_eq!(res1["relinked"], 0);
+    assert_eq!(res1["titles"].as_array().unwrap().len(), 1);
+
+    // Point the DB row to a missing path and run restore again -> must relink (not duplicate).
+    {
+        let conn = db::open_db(&db_path).unwrap();
+        let kind: String = conn
+            .query_row("SELECT kind FROM mangas WHERE slug = 'anime-show'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kind, "anime");
+        conn.execute(
+            "UPDATE downloads SET downloaded_path = '/nonexistent/path', file_path = '/nonexistent/path'",
+            [],
+        )
+        .unwrap();
+    }
+    let res2 = parity::restore_downloads_from_disk(&db_path, &dl_root, &[anime_tid], None);
+    assert_eq!(res2["restored"], 0);
+    assert_eq!(res2["relinked"], 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
