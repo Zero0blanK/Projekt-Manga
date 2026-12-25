@@ -104,7 +104,7 @@ npm run dev:server   # API on :4000
 npm run dev:web      # web app on :3000, in a second terminal
 ```
 
-`npm run dev:desktop:all` starts the API, the web app and the Electron shell together.
+`npm run dev:desktop` builds the desktop frontend and sandbox, then starts the Tauri shell with its embedded Rust API. Install stable Rust and the Tauri build prerequisites for your operating system before running it. Use `npm run dev:all` to also start the hosted API and Next.js development server.
 
 Then open the app, go to **Discover → Extensions** and add a source repository.
 
@@ -115,7 +115,9 @@ An npm-workspaces monorepo:
 ```text
 apps/web              Next.js 16 + React 19 (also the desktop app's UI)
 apps/server           Express + Prisma + SQLite API
-apps/desktop          Electron shell and installer
+apps/desktop          Tauri shell, desktop profile upgrade, and installer
+crates/pm-server      Embedded Rust API and SQLite persistence
+crates/pm-sandbox     Native source sandbox
 apps/extensions       Sandbox that runs installed sources
 packages/types        Shared TypeScript types
 packages/schemas      Zod validation schemas
@@ -140,16 +142,16 @@ Windows job that builds the installer and checks it.
 npm run package:desktop
 ```
 
-This writes `apps/desktop/release/Projekt-Manga-Setup-<version>.exe`, with the unpacked app beside
-it in `win-unpacked`. To check that build without a network or your own library, run:
+Tauri writes Windows or Linux bundles under `target/release/bundle/`. To check a Windows release build from the build tree with a disposable profile, run:
 
 ```bash
-node apps/desktop/scripts/check-packaged.mjs --measure
+npm run build:desktop
+npm run smoke:desktop
 ```
 
-The check uses throwaway databases and a fake source. It starts the packaged API and web server,
-runs a source in the sandbox and reads Japanese text from a test image. It also prints the app's
-size and how long the API takes to start.
+The smoke checks the bundled frontend, library edits, restore, cancellation, and import from a disposable Electron cache. Set `PROJEKT_MANGA_SMOKE_EXE` to a Windows executable from an extracted or isolated installation to check its installed resources.
+
+Before upgrading from Electron, close the previous app. The first Tauri launch takes a SQLite snapshot and imports the old anonymous library and cached data for matching local accounts. It retains the original profile. If the previous app has App Lock enabled, unlock it and turn off App Lock in the previous version, then re-enable it in Tauri after the upgrade.
 
 ## Contributing
 
@@ -170,10 +172,11 @@ when you ask.
 - [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) by the FlareSolverr contributors
   (MIT) passes Cloudflare checks for the engine's sources, when you turn on its Cloudflare bypass.
 
-**Anime engine** (Settings › Extensions › Anime engine)
+**Anime & unified APK engine** (Settings › Extensions › Anime engine)
 
-- [Projekt Manga Anime Engine](https://github.com/Zero0blanK/projektmanga-anime-engine) (MPL-2.0)
-  runs Aniyomi anime extensions, on the same Eclipse Temurin runtime.
+- [ProMa-Engines](https://github.com/Zero0blanK/ProMa-Engines) (MPL-2.0) runs Aniyomi anime and
+  Mihon/Tachiyomi manga APK extensions via a native Rust host and an ephemeral micro-JVM DEX worker
+  on Eclipse Temurin (crediting Suwayomi-Server, Aniyomi, Mihon/Tachiyomi, and dex2jar).
 
 **Player**
 
