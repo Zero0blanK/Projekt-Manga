@@ -601,6 +601,145 @@ fn find_anime_jars(dir: &Path) -> Option<(PathBuf, Option<PathBuf>, String, Opti
     None
 }
 
+fn write_standby_json(path: &Path, val: &Value) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", db::new_id()));
+    if let Ok(raw) = serde_json::to_string_pretty(val) {
+        if std::fs::write(&tmp, raw).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
+    }
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case("localhost") || h == "127.0.0.1" || h == "::1"))
+        .unwrap_or(false)
+}
+
+fn extract_suwayomi_pkg_from_icon_url(raw: &str) -> Option<String> {
+    let (_, tail) = raw.split_once("/extension/icon/")?;
+    let seg = tail.split(['?', '#']).next().unwrap_or("").trim();
+    let trimmed = seg.strip_suffix(".png").unwrap_or(seg);
+    if trimmed.is_empty() || trimmed.ends_with(".apk") || !trimmed.contains('.') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn read_cached_suwayomi_sources(suw_dir: &Path) -> Vec<Value> {
+    let Some(Value::Array(arr)) = read_json_file(&suw_dir.join("cached-sources.json")) else {
+        return vec![];
+    };
+    let mut pkg_by_icon: HashMap<String, (String, Option<String>)> = HashMap::new();
+    if let Some(Value::Array(exts)) = read_json_file(&suw_dir.join("cached-extensions.json")) {
+        for ext in exts {
+            let Some(icon) = ext
+                .get("iconUrl")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let Some(pkg) = ext
+                .get("pkgName")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
+            let repo = ext
+                .get("repo")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
+            pkg_by_icon.insert(icon.to_string(), (pkg.to_string(), repo));
+        }
+    }
+    arr.into_iter()
+        .filter_map(|s| {
+            let raw_id = s.get("id").and_then(|v| v.as_str())?;
+            if raw_id == "0" || raw_id.is_empty() {
+                return None;
+            }
+            let raw_icon = s
+                .get("iconUrl")
+                .or_else(|| s.get("icon_url"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|u| !u.is_empty());
+            let ext_match = raw_icon.and_then(|u| pkg_by_icon.get(u));
+            let icon_url = raw_icon
+                .filter(|u| !u.starts_with('/') && !is_loopback_http_url(u))
+                .map(extensions::normalize_repo_url);
+            let pkg = s
+                .get("pkg")
+                .or_else(|| s.get("pkgName"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| ext_match.map(|(p, _)| p.clone()))
+                .or_else(|| raw_icon.and_then(extract_suwayomi_pkg_from_icon_url));
+            let repo = s
+                .get("repo")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
+                .map(ToString::to_string)
+                .or_else(|| ext_match.and_then(|(_, r)| r.clone()));
+            let raw_lang = s.get("lang").and_then(|v| v.as_str()).unwrap_or("en");
+            let lang = if raw_lang == "localsourcelang" { "all" } else { raw_lang };
+            Some(json!({
+                "id": format!("suwayomi-{raw_id}"),
+                "name": s.get("name").and_then(|v| v.as_str()).unwrap_or(raw_id),
+                "lang": lang,
+                "base_url": s.get("baseUrl").or_else(|| s.get("base_url")).and_then(|v| v.as_str()).unwrap_or(""),
+                "icon_url": icon_url,
+                "pkg": pkg,
+                "repo": repo,
+                "isNSFW": s.get("isNsfw").or_else(|| s.get("isNSFW")).and_then(|v| v.as_bool()).unwrap_or(false),
+                "provider": "suwayomi",
+                "kind": "manga",
+                "supportsLatest": s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true),
+            }))
+        })
+        .collect()
+}
+
+fn read_cached_suwayomi_extensions(suw_dir: &Path) -> Vec<Value> {
+    let Some(Value::Array(arr)) = read_json_file(&suw_dir.join("cached-extensions.json")) else {
+        return vec![];
+    };
+    arr.into_iter()
+        .map(|mut ext| {
+            if let Some(obj) = ext.as_object_mut() {
+                let drop_icon = obj
+                    .get("icon_url")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|u| u.starts_with('/') || is_loopback_http_url(u));
+                if drop_icon {
+                    obj.insert("icon_url".to_string(), Value::Null);
+                }
+            }
+            ext
+        })
+        .collect()
+}
+
+fn read_cached_anime_extensions(anime_dir: &Path) -> Vec<Value> {
+    match read_json_file(&anime_dir.join("cached-extensions.json")) {
+        Some(Value::Array(arr)) => arr,
+        _ => vec![],
+    }
+}
+
 fn strip_java_stack_trace(raw: &str) -> &str {
     // Java stack traces begin with whitespace (`\n`, `\r`, `\t`, or space) followed by `at `
     // and a qualified frame (`pkg.Class.method(`). Cut before the first such frame.
@@ -1250,6 +1389,10 @@ impl EngineManager {
             if let Ok(raw) = serde_json::to_string_pretty(&rec) {
                 let _ = std::fs::write(&eng_path, raw);
             }
+        }
+        if normalized_mode == "off" {
+            let _ = std::fs::remove_file(self.suwayomi_dir().join("cached-sources.json"));
+            let _ = std::fs::remove_file(self.suwayomi_dir().join("cached-extensions.json"));
         }
         self.clear_filter_cache();
     }
@@ -2163,18 +2306,24 @@ impl EngineManager {
             req = req.basic_auth(u, Some(p));
         }
         let Ok(resp) = req.send().await else {
-            return if built_in_mode {
-                self.list_proma_manga_extensions(db_path).await
-            } else {
-                vec![]
-            };
+            if built_in_mode {
+                let cached = read_cached_suwayomi_extensions(&self.suwayomi_dir());
+                if !cached.is_empty() {
+                    return cached;
+                }
+                return self.list_proma_manga_extensions(db_path).await;
+            }
+            return vec![];
         };
         let Ok(data) = resp.json::<Value>().await else {
-            return if built_in_mode {
-                self.list_proma_manga_extensions(db_path).await
-            } else {
-                vec![]
-            };
+            if built_in_mode {
+                let cached = read_cached_suwayomi_extensions(&self.suwayomi_dir());
+                if !cached.is_empty() {
+                    return cached;
+                }
+                return self.list_proma_manga_extensions(db_path).await;
+            }
+            return vec![];
         };
         let list: Vec<Value> = data
             .pointer("/data/extensions/nodes")
@@ -2186,7 +2335,17 @@ impl EngineManager {
                     .collect()
             })
             .unwrap_or_default();
+        if !list.is_empty() && built_in_mode {
+            write_standby_json(
+                &self.suwayomi_dir().join("cached-extensions.json"),
+                &Value::Array(list.clone()),
+            );
+        }
         if list.is_empty() && built_in_mode {
+            let cached = read_cached_suwayomi_extensions(&self.suwayomi_dir());
+            if !cached.is_empty() {
+                return cached;
+            }
             return self.list_proma_manga_extensions(db_path).await;
         }
         list
@@ -3375,6 +3534,7 @@ impl EngineManager {
     // ─── Live Anime Engine (`aniyomi-*`) Sources ─────────────────────────────
 
     pub async fn list_anime_sources(&self) -> Vec<Value> {
+        let mut live_answered = false;
         let mut exts: Vec<Value> = if let Some((base, token)) = self.anime_engine_connection().await {
             match self
                 .http
@@ -3384,15 +3544,27 @@ impl EngineManager {
                 .await
             {
                 Ok(resp) if resp.status().is_success() => {
-                    resp.json::<Vec<Value>>().await.unwrap_or_default()
+                    if let Ok(live) = resp.json::<Vec<Value>>().await {
+                        live_answered = true;
+                        write_standby_json(
+                            &self.anime_dir().join("cached-extensions.json"),
+                            &Value::Array(live.clone()),
+                        );
+                        live
+                    } else {
+                        vec![]
+                    }
                 }
                 _ => vec![],
             }
         } else {
             vec![]
         };
-        if exts.is_empty() {
+        if !live_answered {
             exts = read_disk_proma_extensions(&self.anime_dir(), "anime");
+            if exts.is_empty() {
+                exts = read_cached_anime_extensions(&self.anime_dir());
+            }
         }
         let mut out = Vec::new();
         for ext in exts {
@@ -3792,6 +3964,7 @@ impl EngineManager {
             let mut out = Vec::new();
             for ext in disk_exts {
                 let ext_nsfw = ext.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false);
+                let ext_pkg = ext.get("pkg").and_then(|v| v.as_str()).unwrap_or("");
                 if let Some(srcs) = ext.get("sources").and_then(|v| v.as_array()) {
                     for s in srcs {
                         let Some(raw_id) = s.get("id").and_then(|v| v.as_str()) else {
@@ -3805,6 +3978,7 @@ impl EngineManager {
                             "isNSFW": s.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(ext_nsfw),
                             "provider": "suwayomi",
                             "kind": "manga",
+                            "pkg": ext_pkg,
                             "supportsLatest": s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true),
                         }));
                     }
@@ -3813,8 +3987,17 @@ impl EngineManager {
             return out;
         }
 
-        let Some((base, user, pass)) = self.active_suwayomi_endpoint() else {
+        let settings = self.load_suwayomi_settings();
+        if settings.mode == "off" {
             return vec![];
+        }
+        let built_in_mode = matches!(settings.mode.as_str(), "built-in" | "engine");
+        let Some((base, user, pass)) = self.active_suwayomi_endpoint() else {
+            return if built_in_mode {
+                read_cached_suwayomi_sources(&self.suwayomi_dir())
+            } else {
+                vec![]
+            };
         };
         let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({
             "query": "query { sources { nodes { id name lang iconUrl isNsfw supportsLatest baseUrl } } }"
@@ -3823,47 +4006,74 @@ impl EngineManager {
             req = req.basic_auth(u, Some(p));
         }
         let Ok(resp) = req.send().await else {
-            return vec![];
+            return if built_in_mode {
+                read_cached_suwayomi_sources(&self.suwayomi_dir())
+            } else {
+                vec![]
+            };
         };
         let Ok(data) = resp.json::<Value>().await else {
-            return vec![];
+            return if built_in_mode {
+                read_cached_suwayomi_sources(&self.suwayomi_dir())
+            } else {
+                vec![]
+            };
         };
-        data.pointer("/data/sources/nodes")
+        let Some(raw_nodes) = data
+            .pointer("/data/sources/nodes")
             .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|s| {
-                        let raw_id = s.get("id").and_then(|v| v.as_str())?;
-                        if raw_id == "0" {
-                            return None; // skip Suwayomi internal local source
+            .cloned()
+        else {
+            return if built_in_mode {
+                read_cached_suwayomi_sources(&self.suwayomi_dir())
+            } else {
+                vec![]
+            };
+        };
+        if built_in_mode {
+            // Persist Node-compatible standby cache so Discover sources never vanish when Suwayomi sleeps on idle.
+            let cache_entries: Vec<Value> = raw_nodes
+                .iter()
+                .filter(|s| s.get("id").and_then(|v| v.as_str()).is_some_and(|id| id != "0"))
+                .cloned()
+                .collect();
+            write_standby_json(
+                &self.suwayomi_dir().join("cached-sources.json"),
+                &Value::Array(cache_entries),
+            );
+        }
+        raw_nodes
+            .iter()
+            .filter_map(|s| {
+                let raw_id = s.get("id").and_then(|v| v.as_str())?;
+                if raw_id == "0" {
+                    return None; // skip Suwayomi internal local source
+                }
+                let icon_url = s
+                    .get("iconUrl")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|u| !u.is_empty())
+                    .map(|raw| {
+                        if raw.starts_with('/') {
+                            format!("{base}{raw}")
+                        } else {
+                            extensions::normalize_repo_url(raw)
                         }
-                        let icon_url = s
-                            .get("iconUrl")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|u| !u.is_empty())
-                            .map(|raw| {
-                                if raw.starts_with('/') {
-                                    format!("{base}{raw}")
-                                } else {
-                                    extensions::normalize_repo_url(raw)
-                                }
-                            });
-                        Some(json!({
-                            "id": format!("suwayomi-{raw_id}"),
-                            "name": s.get("name").and_then(|v| v.as_str()).unwrap_or(raw_id),
-                            "lang": s.get("lang").and_then(|v| v.as_str()).unwrap_or("en"),
-                            "base_url": s.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(""),
-                            "icon_url": icon_url,
-                            "isNSFW": s.get("isNsfw").and_then(|v| v.as_bool()).unwrap_or(false),
-                            "provider": "suwayomi",
-                            "kind": "manga",
-                            "supportsLatest": s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true),
-                        }))
-                    })
-                    .collect()
+                    });
+                Some(json!({
+                    "id": format!("suwayomi-{raw_id}"),
+                    "name": s.get("name").and_then(|v| v.as_str()).unwrap_or(raw_id),
+                    "lang": s.get("lang").and_then(|v| v.as_str()).unwrap_or("en"),
+                    "base_url": s.get("baseUrl").and_then(|v| v.as_str()).unwrap_or(""),
+                    "icon_url": icon_url,
+                    "isNSFW": s.get("isNsfw").and_then(|v| v.as_bool()).unwrap_or(false),
+                    "provider": "suwayomi",
+                    "kind": "manga",
+                    "supportsLatest": s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true),
+                }))
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     async fn fetch_proma_manga_raw_filters(
@@ -5014,5 +5224,83 @@ mod suwayomi_endpoint_tests {
             extract_suwayomi_graphql_error(&stacked).as_deref(),
             Some("Suwayomi: Couldn't read the site's key, try again later")
         );
+    }
+
+    #[tokio::test]
+    async fn idle_suwayomi_keeps_cached_discover_sources_until_turned_off() {
+        use axum::{routing::post, Json, Router};
+
+        let app = Router::new().route(
+            "/api/graphql",
+            post(|| async {
+                Json(json!({
+                    "data": {
+                        "sources": {
+                            "nodes": [
+                                { "id": "0", "name": "Local source", "lang": "localsourcelang", "iconUrl": "", "isNsfw": false, "supportsLatest": true, "baseUrl": "" },
+                                { "id": "701", "name": "Atsumaru", "lang": "en", "iconUrl": "/api/v1/extension/icon/eu.kanade.tachiyomi.extension.en.atsumaru", "isNsfw": false, "supportsLatest": true, "baseUrl": "https://atsu.moe" }
+                            ]
+                        }
+                    }
+                }))
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let root = std::env::temp_dir().join(format!("pm-idle-sources-{}", crate::db::new_id()));
+        let suw_dir = root.join("suwayomi-engine");
+        std::fs::create_dir_all(suw_dir.join("server").join("v2.4.2373")).unwrap();
+        std::fs::write(
+            suw_dir.join("server").join("v2.4.2373").join("Suwayomi-Server.jar"),
+            b"fake-jar",
+        )
+        .unwrap();
+        std::fs::create_dir_all(suw_dir.join("data")).unwrap();
+        std::fs::write(
+            suw_dir.join("data").join("server.conf"),
+            format!("server.ip = \"127.0.0.1\"\nserver.port = {port}\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("suwayomi.json"),
+            r#"{"mode":"built-in","enabled":true,"url":"http://127.0.0.1:4567"}"#,
+        )
+        .unwrap();
+
+        let mgr = EngineManager::new(root.clone(), reqwest::Client::new());
+
+        // 1. Live Suwayomi lists Atsumaru and writes standby cache.
+        let live = mgr.list_suwayomi_sources().await;
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0]["id"], "suwayomi-701");
+        assert_eq!(live[0]["name"], "Atsumaru");
+        assert!(suw_dir.join("cached-sources.json").is_file());
+
+        // 2. Simulate idle sleep by stopping the mock Suwayomi server.
+        handle.abort();
+        let _ = handle.await;
+
+        // Discover sources must STILL appear from standby cache (with dead loopback icon cleared
+        // and pkg preserved so public repo icons can still resolve).
+        let standby = mgr.list_suwayomi_sources().await;
+        assert_eq!(standby.len(), 1);
+        assert_eq!(standby[0]["id"], "suwayomi-701");
+        assert_eq!(standby[0]["name"], "Atsumaru");
+        assert!(standby[0]["icon_url"].is_null());
+        assert_eq!(standby[0]["pkg"], "eu.kanade.tachiyomi.extension.en.atsumaru");
+
+        // 3. Explicitly turning Suwayomi off clears standby sources.
+        mgr.save_suwayomi_settings(&SuwayomiSettings {
+            mode: "off".to_string(),
+            ..SuwayomiSettings::default()
+        });
+        assert!(mgr.list_suwayomi_sources().await.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

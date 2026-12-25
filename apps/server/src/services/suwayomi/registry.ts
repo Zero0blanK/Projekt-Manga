@@ -147,12 +147,14 @@ async function listInfos(): Promise<SuwayomiSourceInfo[]> {
       writeStandbySourceInfos(infos);
       return infos;
     })
-    .catch((error: unknown) => {
+    .catch(async (error: unknown) => {
       console.warn(
         `[Suwayomi] Could not list sources: ${error instanceof Error ? error.message : 'unknown error'}`,
       );
-      listing = { at: Date.now(), ttl: FAILED_LIST_TTL_MS, infos: [] };
-      return [];
+      const fallback =
+        getSuwayomiSettings()?.mode === 'built-in' ? await readStandbySourceInfos() : [];
+      listing = { at: Date.now(), ttl: FAILED_LIST_TTL_MS, infos: fallback };
+      return fallback;
     })
     .finally(() => {
       pending = null;
@@ -184,7 +186,12 @@ export async function getSuwayomiSourceSummaries(): Promise<SuwayomiSourceSummar
       base_url: info.baseUrl ?? '',
       isNSFW: info.isNsfw,
       provider: 'suwayomi' as const,
-      icon_url: null,
+      icon_url:
+        info.iconUrl &&
+        /^https?:\/\//i.test(info.iconUrl) &&
+        !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(info.iconUrl)
+          ? info.iconUrl
+          : null,
       repo: info.repo ?? null,
     }));
   }
