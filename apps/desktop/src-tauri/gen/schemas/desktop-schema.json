@@ -207,6 +207,12 @@
           "markdownDescription": "Enables the desktop_capture_set_hidden command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_clipboard_write_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-clipboard-write-text",
+          "markdownDescription": "Enables the desktop_clipboard_write_text command without any pre-configured scope."
+        },
+        {
           "description": "Enables the desktop_close_to_tray_get command without any pre-configured scope.",
           "type": "string",
           "const": "allow-desktop-close-to-tray-get",
@@ -351,6 +357,12 @@
           "markdownDescription": "Enables the desktop_window_set_always_on_top command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_window_set_badge command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-window-set-badge",
+          "markdownDescription": "Enables the desktop_window_set_badge command without any pre-configured scope."
+        },
+        {
           "description": "Enables the desktop_window_set_progress command without any pre-configured scope.",
           "type": "string",
           "const": "allow-desktop-window-set-progress",
@@ -445,6 +457,12 @@
           "type": "string",
           "const": "deny-desktop-capture-set-hidden",
           "markdownDescription": "Denies the desktop_capture_set_hidden command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_clipboard_write_text command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-clipboard-write-text",
+          "markdownDescription": "Denies the desktop_clipboard_write_text command without any pre-configured scope."
         },
         {
           "description": "Denies the desktop_close_to_tray_get command without any pre-configured scope.",
@@ -589,6 +607,12 @@
           "type": "string",
           "const": "deny-desktop-window-set-always-on-top",
           "markdownDescription": "Denies the desktop_window_set_always_on_top command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_window_set_badge command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-window-set-badge",
+          "markdownDescription": "Denies the desktop_window_set_badge command without any pre-configured scope."
         },
         {
           "description": "Denies the desktop_window_set_progress command without any pre-configured scope.",
