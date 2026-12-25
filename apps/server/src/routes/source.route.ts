@@ -4,7 +4,7 @@ import { rateLimitBody } from '../utils/responseHandlers.js';
 import sourceController from '../controllers/source.controller.js';
 import animeMetadataController from '../controllers/animeMetadata.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
-import { requireAdmin } from '../middleware/admin.middleware.js';
+import { requireAdmin, requireWriteIdentity } from '../middleware/admin.middleware.js';
 import {
   sourceMangaQuerySchema,
   sourceSearchQuerySchema,
@@ -169,6 +169,7 @@ const urlKeysRateLimit = rateLimit({
 });
 router.post(
   '/:source_id/keys-from-urls',
+  requireWriteIdentity,
   urlKeysRateLimit,
   validateBody(sourceUrlKeysBodySchema),
   sourceController.keysFromUrls,

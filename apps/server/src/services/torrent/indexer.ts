@@ -7,6 +7,8 @@ import {
   guardedHttpAgent,
   guardedHttpsAgent,
   isDisallowedRedirectHost,
+  loopbackOrPublicHttpAgent,
+  loopbackOrPublicHttpsAgent,
   UnsafeUrlError,
 } from '../../utils/ssrfGuard.js';
 import { getServerUserAgent } from '../../utils/userAgent.js';
@@ -256,6 +258,8 @@ export async function fetchIndexerFeed(
     proxy: false,
     ...(isLocal
       ? {
+          httpAgent: loopbackOrPublicHttpAgent,
+          httpsAgent: loopbackOrPublicHttpsAgent,
           beforeRedirect: (redirectOptions: { hostname?: string; protocol?: string }) => {
             const host = String(redirectOptions.hostname ?? '');
             const proto = String(redirectOptions.protocol ?? '');
@@ -326,6 +330,8 @@ export async function downloadTorrentFile(
     proxy: false,
     ...(isLocal
       ? {
+          httpAgent: loopbackOrPublicHttpAgent,
+          httpsAgent: loopbackOrPublicHttpsAgent,
           beforeRedirect: (redirectOptions: { hostname?: string; protocol?: string }) => {
             const host = String(redirectOptions.hostname ?? '');
             const proto = String(redirectOptions.protocol ?? '');

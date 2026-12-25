@@ -736,7 +736,10 @@ export class DownloadWorker extends EventEmitter {
             download.file_path,
             abortController.signal,
             3,
-            { headers: this.buildPageRequestHeaders(pageUrl, chapter.url, source.base_url) },
+            {
+              headers: this.buildPageRequestHeaders(pageUrl, chapter.url, source.base_url),
+              rootDir: jobDownloadRoot,
+            },
           );
 
           successCount++;
@@ -764,8 +767,7 @@ export class DownloadWorker extends EventEmitter {
 
       if (successCount === 0) throw new UpstreamError('No pages downloaded');
 
-      const downloadDir = downloadService.getDownloadDir();
-      const downloadedPath = path.join(downloadDir, download.file_path);
+      const downloadedPath = path.join(jobDownloadRoot, download.file_path);
       await downloadRepository.updateDownloadProgress(downloadId, {
         downloaded_path: downloadedPath,
         current_page: pages.length,

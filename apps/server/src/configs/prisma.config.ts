@@ -18,7 +18,7 @@ import { loadEnv, resolveDatabaseConfig } from './env.js';
  * server.ts. The connection is derived from DATABASE_URL — the same variable the Prisma
  * CLI uses for migrations — rather than a second, separate set of variables.
  */
-export const BUSY_TIMEOUT_MS = 5000;
+export const BUSY_TIMEOUT_MS = 10000;
 
 // `timeout` becomes each connection's busy timeout. libSQL opens a fresh connection after
 // an interactive transaction, so a pragma run once at startup wouldn't reach those.

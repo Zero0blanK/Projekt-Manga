@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
+import { resolveSharedDataDir } from '../../../configs/env.js';
 
 export interface InstalledVersions {
   server: string;
@@ -31,9 +32,7 @@ let overrideRoot: string | null = null;
 /** Returns the `suwayomi-engine` root directory beside the SQLite database. */
 export function engineRoot(): string {
   if (overrideRoot) return overrideRoot;
-  const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
-  const databaseDir = path.dirname(path.resolve(databaseUrl.slice('file:'.length)));
-  return path.join(databaseDir, 'suwayomi-engine');
+  return path.join(resolveSharedDataDir(), 'suwayomi-engine');
 }
 
 /** Overrides the engine root directory (intended for tests). */

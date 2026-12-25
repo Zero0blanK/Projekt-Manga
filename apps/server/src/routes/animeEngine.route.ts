@@ -16,10 +16,13 @@ import {
   cancelAnimeEngineInstall,
   checkAnimeEngineUpdates,
   installAnimeEngine,
+  installAnimeEngineSolver,
   removeAnimeEngine,
   setAnimeEngineSettings,
   startAnimeEngine,
   stopAnimeEngine,
+  testAnimeEngineSolver,
+  uninstallAnimeEngineSolver,
   updateAnimeEngine,
 } from '../services/animeEngine/managed.js';
 
@@ -31,12 +34,40 @@ import {
 const router = express.Router();
 router.use(requireAdmin);
 
+const solverPatchSchema = z
+  .object({
+    provider: z.enum(['off', 'flaresolverr', 'byparr']).optional(),
+    flare_solverr_mode: z.enum(['managed', 'external']).optional(),
+    flare_solverr_url: z.string().trim().max(512).optional(),
+    byparr_url: z.string().trim().max(512).optional(),
+    timeout_secs: z.number().int().min(15).max(300).optional(),
+    as_response_fallback: z.boolean().optional(),
+  })
+  .strict();
+
 const settingsSchema = z
-  .object({ start_with_server: z.boolean().optional(), auto_update: z.boolean().optional() })
+  .object({
+    start_with_server: z.boolean().optional(),
+    auto_update: z.boolean().optional(),
+    solver: solverPatchSchema.optional(),
+  })
   .strict()
-  .refine((body) => body.start_with_server !== undefined || body.auto_update !== undefined, {
-    message: 'Nothing to change',
-  });
+  .refine(
+    (body) =>
+      body.start_with_server !== undefined ||
+      body.auto_update !== undefined ||
+      body.solver !== undefined,
+    {
+      message: 'Nothing to change',
+    },
+  );
+
+const solverTestSchema = z
+  .object({
+    provider: z.enum(['off', 'flaresolverr', 'byparr']).optional(),
+    url: z.string().trim().max(512).optional(),
+  })
+  .strict();
 
 type Handler = (req: Request, res: Response) => Promise<unknown>;
 const handle =
@@ -145,11 +176,74 @@ router.put(
   validateBody(settingsSchema),
   handle(async (req, res) => {
     const body = req.validated as z.infer<typeof settingsSchema>;
-    await setAnimeEngineSettings({
-      startWithServer: body.start_with_server,
-      autoUpdate: body.auto_update,
-    });
-    return sendStatus(res, 200, 'Anime engine settings saved');
+    try {
+      await setAnimeEngineSettings({
+        startWithServer: body.start_with_server,
+        autoUpdate: body.auto_update,
+        solver: body.solver,
+      });
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new DuplicateResourceError(error.message);
+      }
+      if (error instanceof Error) {
+        throw new ValidationError(error.message);
+      }
+      throw error;
+    }
+    return sendStatus(res, 200, 'ProMa-Engines settings saved');
+  }),
+);
+
+router.post(
+  '/solver/install',
+  handle(async (_req, res) => {
+    try {
+      installAnimeEngineSolver();
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new DuplicateResourceError(error.message);
+      }
+      throw error;
+    }
+    return sendStatus(res, 202, 'Downloading FlareSolverr');
+  }),
+);
+
+router.post(
+  '/solver',
+  handle(async (_req, res) => {
+    try {
+      installAnimeEngineSolver();
+    } catch (error) {
+      if (error instanceof EngineDownloadError) {
+        throw new DuplicateResourceError(error.message);
+      }
+      throw error;
+    }
+    return sendStatus(res, 202, 'Downloading FlareSolverr');
+  }),
+);
+
+router.delete(
+  '/solver',
+  handle(async (_req, res) => {
+    await uninstallAnimeEngineSolver();
+    return sendStatus(res, 200, 'FlareSolverr removed');
+  }),
+);
+
+router.post(
+  '/solver/test',
+  validateBody(solverTestSchema),
+  handle(async (req, res) => {
+    const body = req.validated as z.infer<typeof solverTestSchema>;
+    try {
+      const result = await testAnimeEngineSolver(body);
+      return HTTPSuccessResponse(res, 200, 'Solver connection verified', result);
+    } catch (error) {
+      throw new UpstreamError(error instanceof Error ? error.message : String(error));
+    }
   }),
 );
 

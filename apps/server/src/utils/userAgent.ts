@@ -131,6 +131,7 @@ async function fetchLatestUserAgentFromWebsite(): Promise<string | null> {
       'Cache-Control': 'no-cache',
       Pragma: 'no-cache',
     },
+    signal: AbortSignal.timeout(10_000),
   });
 
   if (!response.ok) {

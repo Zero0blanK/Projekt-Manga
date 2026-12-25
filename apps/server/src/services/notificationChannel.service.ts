@@ -226,6 +226,7 @@ async function sendTo(
     );
     const response = await deliver(url, init);
     if (!response.ok) error = `HTTP ${response.status}`;
+    await response.body?.cancel().catch(() => undefined);
   } catch (cause) {
     error = safeError(cause);
   }
@@ -237,12 +238,23 @@ async function sendTo(
 }
 
 const lastAlert = new Map<string, number>();
+const MAX_ALERT_ENTRIES = 2000;
 
 /** One update's findings to every enabled channel of this identity, at most once per
  * ALERT_INTERVAL_MS. Returns how many channels took it. */
 const alert = async (body: ChapterAlertBody, user_id: string | null) => {
   const owner = user_id ?? 'anonymous';
   const now = Date.now();
+  if (lastAlert.size >= MAX_ALERT_ENTRIES) {
+    for (const [key, ts] of lastAlert) {
+      if (now - ts >= ALERT_INTERVAL_MS) lastAlert.delete(key);
+    }
+    while (lastAlert.size >= MAX_ALERT_ENTRIES) {
+      const oldest = lastAlert.keys().next().value;
+      if (oldest === undefined) break;
+      lastAlert.delete(oldest);
+    }
+  }
   if (now - (lastAlert.get(owner) ?? 0) < ALERT_INTERVAL_MS) return { sent: 0, skipped: true };
   lastAlert.set(owner, now);
   const rows = await notificationChannelRepository.listEnabled(user_id);

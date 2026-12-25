@@ -6,6 +6,7 @@ import path from 'path';
 import { randomUUID } from 'node:crypto';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { resolveSharedDataDir } from '../configs/env.js';
 import downloadRepository from '../repositories/download.repository.js';
 import chapterRepository from '../repositories/chapter.repository.js';
 import mangaRepository from '../repositories/manga.repository.js';
@@ -102,10 +103,9 @@ class DownloadService {
   }
 
   constructor() {
-    const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
-    const databaseFile = path.resolve(databaseUrl.slice('file:'.length));
-    this.storageConfigPath = path.join(path.dirname(databaseFile), 'download-storage.json');
-    this.folderConfigPath = path.join(path.dirname(databaseFile), 'download-folder.json');
+    const dataDir = resolveSharedDataDir();
+    this.storageConfigPath = path.join(dataDir, 'download-storage.json');
+    this.folderConfigPath = path.join(dataDir, 'download-folder.json');
     if (process.env.NODE_ENV !== 'test') this.loadSavedDownloadDir();
     this.ensureDownloadDir();
     if (process.env.NODE_ENV !== 'test') {
@@ -133,7 +133,7 @@ class DownloadService {
     this.pathPolicy = new DownloadPathPolicy(
       process.env.NODE_ENV === 'test'
         ? path.join(os.tmpdir(), `projektmanga-test-download-roots-${process.pid}.json`)
-        : path.join(path.dirname(databaseFile), 'download-roots.json'),
+        : path.join(dataDir, 'download-roots.json'),
       [this.downloadDir, DownloadService.resolveDefaultDownloadDir()].filter((dir) =>
         fs.existsSync(dir),
       ),
@@ -185,14 +185,18 @@ class DownloadService {
     return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
   }
 
-  // Guard against path traversal outside the active download directory.
-  private resolveWithinDownloadDir(...segments: string[]): string {
-    const root = path.resolve(this.downloadDir);
+  // Guard against path traversal outside the active download directory (or explicit job root).
+  private resolveWithinRoot(rootDir: string, ...segments: string[]): string {
+    const root = path.resolve(rootDir);
     const resolved = path.resolve(root, ...segments);
     if (!this.isPathInside(root, resolved)) {
       throw new ValidationError('Resolved path escapes the download directory');
     }
     return resolved;
+  }
+
+  private resolveWithinDownloadDir(...segments: string[]): string {
+    return this.resolveWithinRoot(this.downloadDir, ...segments);
   }
 
   setDownloadDir(dir: string) {
@@ -317,17 +321,21 @@ class DownloadService {
     stagedFile: string,
     stagedSize: number,
     extension: string,
+    rootDir?: string,
   ): Promise<void> {
     await this.withStorageWriteLock(async () => {
-      const directory = this.resolveWithinDownloadDir(filePathDir);
+      const targetRoot = rootDir ? path.resolve(rootDir) : this.downloadDir;
+      const directory = this.resolveWithinRoot(targetRoot, filePathDir);
       await fsp.mkdir(directory, { recursive: true });
-      const pageFile = this.resolveWithinDownloadDir(
+      const pageFile = this.resolveWithinRoot(
+        targetRoot,
         filePathDir,
         pageFilename(pageNumber, extension),
       );
       const priorFiles = await Promise.all(
         Object.values(pageExtensionByType).map(async (ext) => {
-          const candidate = this.resolveWithinDownloadDir(
+          const candidate = this.resolveWithinRoot(
+            targetRoot,
             filePathDir,
             pageFilename(pageNumber, ext),
           );
@@ -512,6 +520,7 @@ class DownloadService {
     filePathDir: string,
     signal: AbortSignal,
     maxRetries: number,
+    rootDir?: string,
   ): Promise<void> {
     let lastError: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
@@ -527,6 +536,7 @@ class DownloadService {
             stagedFile,
             image.bytes.length,
             pageExtensionByType[image.contentType],
+            rootDir,
           );
         } finally {
           await fsp.rm(stagedFile, { force: true });
@@ -550,10 +560,18 @@ class DownloadService {
     maxRetries: number = 3,
     requestOptions?: {
       headers?: Record<string, string>;
+      rootDir?: string;
     },
   ): Promise<void> {
     if (isSuwayomiImageUrl(pageUrl)) {
-      return this.downloadSuwayomiPage(pageUrl, pageNumber, filePathDir, signal, maxRetries);
+      return this.downloadSuwayomiPage(
+        pageUrl,
+        pageNumber,
+        filePathDir,
+        signal,
+        maxRetries,
+        requestOptions?.rootDir,
+      );
     }
     let lastError: Error | null = null;
     const urlCandidates = this.buildDownloadUrlCandidates(pageUrl);
@@ -619,6 +637,7 @@ class DownloadService {
               stagedFile,
               pageBytes,
               pageExtensionByType[imageType],
+              requestOptions?.rootDir,
             );
           } finally {
             await fsp.rm(stagedFile, { force: true });

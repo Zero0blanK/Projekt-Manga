@@ -43,11 +43,11 @@ const owner = (req: Request) => req.user?.id ?? null;
 const anonymousNeedsAdmin = (req: Request, res: Response, next: NextFunction) =>
   req.user ? next() : requireAdmin(req, res, next);
 const run =
-  (work: (req: Request) => Promise<unknown>) =>
+  (work: (req: Request, res: Response) => Promise<unknown>) =>
   async (req: Request, res: Response, next: NextFunction) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
-      return HTTPSuccessResponse(res, 200, 'OK', await work(req));
+      return HTTPSuccessResponse(res, 200, 'OK', await work(req, res));
     } catch (error) {
       return next(error);
     }
@@ -60,6 +60,7 @@ router.get(
 
 router.get(
   '/settings',
+  anonymousNeedsAdmin,
   run((req) => translationSettings.get(owner(req))),
 );
 router.put(
@@ -109,6 +110,7 @@ router.delete(
  */
 router.get(
   '/saved',
+  anonymousNeedsAdmin,
   validateQuery(savedTranslationsQuerySchema),
   run(async (req) => {
     const { scope, target } = req.validated as SavedTranslationsQuery;
@@ -117,6 +119,7 @@ router.get(
 );
 router.get(
   '/saved/count',
+  anonymousNeedsAdmin,
   run(async (req) => ({ count: await pageTranslations.count(owner(req)) })),
 );
 router.put(
@@ -154,21 +157,22 @@ router.delete(
  */
 router.post(
   '/page',
+  anonymousNeedsAdmin,
   validateBody(translatePageBodySchema),
-  run(async (req) => {
+  run(async (req, res) => {
     const identity = req.user?.id ?? `ip:${req.ip ?? 'unknown'}`;
     checkReadRate(identity);
     const { image } = req.validated as TranslatePageBody;
     const [page] = decodeImages([image]);
     const controller = new AbortController();
     const onClose = () => {
-      if (!req.complete || !req.res?.writableEnded) controller.abort();
+      if (!res.writableFinished) controller.abort();
     };
-    req.on('close', onClose);
+    res.once('close', onClose);
     try {
       return { regions: await localTranslation.readPage(page, controller.signal) };
     } finally {
-      req.off('close', onClose);
+      res.off('close', onClose);
     }
   }),
 );
@@ -176,26 +180,28 @@ router.post(
 /** The Japanese in one page's speech bubbles, read by this server's manga-ocr. */
 router.post(
   '/read',
+  anonymousNeedsAdmin,
   validateBody(translateReadBodySchema),
-  run(async (req) => {
+  run(async (req, res) => {
     const identity = req.user?.id ?? `ip:${req.ip ?? 'unknown'}`;
     checkReadRate(identity);
     const { images } = req.validated as TranslateReadBody;
     const controller = new AbortController();
     const onClose = () => {
-      if (!req.complete || !req.res?.writableEnded) controller.abort();
+      if (!res.writableFinished) controller.abort();
     };
-    req.on('close', onClose);
+    res.once('close', onClose);
     try {
       return { texts: await localTranslation.read(decodeImages(images), controller.signal) };
     } finally {
-      req.off('close', onClose);
+      res.off('close', onClose);
     }
   }),
 );
 
 router.post(
   '/',
+  anonymousNeedsAdmin,
   validateBody(translateBodySchema),
   async (req: Request, res: Response, next: NextFunction) => {
     try {

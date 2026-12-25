@@ -1,6 +1,14 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { Source } from '@projekt-manga/types';
 import { absoluteSuwayomiUrl, suwayomiGraphqlWithRepo } from './client.js';
-import { onSuwayomiSettingsChange, readSuwayomiConnection } from './settings.js';
+import { engineRoot } from './engine/layout.js';
+import {
+  getSuwayomiSettings,
+  isBuiltInEngineStandby,
+  onSuwayomiSettingsChange,
+  readSuwayomiConnection,
+} from './settings.js';
 import { createSuwayomiSource, SUWAYOMI_PREFIX, type SuwayomiSourceInfo } from './source.js';
 
 /**
@@ -14,6 +22,32 @@ import { createSuwayomiSource, SUWAYOMI_PREFIX, type SuwayomiSourceInfo } from '
 
 const LIST_TTL_MS = 60_000;
 const FAILED_LIST_TTL_MS = 15_000;
+const CACHED_SOURCES_FILE = 'cached-sources.json';
+
+function cachedSourcesPath(): string {
+  return path.join(engineRoot(), CACHED_SOURCES_FILE);
+}
+
+async function readStandbySourceInfos(): Promise<SuwayomiSourceInfo[]> {
+  try {
+    const raw = await fs.readFile(cachedSourcesPath(), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(isInfo) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStandbySourceInfos(infos: SuwayomiSourceInfo[]): void {
+  if (getSuwayomiSettings()?.mode !== 'built-in') return;
+  const filePath = cachedSourcesPath();
+  const temp = `${filePath}.${process.pid}.tmp`;
+  void fs
+    .mkdir(path.dirname(filePath), { recursive: true })
+    .then(() => fs.writeFile(temp, JSON.stringify(infos, null, 2), 'utf8'))
+    .then(() => fs.rename(temp, filePath))
+    .catch(() => undefined);
+}
 
 /**
  * The sources, and with them the repository each one's extension came from. A source can't
@@ -110,6 +144,7 @@ async function listInfos(): Promise<SuwayomiSourceInfo[]> {
   pending ??= fetchSuwayomiSourceInfos()
     .then((infos) => {
       listing = { at: Date.now(), ttl: LIST_TTL_MS, infos };
+      writeStandbySourceInfos(infos);
       return infos;
     })
     .catch((error: unknown) => {
@@ -140,7 +175,19 @@ export async function getSuwayomiSources(): Promise<Source[]> {
 
 export async function getSuwayomiSourceSummaries(): Promise<SuwayomiSourceSummary[]> {
   const connection = readSuwayomiConnection();
-  if (!connection) return [];
+  if (!connection) {
+    if (!isBuiltInEngineStandby()) return [];
+    return (await readStandbySourceInfos()).map((info) => ({
+      id: `${SUWAYOMI_PREFIX}${info.id}`,
+      name: info.name,
+      lang: info.lang,
+      base_url: info.baseUrl ?? '',
+      isNSFW: info.isNsfw,
+      provider: 'suwayomi' as const,
+      icon_url: null,
+      repo: info.repo ?? null,
+    }));
+  }
   return (await listInfos()).map((info) => ({
     id: `${SUWAYOMI_PREFIX}${info.id}`,
     name: info.name,
@@ -154,12 +201,30 @@ export async function getSuwayomiSourceSummaries(): Promise<SuwayomiSourceSummar
 }
 
 /** The Suwayomi source with this id, or undefined when it isn't one or Suwayomi isn't
- * connected. A source missing from a failed listing still resolves, so its calls report
- * the real reason. */
+ * connected. A standby built-in engine resolves from its cached source list without waking
+ * the JVM (actual GraphQL/image calls wake it on demand). */
 export async function getSuwayomiSource(id: string): Promise<Source | undefined> {
-  if (!isSuwayomiSourceId(id) || !readSuwayomiConnection()) return undefined;
+  if (!isSuwayomiSourceId(id)) return undefined;
   const rawId = id.slice(SUWAYOMI_PREFIX.length);
   if (!/^-?\d{1,20}$/.test(rawId)) return undefined;
+  if (!readSuwayomiConnection()) {
+    if (!isBuiltInEngineStandby()) return undefined;
+    const standbyInfo = (await readStandbySourceInfos()).find(
+      (candidate) => candidate.id === rawId,
+    );
+    if (standbyInfo) return sourceFor(standbyInfo);
+    const known = sources.get(id);
+    if (known) return known.source;
+    return sourceFor({
+      id: rawId,
+      name: 'Suwayomi source',
+      lang: '',
+      iconUrl: null,
+      isNsfw: false,
+      supportsLatest: false,
+      baseUrl: null,
+    });
+  }
   const info = (await listInfos()).find((candidate) => candidate.id === rawId);
   if (info) return sourceFor(info);
   const known = sources.get(id);

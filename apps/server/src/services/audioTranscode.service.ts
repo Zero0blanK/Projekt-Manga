@@ -409,9 +409,21 @@ export async function transcodeStreamAudioToMp4Opus(
     releaseTranscodeSlot();
   };
 
+  const STREAM_INACTIVITY_MS = 60_000;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => cleanup(), STREAM_INACTIVITY_MS);
+    idleTimer.unref?.();
+  };
+
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     input.unpipe(stdin);
@@ -424,6 +436,9 @@ export async function transcodeStreamAudioToMp4Opus(
   const onAbort = () => cleanup();
   signal?.addEventListener('abort', onAbort, { once: true });
 
+  stdout.on('data', resetIdle);
+  resetIdle();
+
   stdin.on('error', () => {
     // Ignore EPIPE if ffmpeg closes stdin early.
   });
@@ -432,6 +447,10 @@ export async function transcodeStreamAudioToMp4Opus(
   });
   child.once('error', () => cleanup());
   child.once('close', () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });
@@ -503,9 +522,21 @@ export async function transcodeFileAudioToMp4Opus(
     releaseTranscodeSlot();
   };
 
+  const FILE_INACTIVITY_MS = 60_000;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  const resetIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => cleanup(), FILE_INACTIVITY_MS);
+    idleTimer.unref?.();
+  };
+
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
     if (!stdout.destroyed) stdout.destroy();
@@ -515,8 +546,15 @@ export async function transcodeFileAudioToMp4Opus(
   const onAbort = () => cleanup();
   signal?.addEventListener('abort', onAbort, { once: true });
 
+  stdout.on('data', resetIdle);
+  resetIdle();
+
   child.once('error', () => cleanup());
   child.once('close', () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
     releaseSlotOnce();
     signal?.removeEventListener('abort', onAbort);
   });

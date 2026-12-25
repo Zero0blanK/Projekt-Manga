@@ -35,6 +35,7 @@ const run =
 
 router.get(
   '/',
+  anonymousNeedsAdmin,
   run((req) => notificationChannelService.list(owner(req))),
 );
 router.post(

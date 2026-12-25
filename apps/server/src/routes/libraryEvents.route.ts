@@ -21,7 +21,7 @@ import { HTTPErrorResponse } from '../utils/responseHandlers.js';
  */
 
 const MAX_STREAMS = 50;
-const streams = new Set<Response>();
+const streamClosers = new Set<() => void>();
 const perClient = new StreamLimiter();
 
 /** Whose library a request reads and writes: its account, or the anonymous one. */
@@ -46,7 +46,7 @@ export function announceLibraryWrites(req: Request, res: Response, next: NextFun
 const router = Router();
 
 router.get('/stream', (req: Request, res: Response) => {
-  if (streams.size >= MAX_STREAMS || !perClient.acquire(req.ip)) {
+  if (streamClosers.size >= MAX_STREAMS || !perClient.acquire(req.ip)) {
     HTTPErrorResponse(res, 503, 'Too many open library streams');
     return;
   }
@@ -59,45 +59,91 @@ router.get('/stream', (req: Request, res: Response) => {
     Connection: 'keep-alive',
   });
   res.flushHeaders();
-  res.write('event: connected\ndata: {}\n\n');
-  streams.add(res);
 
   // Several writes in a burst (a bulk mark-read) become one refetch.
   let pending: NodeJS.Timeout | null = null;
   let pendingScope: LibraryChangeScope = 'progress';
-  const stopListening = onLibraryChange((changed, scope) => {
+  let enginePending: NodeJS.Timeout | null = null;
+  let cleaned = false;
+
+  let stopListening = () => {};
+  let stopEngine = () => {};
+  let heartbeat: ReturnType<typeof setInterval> | null = null;
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (heartbeat) {
+      clearInterval(heartbeat);
+      heartbeat = null;
+    }
+    if (pending) {
+      clearTimeout(pending);
+      pending = null;
+    }
+    if (enginePending) {
+      clearTimeout(enginePending);
+      enginePending = null;
+    }
+    stopListening();
+    stopEngine();
+    streamClosers.delete(closeStream);
+    perClient.release(req.ip);
+  };
+
+  const closeStream = () => {
+    cleanup();
+    if (!res.writableEnded && !res.destroyed) {
+      try {
+        res.end();
+      } catch {
+        // Socket already closed.
+      }
+    }
+  };
+
+  const safeWrite = (chunk: string) => {
+    if (cleaned || res.writableEnded || res.destroyed) {
+      cleanup();
+      return;
+    }
+    try {
+      res.write(chunk);
+    } catch {
+      cleanup();
+    }
+  };
+
+  streamClosers.add(closeStream);
+  safeWrite('event: connected\ndata: {}\n\n');
+
+  stopListening = onLibraryChange((changed, scope) => {
     if (changed !== owner && changed !== EVERYONE) return;
     if (scope === 'library') pendingScope = 'library';
     pending ??= setTimeout(() => {
       pending = null;
-      res.write(`event: change\ndata: ${JSON.stringify({ scope: pendingScope })}\n\n`);
+      const scopeToSend = pendingScope;
       pendingScope = 'progress';
+      safeWrite(`event: change\ndata: ${JSON.stringify({ scope: scopeToSend })}\n\n`);
     }, 300);
   });
   // The extension engine's status, at most four times a second while a download runs.
-  let enginePending: NodeJS.Timeout | null = null;
-  const stopEngine = onEngineChange(() => {
+  stopEngine = onEngineChange(() => {
     enginePending ??= setTimeout(() => {
       enginePending = null;
-      res.write('event: engine\ndata: {}\n\n');
+      safeWrite('event: engine\ndata: {}\n\n');
     }, 250);
   });
-  const heartbeat = setInterval(() => res.write(': heartbeat\n\n'), 15_000);
+  heartbeat = setInterval(() => safeWrite(': heartbeat\n\n'), 15_000);
+  heartbeat.unref?.();
 
-  req.on('close', () => {
-    clearInterval(heartbeat);
-    if (pending) clearTimeout(pending);
-    if (enginePending) clearTimeout(enginePending);
-    stopListening();
-    stopEngine();
-    streams.delete(res);
-    perClient.release(req.ip);
-  });
+  res.once('close', cleanup);
+  res.once('error', cleanup);
 });
 
 export function closeAllLibraryEventStreams(): void {
-  for (const stream of streams) stream.end();
-  streams.clear();
+  for (const close of [...streamClosers]) close();
+  streamClosers.clear();
 }
 
 export default router;

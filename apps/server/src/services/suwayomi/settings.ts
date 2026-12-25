@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { suwayomiServerUrlSchema, type SuwayomiSettingsBody } from '@projekt-manga/schemas';
+import { resolveSharedDataDir } from '../../configs/env.js';
 import { decryptToken, encryptToken } from '../../utils/tokenCrypto.js';
 
 /**
@@ -54,8 +56,7 @@ let cached: StoredSettings | null | undefined;
 
 function settingsFile(): string {
   if (overrideFile) return overrideFile;
-  const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
-  return path.join(path.dirname(path.resolve(databaseUrl.slice('file:'.length))), 'suwayomi.json');
+  return path.join(resolveSharedDataDir(), 'suwayomi.json');
 }
 
 export function normalizeBaseUrl(raw: string): string {
@@ -137,9 +138,14 @@ async function writeStored(next: StoredSettings | null): Promise<void> {
   } else {
     await fsp.mkdir(path.dirname(file), { recursive: true });
     // Written whole and renamed into place, so a crash never leaves a half-written file.
-    const temporary = `${file}.${process.pid}.tmp`;
-    await fsp.writeFile(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
-    await fsp.rename(temporary, file);
+    const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+    try {
+      await fsp.writeFile(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
+      await fsp.rename(temporary, file);
+    } catch (error) {
+      await fsp.rm(temporary, { force: true }).catch(() => undefined);
+      throw error;
+    }
   }
   cached = next;
   for (const listener of listeners) listener();
@@ -193,10 +199,28 @@ export function notifySuwayomiConnectionChange(): void {
 }
 
 let builtInConnection: () => SuwayomiConnection | null = () => null;
+let builtInWake: () => Promise<SuwayomiConnection | null> = async () => builtInConnection();
+let builtInTouch: () => void = () => undefined;
+let builtInStandbyCheck: () => boolean = () => false;
 
 /** The engine registers how to reach it while it runs (engine/index.ts). */
 export function setBuiltInConnectionProvider(provider: () => SuwayomiConnection | null): void {
   builtInConnection = provider;
+}
+
+/** Registers lazy wake, activity touch, and standby inspection for the built-in engine. */
+export function setBuiltInLifecycleProviders(providers: {
+  wake: () => Promise<SuwayomiConnection | null>;
+  touch: () => void;
+  isStandby: () => boolean;
+}): void {
+  builtInWake = providers.wake;
+  builtInTouch = providers.touch;
+  builtInStandbyCheck = providers.isStandby;
+}
+
+export function isBuiltInEngineStandby(): boolean {
+  return readStored()?.mode === 'built-in' && builtInStandbyCheck();
 }
 
 export async function removeSuwayomiSettings(): Promise<void> {
@@ -214,6 +238,20 @@ export function readSuwayomiConnection(): SuwayomiConnection | null {
       ? `Basic ${Buffer.from(`${stored.username}:${password}`, 'utf8').toString('base64')}`
       : undefined;
   return { baseUrl: stored.url, ...(authorization ? { authorization } : {}) };
+}
+
+/** Like `readSuwayomiConnection`, waking a standby built-in engine and resetting its idle timer. */
+export async function ensureSuwayomiConnection(): Promise<SuwayomiConnection | null> {
+  const stored = readStored();
+  if (stored?.mode === 'built-in') {
+    const live = builtInConnection();
+    if (live) {
+      builtInTouch();
+      return live;
+    }
+    return builtInWake();
+  }
+  return readSuwayomiConnection();
 }
 
 /** Test seam: points the store at a temp file and drops the in-memory copy. */

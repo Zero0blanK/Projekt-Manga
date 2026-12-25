@@ -34,7 +34,23 @@ export function setClearanceLookup(next: Lookup): void {
 /** When the engine last asked about each site, by host. */
 const asked = new Map<string, number>();
 const ASKED_WINDOW_MS = 3 * 60_000;
+const MAX_ASKED_ENTRIES = 500;
 const MAX_BODY_BYTES = 1024 * 1024;
+
+function recordAskedHost(host: string): void {
+  const now = Date.now();
+  if (asked.size >= MAX_ASKED_ENTRIES) {
+    for (const [k, at] of asked) {
+      if (now - at >= ASKED_WINDOW_MS) asked.delete(k);
+    }
+    while (asked.size >= MAX_ASKED_ENTRIES) {
+      const oldest = asked.keys().next().value;
+      if (oldest === undefined) break;
+      asked.delete(oldest);
+    }
+  }
+  asked.set(host, now);
+}
 
 /**
  * Whether the engine asked for this site's clearance in the last few minutes: then a
@@ -117,7 +133,7 @@ export class ClearanceServer {
             url = String(
               (JSON.parse(Buffer.concat(chunks).toString('utf8')) as { url?: unknown }).url,
             );
-            asked.set(new URL(url).hostname, Date.now());
+            recordAskedHost(new URL(url).hostname);
           } catch {
             send(response, 400, { status: 'error', message: 'Not a FlareSolverr request' });
             return;

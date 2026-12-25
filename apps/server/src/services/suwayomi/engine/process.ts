@@ -77,7 +77,10 @@ export async function engineAnswers(connection: EngineConnection): Promise<boole
       body: JSON.stringify({ query: '{ aboutServer { name version } }' }),
       signal: AbortSignal.timeout(5_000),
     });
-    if (!response.ok) return false;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return false;
+    }
     const body = (await response.json()) as { data?: { aboutServer?: unknown } };
     return Boolean(body.data?.aboutServer);
   } catch {
@@ -86,6 +89,13 @@ export async function engineAnswers(connection: EngineConnection): Promise<boole
 }
 
 export type CommandLineReader = (pid: number) => Promise<string | null>;
+
+export interface ProcessEntry {
+  pid: number;
+  executablePath: string;
+}
+
+export type ProcessListReader = () => Promise<ProcessEntry[]>;
 
 const readCommandLine: CommandLineReader = (pid) =>
   new Promise((resolve) => {
@@ -113,6 +123,17 @@ const readCommandLine: CommandLineReader = (pid) =>
     );
   });
 
+let defaultCommandLineReader: CommandLineReader = readCommandLine;
+let defaultProcessListReader: ProcessListReader | null = null;
+
+/** Overrides OS process-inspection readers for tests. */
+export function setProcessInspectionForTests(
+  options: { readCommandLine?: CommandLineReader; listProcesses?: ProcessListReader } | null,
+): void {
+  defaultCommandLineReader = options?.readCommandLine ?? readCommandLine;
+  defaultProcessListReader = options?.listProcesses ?? null;
+}
+
 function isAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -130,7 +151,7 @@ interface PidFile {
 
 /** Stops a stale engine process whose command line matches this engine's jar and dataDir. */
 export function stopStaleEngine(
-  read: CommandLineReader = readCommandLine,
+  read: CommandLineReader = defaultCommandLineReader,
 ): Promise<'none' | 'stopped' | 'not-ours'> {
   return stopStale(enginePaths.pidFile(), (stale) => [stale.jar, stale.dataDir], read);
 }
@@ -138,7 +159,7 @@ export function stopStaleEngine(
 async function stopStale(
   pidFile: string,
   markersOf: (stale: Record<string, unknown>) => unknown[],
-  read: CommandLineReader = readCommandLine,
+  read: CommandLineReader = defaultCommandLineReader,
 ): Promise<'none' | 'stopped' | 'not-ours'> {
   let stale: Record<string, unknown> & { pid: number };
   try {
@@ -180,8 +201,22 @@ function killTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL', sync = fal
     // Windows has no graceful signal for console Java processes; kill the entire tree.
     const args = ['/PID', String(pid), '/T', '/F'];
     try {
-      if (sync) spawnSync('taskkill.exe', args, { windowsHide: true, timeout: 5_000 });
-      else execFile('taskkill.exe', args, { windowsHide: true }, () => undefined);
+      if (sync) {
+        const result = spawnSync('taskkill.exe', args, { windowsHide: true, timeout: 5_000 });
+        if (
+          (result.error || result.status !== 0) &&
+          child.exitCode === null &&
+          child.signalCode === null
+        ) {
+          child.kill('SIGKILL');
+        }
+      } else {
+        execFile('taskkill.exe', args, { windowsHide: true, timeout: 5_000 }, (error) => {
+          if (error && child.exitCode === null && child.signalCode === null) {
+            child.kill('SIGKILL');
+          }
+        });
+      }
     } catch {
       child.kill('SIGKILL');
     }
@@ -194,9 +229,18 @@ function killTree(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL', sync = fal
   }
 }
 
-async function processesUnder(dir: string): Promise<number[]> {
+async function processesUnder(
+  dir: string,
+  listProcesses: ProcessListReader | null = defaultProcessListReader,
+): Promise<number[]> {
   const root = path.resolve(dir).toLowerCase() + path.sep;
   const inside = (exe: string) => path.resolve(exe).toLowerCase().startsWith(root);
+  if (listProcesses) {
+    const entries = await listProcesses();
+    return entries
+      .filter((entry) => entry.executablePath && inside(entry.executablePath))
+      .map((entry) => entry.pid);
+  }
   if (process.platform === 'linux') {
     const pids: number[] = [];
     for (const name of await fsp.readdir('/proc').catch(() => [] as string[])) {
@@ -231,8 +275,10 @@ async function processesUnder(dir: string): Promise<number[]> {
 }
 
 /** Kills orphaned FlareSolverr/Chromium processes running from FlareSolverr's directory. */
-export async function stopFlareSolverrLeftovers(): Promise<number> {
-  const pids = (await processesUnder(enginePaths.flareSolverrRoot())).filter(
+export async function stopFlareSolverrLeftovers(
+  listProcesses: ProcessListReader | null = defaultProcessListReader,
+): Promise<number> {
+  const pids = (await processesUnder(enginePaths.flareSolverrRoot(), listProcesses)).filter(
     (pid) => pid !== process.pid,
   );
   for (const pid of pids) {
@@ -457,6 +503,13 @@ class FlareSolverrProcess {
   }
 }
 
+const DEFAULT_ENGINE_IDLE_MS = 10 * 60_000;
+
+function engineIdleTimeoutMs(): number {
+  const raw = Number(process.env.PROJEKT_MANGA_ENGINE_IDLE_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_ENGINE_IDLE_MS;
+}
+
 class EngineProcess {
   private child: ChildProcess | null = null;
   private readonly flareSolverr = new FlareSolverrProcess(() => this.notify());
@@ -468,6 +521,8 @@ class EngineProcess {
   private crashes = 0;
   private readyAt: number | null = null;
   private restartTimer: NodeJS.Timeout | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private standby = false;
   private starting: Promise<void> | null = null;
   private log = new EngineLog();
   private readonly listeners = new Set<() => void>();
@@ -483,6 +538,34 @@ class EngineProcess {
 
   currentConnection(): EngineConnection | null {
     return this.state === 'running' ? this.connection : null;
+  }
+
+  isStandby(): boolean {
+    return this.standby && this.state === 'stopped';
+  }
+
+  enterStandby(): void {
+    this.standby = true;
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  touchActivity(): void {
+    this.clearIdleTimer();
+    const idleMs = engineIdleTimeoutMs();
+    if (idleMs <= 0 || this.state !== 'running') return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (this.state !== 'running') return;
+      console.log('[Engine] Idle timeout reached; putting built-in engine to sleep to save RAM');
+      void this.stop({ enterStandby: true });
+    }, idleMs);
+    this.idleTimer.unref();
   }
 
   onChange(listener: () => void): () => void {
@@ -528,7 +611,9 @@ class EngineProcess {
       await stopStaleEngine();
       await this.spawnAndWait(record);
       this.readyAt = Date.now();
+      this.standby = false;
       this.set('running');
+      this.touchActivity();
       if (record.unverified) await confirmUpdate();
     } catch (error) {
       this.kill();
@@ -581,7 +666,13 @@ class EngineProcess {
       flareSolverrUrl,
     });
     const javaArgs = [
+      '-Xms32m',
       `-Xmx${record.memoryMb}m`,
+      '-XX:+UseZGC',
+      '-XX:+ZGenerational',
+      '-XX:+ZUncommit',
+      '-XX:ZUncommitDelay=30',
+      '-XX:MaxMetaspaceSize=128m',
       `-D${ROOT_DIR_PROPERTY}=${dataDir}`,
       '-Djava.awt.headless=true',
       '-jar',
@@ -632,6 +723,7 @@ class EngineProcess {
 
   private onExit(child: ChildProcess, code: number | null, signal: string | null): void {
     if (child !== this.child) return;
+    this.clearIdleTimer();
     this.child = null;
     void fsp.rm(enginePaths.pidFile(), { force: true });
     if (this.stopping || this.state !== 'running') return;
@@ -642,6 +734,7 @@ class EngineProcess {
   }
 
   private kill(): void {
+    this.clearIdleTimer();
     const child = this.child;
     this.child = null;
     this.connection = null;
@@ -651,8 +744,10 @@ class EngineProcess {
     void this.clearance.stop();
   }
 
-  async stop(): Promise<void> {
+  async stop(options?: { enterStandby?: boolean }): Promise<void> {
     this.stopping = true;
+    this.standby = Boolean(options?.enterStandby);
+    this.clearIdleTimer();
     if (this.restartTimer) clearTimeout(this.restartTimer);
     this.restartTimer = null;
     await this.starting?.catch(() => undefined);
@@ -681,6 +776,8 @@ class EngineProcess {
 
   killNow(): void {
     this.stopping = true;
+    this.standby = false;
+    this.clearIdleTimer();
     if (this.child && this.child.exitCode === null) killTree(this.child, 'SIGKILL', true);
     this.flareSolverr.killNow();
     this.clearance.stopNow();

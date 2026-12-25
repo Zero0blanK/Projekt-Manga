@@ -1,12 +1,19 @@
 import type { SourceErrorCode } from '@projekt-manga/types';
-import { managedAnimeEngineConnection } from './managed.js';
+import {
+  animeEngineRoot,
+  ensureAnimeEngineAwake,
+  managedAnimeEngineConnection,
+  touchAnimeEngineActivity,
+} from './managed.js';
+import { readProMaSolverConfig } from './solver.js';
 
 /**
- * The anime engine (projektmanga-anime-engine): a separate JVM process that runs Aniyomi
- * anime extensions and answers JSON on the loopback interface.
+ * The unified APK extension engine (ProMa-Engines): runs Aniyomi anime and Mihon/Tachiyomi
+ * manga extensions and answers JSON on the loopback interface.
  *
- * The app installs and runs one itself (managed.ts). ANIME_ENGINE_URL and ANIME_ENGINE_TOKEN
- * name an engine run by hand instead, which then takes precedence.
+ * The app installs and runs one itself (managed.ts). PROMA_ENGINES_URL / PROMA_ENGINES_TOKEN
+ * (or legacy ANIME_ENGINE_URL / ANIME_ENGINE_TOKEN) name an engine run by hand instead, which
+ * then takes precedence.
  */
 
 export const ANIME_ENGINE_PREFIX = 'aniyomi-';
@@ -27,10 +34,26 @@ export interface AnimeEngineConnection {
 }
 
 export function animeEngineConnection(): AnimeEngineConnection | null {
-  const url = process.env.ANIME_ENGINE_URL?.trim().replace(/\/+$/, '');
-  const token = process.env.ANIME_ENGINE_TOKEN?.trim();
+  const url = (
+    process.env.PROMA_ENGINES_URL?.trim() || process.env.ANIME_ENGINE_URL?.trim()
+  )?.replace(/\/+$/, '');
+  const token = process.env.PROMA_ENGINES_TOKEN?.trim() || process.env.ANIME_ENGINE_TOKEN?.trim();
   if (url) return token ? { url, token } : null;
   return managedAnimeEngineConnection();
+}
+
+export async function ensureAnimeEngineConnection(): Promise<AnimeEngineConnection | null> {
+  const url = (
+    process.env.PROMA_ENGINES_URL?.trim() || process.env.ANIME_ENGINE_URL?.trim()
+  )?.replace(/\/+$/, '');
+  const token = process.env.PROMA_ENGINES_TOKEN?.trim() || process.env.ANIME_ENGINE_TOKEN?.trim();
+  if (url) return token ? { url, token } : null;
+  const live = managedAnimeEngineConnection();
+  if (live) {
+    touchAnimeEngineActivity();
+    return live;
+  }
+  return ensureAnimeEngineAwake();
 }
 
 /** One call into the engine. Extension calls go out to real sites, so they get a long timeout. */
@@ -38,10 +61,16 @@ export async function animeEngineRequest<T>(
   path: string,
   init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number } = {},
 ): Promise<T> {
-  const connection = animeEngineConnection();
+  const connection = await ensureAnimeEngineConnection();
   if (!connection) {
     throw new AnimeEngineError('UPSTREAM_ERROR', "The anime engine isn't running");
   }
+  const baseTimeoutMs = init.timeoutMs ?? 60_000;
+  const solverCfg = readProMaSolverConfig(animeEngineRoot());
+  const effectiveTimeoutMs =
+    solverCfg.provider !== 'off'
+      ? Math.max(baseTimeoutMs, (solverCfg.timeoutSecs + 25) * 1000)
+      : baseTimeoutMs;
   let response: Response;
   try {
     response = await fetch(`${connection.url}${path}`, {
@@ -51,7 +80,7 @@ export async function animeEngineRequest<T>(
         ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.timeout(init.timeoutMs ?? 60_000),
+      signal: AbortSignal.timeout(effectiveTimeoutMs),
     });
   } catch (error) {
     throw new AnimeEngineError(

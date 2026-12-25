@@ -39,17 +39,34 @@ const getSources = async () => {
   ];
 };
 
-/** Fetches capabilities for all listed sources, omitting any that fail. */
+const CAPABILITIES_CONCURRENCY = 2;
+
+/** Fetches capabilities for all listed sources with bounded concurrency, omitting any that fail. */
 const getAllCapabilities = async (): Promise<Record<string, SourceCapabilities>> => {
   const sources = await getSources();
-  const results = await Promise.allSettled(
-    sources.map(
-      async (source) => [source.id, await verifiedSource.getCapabilities(source.id)] as const,
-    ),
+  const entries: Array<readonly [string, SourceCapabilities]> = [];
+  let cursor = 0;
+
+  const worker = async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= sources.length) return;
+      const source = sources[index];
+      try {
+        const capabilities = await verifiedSource.getCapabilities(source.id);
+        entries.push([source.id, capabilities] as const);
+      } catch {
+        // Omit sources whose capabilities call fails, matching previous Promise.allSettled behavior.
+      }
+    }
+  };
+
+  const workers = Array.from(
+    { length: Math.min(CAPABILITIES_CONCURRENCY, sources.length) },
+    worker,
   );
-  return Object.fromEntries(
-    results.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : [])),
-  );
+  await Promise.all(workers);
+  return Object.fromEntries(entries);
 };
 
 const DETAILS_REFRESH_MS = 7 * 24 * 60 * 60 * 1000;

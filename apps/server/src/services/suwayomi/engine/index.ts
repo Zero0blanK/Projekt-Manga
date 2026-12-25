@@ -3,6 +3,7 @@ import {
   getSuwayomiSettings,
   notifySuwayomiConnectionChange,
   setBuiltInConnectionProvider,
+  setBuiltInLifecycleProviders,
 } from '../settings.js';
 import {
   latestFlareSolverrRelease,
@@ -118,6 +119,28 @@ function changed(): void {
 }
 
 setBuiltInConnectionProvider(() => engineProcess.currentConnection());
+setBuiltInLifecycleProviders({
+  wake: async () => {
+    const live = engineProcess.currentConnection();
+    if (live) {
+      engineProcess.touchActivity();
+      return live;
+    }
+    if (!engineProcess.isStandby()) return null;
+    if (getSuwayomiSettings()?.mode !== 'built-in' || !readRecord()?.startWithServer) return null;
+    try {
+      await engineProcess.start();
+    } catch (error) {
+      console.warn('[Engine] Could not wake on demand:', (error as Error).message);
+      return null;
+    }
+    const woken = engineProcess.currentConnection();
+    if (woken) engineProcess.touchActivity();
+    return woken;
+  },
+  touch: () => engineProcess.touchActivity(),
+  isStandby: () => engineProcess.isStandby(),
+});
 // Without FlareSolverr, the engine's Cloudflare checks are answered from the app's own
 // browser check (cloudflare-bypass.ts).
 setClearanceLookup(clearanceForSite);
@@ -366,11 +389,28 @@ export async function updateEngineSettings(settings: {
   if (Boolean(flareSolverrOff) !== Boolean(record.flareSolverrOff)) await restartIfRunning();
 }
 
-/** At server start: runs the engine when it is chosen, installed and set to start. */
+export function ensureBuiltInEngineStartedInBackground(): void {
+  if (download) return;
+  if (getSuwayomiSettings()?.mode !== 'built-in') return;
+  const record = readRecord();
+  if (!record) return;
+  if (engineProcess.status().state !== 'stopped') return;
+  void engineProcess.start().catch((error: Error) => {
+    console.warn('[Engine] Could not start on demand:', error.message);
+  });
+}
+
+/** At server start: starts the built-in engine when `startWithServer` is enabled (or enters
+ * lazy-boot standby only when `PROJEKT_MANGA_ENGINE_LAZY_BOOT=1` is set). */
 export function bootBuiltInEngine(): void {
   if (getSuwayomiSettings()?.mode !== 'built-in') return;
   const record = readRecord();
   if (!record?.startWithServer) return;
+  if (process.env.PROJEKT_MANGA_ENGINE_LAZY_BOOT === '1') {
+    engineProcess.enterStandby();
+    console.log('[Engine] Built-in engine in lazy-boot standby (will wake on first use)');
+    return;
+  }
   void engineProcess.start().catch((error: Error) => {
     console.warn('[Engine] Did not start:', error.message);
   });
