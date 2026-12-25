@@ -1,11 +1,17 @@
 'use client';
 
 import { useEffect, useId, useState } from 'react';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { SelectMenu } from '@/components/ui/select-menu';
 import type { MangaFilter } from '@projekt-manga/types';
 import type { FilterValue, TriStateFilterValue } from '@projekt-manga/types';
 import { countActiveFilters, isTriState, type FilterValues } from '@/lib/filter-values';
-import { ArrowDown, ArrowUp, RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, ChevronDown, RotateCcw } from 'lucide-react';
 
 type SortCriterion = {
   id: string;
@@ -46,6 +52,106 @@ function parseDirectionalSortOptions(options: MangaFilter['options']): SortCrite
     });
   }
   return criteria.length > 0 ? criteria : null;
+}
+
+/** Dropdown for paired `{id}:desc`/`{id}:asc` sort filters: lists each criterion once without
+ * arrow text bloat, flips the direction icon when the active option is clicked again, and
+ * provides a 1-click direction toggle button beside the dropdown trigger. */
+function DirectionalSortMenu({
+  label,
+  criteria,
+  value,
+  onChange,
+}: {
+  label: string;
+  criteria: SortCriterion[];
+  value: string;
+  onChange: (next: string | undefined) => void;
+}) {
+  const activeCriterion = criteria.find((c) => value === c.descValue || value === c.ascValue);
+  const activeDir: 'desc' | 'asc' | null = activeCriterion
+    ? value === activeCriterion.ascValue
+      ? 'asc'
+      : 'desc'
+    : null;
+  const shown = activeCriterion?.label ?? 'Any';
+
+  return (
+    <div className="flex items-center gap-1.5">
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger
+          aria-label={`${label}: ${shown}`}
+          data-sort-direction={activeDir ?? undefined}
+          className="flex h-8 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
+        >
+          <span className="truncate">{shown}</span>
+          <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 opacity-50" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="start"
+          className="max-h-72 min-w-(--radix-dropdown-menu-trigger-width)"
+        >
+          <DropdownMenuItem
+            onSelect={() => onChange(undefined)}
+            className={`gap-2 text-xs ${!activeCriterion ? 'text-primary' : ''}`}
+          >
+            <span className="grid w-3.5 shrink-0 place-items-center">
+              {!activeCriterion && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
+            </span>
+            <span>Any</span>
+          </DropdownMenuItem>
+          {criteria.map((criterion) => {
+            const isDesc = value === criterion.descValue;
+            const isAsc = value === criterion.ascValue;
+            const isActive = isDesc || isAsc;
+            return (
+              <DropdownMenuItem
+                key={criterion.id}
+                data-sort-direction={isDesc ? 'desc' : isAsc ? 'asc' : undefined}
+                onSelect={(event) => {
+                  if (isActive) {
+                    event.preventDefault();
+                    onChange(isDesc ? criterion.ascValue : criterion.descValue);
+                  } else {
+                    onChange(criterion.descValue);
+                  }
+                }}
+                className={`gap-2 text-xs ${isActive ? 'text-primary' : ''}`}
+              >
+                <span className="grid w-3.5 shrink-0 place-items-center">
+                  {isDesc && <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />}
+                  {isAsc && <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />}
+                </span>
+                <span>{criterion.label}</span>
+              </DropdownMenuItem>
+            );
+          })}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {activeCriterion && activeDir && (
+        <button
+          type="button"
+          onClick={() =>
+            onChange(activeDir === 'desc' ? activeCriterion.ascValue : activeCriterion.descValue)
+          }
+          aria-label={
+            activeDir === 'desc'
+              ? `${activeCriterion.label} descending — switch to ascending`
+              : `${activeCriterion.label} ascending — switch to descending`
+          }
+          title={activeDir === 'desc' ? 'Descending (click to flip)' : 'Ascending (click to flip)'}
+          data-sort-direction={activeDir}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-primary/50 bg-primary/10 text-primary transition hover:bg-primary/20"
+        >
+          {activeDir === 'desc' ? (
+            <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+          ) : (
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+          )}
+        </button>
+      )}
+    </div>
+  );
 }
 
 function cycleTriStateOption(
@@ -221,36 +327,13 @@ export function FilterPanel({
     if (field.type === 'select') {
       const sortCriteria = parseDirectionalSortOptions(field.options);
       if (sortCriteria) {
-        const current = typeof value === 'string' ? value : '';
         return (
-          <FilterSection key={field.value} label={field.label} hint="click again to flip order">
-            <PillGroup
-              options={sortCriteria}
-              renderPill={(criterion) => {
-                const isDesc = current === criterion.descValue;
-                const isAsc = current === criterion.ascValue;
-                const active = isDesc || isAsc;
-                return (
-                  <button
-                    key={criterion.id}
-                    type="button"
-                    aria-pressed={active}
-                    data-sort-direction={isDesc ? 'desc' : isAsc ? 'asc' : undefined}
-                    onClick={() =>
-                      set(field.value, isDesc ? criterion.ascValue : criterion.descValue)
-                    }
-                    className={`${PILL_BASE} inline-flex items-center gap-1.5 ${
-                      active
-                        ? 'border-primary/60 bg-primary/15 text-primary'
-                        : 'border-border/60 bg-background text-muted-foreground hover:text-foreground'
-                    }`}
-                  >
-                    <span>{criterion.label}</span>
-                    {isDesc && <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                    {isAsc && <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />}
-                  </button>
-                );
-              }}
+          <FilterSection key={field.value} label={field.label}>
+            <DirectionalSortMenu
+              label={field.label}
+              criteria={sortCriteria}
+              value={typeof value === 'string' ? value : ''}
+              onChange={(next) => set(field.value, next)}
             />
           </FilterSection>
         );
@@ -285,12 +368,9 @@ export function FilterPanel({
       </FilterSection>
     );
   };
-  const isPillField = (field: MangaFilter) =>
-    PILL_TYPES.has(field.type) ||
-    (field.type === 'select' && parseDirectionalSortOptions(field.options) !== null);
   /** Dropdowns and text: short controls that sit side by side. */
-  const compact = fields.filter((field) => !isPillField(field));
-  const grouped = fields.filter(isPillField);
+  const compact = fields.filter((field) => !PILL_TYPES.has(field.type));
+  const grouped = fields.filter((field) => PILL_TYPES.has(field.type));
 
   return (
     <div className="mt-4 overflow-hidden rounded-2xl border border-border/60 bg-surface/40">

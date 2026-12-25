@@ -1,12 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { FilterPanel } from '@/components/discover/filter-panel';
 import type { MangaFilter } from '@projekt-manga/types';
 
-describe('FilterPanel directional sort toggle', () => {
+describe('FilterPanel directional sort dropdown', () => {
   const sortField: MangaFilter = {
     label: 'Sort By',
-    value: 'f1',
+    value: 'f0',
     type: 'select',
     options: [
       { label: 'Relevance ↓', value: '0:desc' },
@@ -18,36 +19,52 @@ describe('FilterPanel directional sort toggle', () => {
     ],
   };
 
-  it('renders each sort option once without arrow text bloat and toggles icon direction on click', () => {
+  it('keeps Sort By as a dropdown with unique clean labels and toggles direction icon on re-click', async () => {
+    const user = userEvent.setup();
     const onApply = vi.fn();
     render(<FilterPanel fields={[sortField]} values={{}} onApply={onApply} />);
 
-    // Unique buttons with clean labels (no ↓/↑ text bloat or duplicate entries).
-    const relevance = screen.getByRole('button', { name: 'Relevance' });
-    const latest = screen.getByRole('button', { name: 'Latest update' });
-    const title = screen.getByRole('button', { name: 'Title' });
-    expect(relevance).toHaveTextContent(/^Relevance$/);
-    expect(latest).toHaveTextContent(/^Latest update$/);
-    expect(title).toHaveTextContent(/^Title$/);
-    expect(relevance).not.toHaveAttribute('data-sort-direction');
+    // Renders as a dropdown trigger showing "Any" (not pills).
+    const trigger = screen.getByRole('button', { name: 'Sort By: Any' });
+    await user.click(trigger);
 
-    // First click selects descending (icon flips to ArrowDown).
-    fireEvent.click(relevance);
-    expect(relevance).toHaveAttribute('aria-pressed', 'true');
-    expect(relevance).toHaveAttribute('data-sort-direction', 'desc');
+    // Every criterion appears exactly once with no ↓/↑ arrow text bloat.
+    const items = screen.getAllByRole('menuitem');
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Any',
+      'Relevance',
+      'Latest update',
+      'Title',
+    ]);
 
-    // Clicking Relevance again flips direction to ascending (ArrowUp) in place.
-    fireEvent.click(relevance);
-    expect(relevance).toHaveAttribute('aria-pressed', 'true');
-    expect(relevance).toHaveAttribute('data-sort-direction', 'asc');
+    // Selecting Relevance chooses descending order without arrow characters in the trigger label.
+    await user.click(screen.getByRole('menuitem', { name: 'Relevance' }));
+    const activeTrigger = screen.getByRole('button', { name: 'Sort By: Relevance' });
+    expect(activeTrigger).toHaveTextContent(/^Relevance$/);
+    expect(activeTrigger).toHaveAttribute('data-sort-direction', 'desc');
 
-    // Switching to another sort criterion activates it in descending order.
-    fireEvent.click(latest);
-    expect(relevance).toHaveAttribute('aria-pressed', 'false');
-    expect(latest).toHaveAttribute('aria-pressed', 'true');
-    expect(latest).toHaveAttribute('data-sort-direction', 'desc');
+    // Re-opening and clicking Relevance flips the icon to ascending in place (stays open so user sees flip).
+    await user.click(activeTrigger);
+    const relevanceItem = screen.getByRole('menuitem', { name: 'Relevance' });
+    expect(relevanceItem).toHaveAttribute('data-sort-direction', 'desc');
+    await user.click(relevanceItem);
+    expect(screen.getByRole('menuitem', { name: 'Relevance' })).toHaveAttribute(
+      'data-sort-direction',
+      'asc',
+    );
+
+    // Close dropdown and verify the adjacent 1-click direction toggle button flips asc -> desc.
+    await user.keyboard('{Escape}');
+    const flipButton = screen.getByRole('button', {
+      name: 'Relevance ascending — switch to descending',
+    });
+    expect(flipButton).toHaveAttribute('data-sort-direction', 'asc');
+    fireEvent.click(flipButton);
+    expect(
+      screen.getByRole('button', { name: 'Relevance descending — switch to ascending' }),
+    ).toHaveAttribute('data-sort-direction', 'desc');
 
     fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
-    expect(onApply).toHaveBeenCalledWith({ f1: '1:desc' });
+    expect(onApply).toHaveBeenCalledWith({ f0: '0:desc' });
   });
 });
