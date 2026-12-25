@@ -1154,11 +1154,12 @@ pub fn upsert_chapter_from_value(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let url = ch
+    let provided_url = ch
         .get("url")
         .and_then(|v| v.as_str())
-        .unwrap_or(&key)
-        .to_string();
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let url = provided_url.clone().unwrap_or_else(|| key.clone());
     let name = ch
         .get("name")
         .or_else(|| ch.get("title"))
@@ -1168,11 +1169,14 @@ pub fn upsert_chapter_from_value(
         .get("scanlator")
         .and_then(|v| v.as_str())
         .map(ToString::to_string);
-    let number = ch
+    // `None` when the payload carries no usable number (e.g. a bare mark-unread body). An
+    // existing row must keep its stored number then, never be reset to 0.
+    let provided_number = ch
         .get("chapter_number")
         .or_else(|| ch.get("chapter"))
         .and_then(|v| v.as_f64())
-        .unwrap_or(0.0);
+        .filter(|n| n.is_finite());
+    let number = provided_number.unwrap_or(0.0);
     let page_count = ch.get("page_count").and_then(|v| v.as_i64());
     let release_date = ch
         .get("release_date")
@@ -1199,11 +1203,11 @@ pub fn upsert_chapter_from_value(
 
     if let Some(eid) = existing_id {
         conn.execute(
-            "UPDATE chapters SET manga_id = COALESCE(?1, manga_id), url = ?2, name = COALESCE(?3, name),
-             scanlator = COALESCE(?4, scanlator), chapter_number = ?5,
+            "UPDATE chapters SET manga_id = COALESCE(?1, manga_id), url = COALESCE(?2, url), name = COALESCE(?3, name),
+             scanlator = COALESCE(?4, scanlator), chapter_number = COALESCE(?5, chapter_number),
              page_count = COALESCE(?6, page_count), updated_at = ?7
              WHERE id = ?8",
-            params![&resolved_mid, &url, &name, &scanlator, number, &page_count, &now, &eid],
+            params![&resolved_mid, &provided_url, &name, &scanlator, provided_number, &page_count, &now, &eid],
         )?;
         Ok(eid)
     } else {
@@ -1251,7 +1255,8 @@ pub fn share_read_state_for_user(
     chapter_number: f64,
     is_read: bool,
 ) -> rusqlite::Result<usize> {
-    if !chapter_number.is_finite() || chapter_number < 0.0 {
+    // 0 means "no number" (extras/placeholders): never shared, matching Node's shareReadState.
+    if !chapter_number.is_finite() || chapter_number <= 0.0 {
         return Ok(0);
     }
     let mut peers: std::collections::HashSet<String> = std::collections::HashSet::new();

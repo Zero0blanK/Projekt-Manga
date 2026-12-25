@@ -1369,3 +1369,46 @@ async fn batch_3_hls_compat_metadata_torrents_and_translation() {
     srv.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn mark_unread_with_bare_payload_keeps_chapter_number_and_url() {
+    use crate::migrations;
+    let dir = temp_dir("unread-keeps-number");
+    let db_path = dir.join("pm.db");
+    let conn = db::open_db(&db_path).unwrap();
+    migrations::ensure_schema(&conn).unwrap();
+    let (m, _) = db::add_or_upsert_manga(
+        &conn,
+        &json!({ "source": "s1", "slug": "hero", "title": "Hero", "in_library": true }),
+    )
+    .unwrap();
+    let mid = m["id"].as_str().unwrap();
+    let cid = db::upsert_chapter_from_value(
+        &conn,
+        Some(mid),
+        "s1",
+        "hero",
+        &json!({ "source_chapter_key": "k12", "chapter_number": 12.5, "url": "/c/12.5" }),
+    )
+    .unwrap();
+
+    // Mark read, then unread with a bare body that has no chapter_number/url.
+    for flag in [true, false] {
+        db::update_chapter_state_for_user(
+            &conn, None, "hero", "k12", &json!({ "source": "s1", "manga_id": mid }),
+            Some(flag), None, None, None,
+        )
+        .unwrap();
+    }
+    let (num, url, read): (f64, String, bool) = conn
+        .query_row(
+            "SELECT chapter_number, url, is_read FROM chapters WHERE id = ?1",
+            rusqlite::params![cid],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(num, 12.5, "mark-unread must not reset chapter_number to 0");
+    assert_eq!(url, "/c/12.5");
+    assert!(!read);
+    let _ = std::fs::remove_dir_all(&dir);
+}
