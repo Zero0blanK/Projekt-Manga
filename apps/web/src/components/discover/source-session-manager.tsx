@@ -13,6 +13,7 @@ import { toast } from '@/hooks/use-toast';
 import { absoluteTime, relativeTime } from '@/lib/relative-time';
 import { parsePastedCookies, parsePastedUserAgent, sourceSessionKey } from '@/lib/source-browser';
 import { canCheckSources, startSourceCheck, useSourceCheck } from '@/lib/source-check';
+import { websiteUrl } from '@/lib/source-url';
 
 const button =
   'inline-flex items-center gap-1.5 rounded-lg border border-border/60 px-3 py-1.5 font-medium text-foreground transition hover:bg-accent disabled:opacity-60';
@@ -40,7 +41,10 @@ interface ClearanceWarning {
   expiresAt: number;
 }
 
-function clearanceWarning(cookies: SourceBrowserSessionStatus['cookies']): ClearanceWarning | null {
+function clearanceWarning(
+  cookies: SourceBrowserSessionStatus['cookies'] | undefined,
+): ClearanceWarning | null {
+  if (!Array.isArray(cookies)) return null;
   const clearance = cookies.find((cookie) => cookie.name.toLowerCase() === 'cf_clearance');
   if (!clearance || clearance.expires === null) return null;
   const expiresAt = clearance.expires * 1000;
@@ -114,7 +118,8 @@ export function SourceSessionManager({
     [sourceId],
   );
 
-  const warning = data ? clearanceWarning(data.cookies) : null;
+  const cookies = Array.isArray(data?.cookies) ? data.cookies : [];
+  const warning = data ? clearanceWarning(cookies) : null;
 
   // An expired clearance is refreshed without asking: the hidden window tries to pass the
   // check by itself and becomes visible only if it needs the reader.
@@ -125,14 +130,15 @@ export function SourceSessionManager({
     void refresh(true);
   }, [desktop, refresh, sourceId, warning?.expired, warning?.expiresAt]);
 
+  const safeSiteUrl = websiteUrl(siteUrl);
   let host = '';
   try {
-    host = new URL(siteUrl).hostname;
+    if (safeSiteUrl) host = new URL(safeSiteUrl).hostname;
   } catch {
     // No usable site address: nothing to scope the cookie to.
   }
-  if (!host || isError || !data) return null;
-  const saved = data.cookies.length > 0;
+  if (!safeSiteUrl || !host || isError || !data) return null;
+  const saved = cookies.length > 0;
   if (!saved && hideWhenEmpty) return null;
 
   const stored = (status: SourceBrowserSessionStatus) =>
@@ -167,7 +173,7 @@ export function SourceSessionManager({
         <dl className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1">
           <dt className="text-muted-foreground">Cookies</dt>
           <dd>
-            {data.cookies.map((cookie) => (
+            {cookies.map((cookie) => (
               <span key={`${cookie.domain}\0${cookie.name}`} className="block">
                 <code>{cookie.name}</code>{' '}
                 <span className="text-muted-foreground">· {expiry(cookie.expires)}</span>
@@ -335,9 +341,18 @@ function SessionForm({
       <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
         <li>
           Open{' '}
-          <a href={siteUrl} target="_blank" rel="noreferrer noopener" className="underline">
-            {host}
-          </a>{' '}
+          {websiteUrl(siteUrl) ? (
+            <a
+              href={websiteUrl(siteUrl)!}
+              target="_blank"
+              rel="noreferrer noopener"
+              className="underline"
+            >
+              {host}
+            </a>
+          ) : (
+            <span>{host}</span>
+          )}{' '}
           in Chrome, Edge or Firefox and pass the check.
         </li>
         <li>

@@ -6,12 +6,12 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/hooks/use-toast';
 import { extensionActions } from '@/lib/extensions-store';
-import { repositoryUrlProblem } from '@/lib/repository-url';
+import { repositoryUrlProblem, unwrapRepoDeepLink } from '@/lib/repository-url';
 
 function addFailure(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 400 || error.status === 422)
-      return "That address didn't return a repository. It should point at the repository's index.json.";
+      return "That address didn't return a repository. It should point at the repository's index.json, index.min.json, or index.pb.";
     if (error.status === 0)
       return "Couldn't reach that address. Check the connection and try again.";
     return error.message;
@@ -48,7 +48,7 @@ export function AddRepositoryForm({
     setBusy(true);
     setProblem(null);
     try {
-      await extensionActions.addRepository(trimmed);
+      await extensionActions.addRepository(unwrapRepoDeepLink(trimmed));
       // Cleared only on success, so a rejected URL stays in the box to be corrected.
       setUrl('');
       toast({ description: 'Repository added. Its sources are ready to install.' });
@@ -73,7 +73,7 @@ export function AddRepositoryForm({
             setUrl(event.target.value);
             setProblem(null);
           }}
-          placeholder="https://example.com/repo/index.json"
+          placeholder="https://example.com/repo/index.min.json"
           inputMode="url"
           aria-invalid={problem ? true : undefined}
           aria-describedby={problem ? errorId : undefined}

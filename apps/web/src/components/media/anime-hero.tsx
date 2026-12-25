@@ -7,6 +7,7 @@ import { Calendar, Clock, ExternalLink, Film, Radio, Star, Tv } from 'lucide-rea
 import { Cover } from '@/components/cover';
 import { useCoverBlur } from '@/components/discover/cover-privacy-provider';
 import { KIND_META } from '@/lib/content-kinds';
+import { coverAtWidth } from '@/lib/cover-url';
 import { cn } from '@/lib/utils';
 import { GenrePillList } from './genre-pill';
 import { StatusPill, normalizeStatus } from './status-pill';
@@ -309,6 +310,7 @@ export function AnimeBackdrop({
 }: AnimeBackdropProps) {
   const blurCover = useCoverBlur(sourceId, mangaId);
   const [bannerFailed, setBannerFailed] = useState(false);
+  const [bannerLoaded, setBannerLoaded] = useState(false);
 
   const bannerUrl = useMemo(() => {
     if (!metadata?.bannerImage || blurCover) return null;
@@ -317,6 +319,7 @@ export function AnimeBackdrop({
 
   useEffect(() => {
     setBannerFailed(false);
+    setBannerLoaded(false);
   }, [bannerUrl]);
 
   const effectiveCoverUrl = useMemo(() => {
@@ -325,8 +328,14 @@ export function AnimeBackdrop({
     return null;
   }, [coverUrl, metadata?.coverImage]);
 
+  // Downscale local cached covers for the heavily blurred ambient backdrop to cut GPU texture RAM.
+  const blurredBackdropUrl = useMemo(
+    () => (effectiveCoverUrl ? coverAtWidth(effectiveCoverUrl, 200) : null),
+    [effectiveCoverUrl],
+  );
+
   const showBanner = Boolean(bannerUrl) && !bannerFailed && !blurCover;
-  const showBlurredPoster = !showBanner && Boolean(effectiveCoverUrl) && !blurCover;
+  const showBlurredPoster = Boolean(blurredBackdropUrl) && !blurCover;
 
   if (!showBanner && !showBlurredPoster && !accent) return null;
 
@@ -336,26 +345,32 @@ export function AnimeBackdrop({
       data-testid="anime-top-backdrop"
       className="pointer-events-none absolute inset-x-0 -top-24 h-[26rem] overflow-hidden nav-labels:-top-28 nav-bottom-phone:-top-6 sm:h-[30rem]"
     >
-      {showBanner ? (
+      {showBlurredPoster && (
+        // Keep the blurred cover underneath while an AniList banner downloads so the backdrop
+        // never flashes blank when metadata arrives.
+        // eslint-disable-next-line @next/next/no-img-element -- full-bleed ambient poster atmosphere
+        <img
+          src={blurredBackdropUrl!}
+          alt=""
+          className={`absolute inset-0 h-full w-full scale-110 object-cover object-center blur-3xl saturate-125 transition-opacity duration-300 ${
+            showBanner && bannerLoaded ? 'opacity-0' : 'opacity-20 dark:opacity-25'
+          }`}
+        />
+      )}
+      {showBanner && (
+        // eslint-disable-next-line @next/next/no-img-element -- full-bleed top anime banner
+        <img
+          src={bannerUrl!}
+          alt=""
+          onLoad={() => setBannerLoaded(true)}
+          onError={() => setBannerFailed(true)}
+          className={`absolute inset-0 h-full w-full object-cover object-center transition-opacity duration-300 ${
+            bannerLoaded ? 'opacity-35 dark:opacity-30' : 'opacity-0'
+          }`}
+        />
+      )}
+      {showBanner || showBlurredPoster ? (
         <>
-          {/* eslint-disable-next-line @next/next/no-img-element -- full-bleed top anime banner */}
-          <img
-            src={bannerUrl!}
-            alt=""
-            onError={() => setBannerFailed(true)}
-            className="h-full w-full object-cover object-center opacity-35 dark:opacity-30"
-          />
-          <div className="absolute inset-0 bg-gradient-to-b from-background/30 via-background/65 to-background" />
-          <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/70 to-transparent" />
-        </>
-      ) : showBlurredPoster ? (
-        <>
-          {/* eslint-disable-next-line @next/next/no-img-element -- full-bleed ambient poster atmosphere */}
-          <img
-            src={effectiveCoverUrl!}
-            alt=""
-            className="h-full w-full scale-110 object-cover object-center opacity-20 blur-3xl saturate-125 dark:opacity-25"
-          />
           <div className="absolute inset-0 bg-gradient-to-b from-background/25 via-background/70 to-background" />
           <div className="absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-background via-background/70 to-transparent" />
         </>

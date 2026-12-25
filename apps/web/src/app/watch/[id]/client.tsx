@@ -55,7 +55,6 @@ import {
 import { WatchTitleDetails } from '@/components/player/watch-title-details';
 import { WatchRelatedPanels } from '@/components/player/watch-related-panels';
 import { toast } from '@/hooks/use-toast';
-import { kindOf } from '@/lib/content-kinds';
 import { setTitleInLibrary } from '@/lib/library-store';
 import type { Manga } from '@/lib/manga-data';
 import { hasNavigatedInApp } from '@/lib/nav-history';
@@ -196,10 +195,14 @@ export function WatchPageClient({
   const [volume, setVolume] = useProfilePreference('watch-volume', parsePlayerVolume, 1);
   const [muted, setMuted] = useProfilePreference('watch-muted', parsePlayerMuted, false);
 
+  // The watch route is always for anime episodes; force kind='anime' so facts, status pills,
+  // and AniList enrichment never fall back to manga/chapter labels on legacy rows.
+  const watchTitle = useMemo(() => ({ ...manga, kind: 'anime' as const }), [manga]);
+
   const { data: metadata } = useTitleMetadata({
-    title: manga.title,
-    kind: kindOf(manga),
-    mangaId: manga.inLibrary ? manga.id : undefined,
+    title: watchTitle.title,
+    kind: 'anime',
+    mangaId: watchTitle.inLibrary ? watchTitle.id : undefined,
   });
 
   const playerRef = useRef<EpisodePlayerHandle>(null);
@@ -1168,7 +1171,7 @@ export function WatchPageClient({
           </div>
 
           <WatchTitleDetails
-            manga={manga}
+            manga={watchTitle}
             metadata={metadata}
             episodeCount={episodes?.length ?? null}
             titleHref={titleHref}

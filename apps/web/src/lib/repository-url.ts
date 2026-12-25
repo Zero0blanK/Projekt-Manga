@@ -1,8 +1,21 @@
+/** Unwraps `tachiyomi://`, `mihon://`, or `aniyomi://` add-repo deep links if pasted. */
+export function unwrapRepoDeepLink(text: string): string {
+  if (/^(?:tachiyomi|mihon|aniyomi):\/\//i.test(text)) {
+    try {
+      const inner = new URL(text).searchParams.get('url')?.trim();
+      if (inner) return inner;
+    } catch {
+      return text;
+    }
+  }
+  return text;
+}
+
 /** Returns a reason the text can't be a repository URL, or null when it can. */
 export function repositoryUrlProblem(text: string): string | null {
   let url: URL;
   try {
-    url = new URL(text);
+    url = new URL(unwrapRepoDeepLink(text));
   } catch {
     return 'Enter the full address, starting with https://.';
   }
@@ -32,7 +45,12 @@ function ownerFromUrl(text: string | null | undefined): string | null {
   const host = url.hostname.toLowerCase();
   if (OWNER_PATH_HOSTS.has(host)) {
     const owner = url.pathname.split('/').find(Boolean);
-    return owner ? decodeURIComponent(owner) : null;
+    if (!owner) return null;
+    try {
+      return decodeURIComponent(owner);
+    } catch {
+      return owner;
+    }
   }
   // GitHub Pages: <owner>.github.io
   const pages = host.match(/^([^.]+)\.github\.io$/);

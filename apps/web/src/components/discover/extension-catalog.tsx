@@ -27,6 +27,8 @@ import { useContentPrivacy } from '@/components/discover/content-privacy';
 import { EmptyState, ErrorState, ExtensionCard } from '@/components/media';
 import { queryClient, queryKeys } from '@/lib/query-client';
 import { reportError } from '@/lib/report-error';
+import { withUnsignedConsent } from '@/lib/extension-install-consent';
+import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
 import { toast } from '@/hooks/use-toast';
 import {
   compareLanguageGroups,
@@ -110,6 +112,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     queryClient,
   );
   const [privacy] = useContentPrivacy();
+  const { confirmUnsigned, dialog: unsignedDialog } = useUnsignedInstallConfirm();
   const [localFilters, setLocalFilters] = useState<DiscoverFilters>(EMPTY_DISCOVER_FILTERS);
   const filters = controls?.filters ?? localFilters;
   const onFiltersChange = controls?.onFiltersChange ?? setLocalFilters;
@@ -191,7 +194,15 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     setBusy(item.pkg);
     try {
       if (remove) await removeAnimeExtension(item.pkg);
-      else await installAnimeExtension(item.repository_id, item.pkg);
+      else {
+        await withUnsignedConsent(
+          (acknowledge) =>
+            acknowledge
+              ? installAnimeExtension(item.repository_id, item.pkg, true)
+              : installAnimeExtension(item.repository_id, item.pkg),
+          () => confirmUnsigned({ name: item.name, kind: 'apk' }),
+        );
+      }
       toast({ title: `${item.name} ${remove ? 'removed' : 'installed'}` });
     } catch (error) {
       reportError(error, `Couldn't ${remove ? 'remove' : 'install'} ${item.name}.`);
@@ -233,8 +244,9 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
         title="No anime repository yet"
         description={
           <>
-            Add an anime extension repository (its <code>index.min.json</code> address) and its
-            extensions appear here.
+            Add an anime extension repository (its <code>index.json</code>,{' '}
+            <code>index.min.json</code>, or <code>index.pb</code> address) and its extensions appear
+            here.
           </>
         }
         action={{ label: 'Add a repository', href: '/settings#extensions' }}
@@ -350,6 +362,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
           </div>
         </div>
       </section>
+      {unsignedDialog}
     </div>
   );
 }
@@ -373,7 +386,10 @@ function AnimeEngineNotice() {
     setStarting(true);
     try {
       queryClient.setQueryData(queryKeys.animeEngine, await startAnimeEngine());
-      await queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sources }),
+      ]);
     } catch (error) {
       reportError(error, "Couldn't start the anime engine.");
     } finally {

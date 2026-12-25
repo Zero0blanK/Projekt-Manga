@@ -728,10 +728,12 @@ export function DiscoverPageClient() {
   const extensionOrigins = useMemo(
     () =>
       [
-        ...repositories.map((repository) => ({
-          value: repositoryOrigin(repository.id),
-          label: repositoryAuthor(repository),
-        })),
+        ...repositories
+          .filter((repository) => !repository.format || repository.format === 'projekt')
+          .map((repository) => ({
+            value: repositoryOrigin(repository.id),
+            label: repositoryAuthor(repository),
+          })),
         ...[
           ...new Set(
             (suwayomi.enabled ? (suwayomiExtensions ?? []) : []).map(

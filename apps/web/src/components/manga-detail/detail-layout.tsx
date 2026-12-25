@@ -54,12 +54,15 @@ function withAniList(manga: Manga, metadata: AnimeMetadata | null | undefined): 
  */
 export function MangaDetailLayout({
   manga: sourceManga,
+  placeholderCoverUrl,
   backHref,
   backLabel,
   actions,
   children,
 }: {
   manga: Manga;
+  /** Already-painted cover URL (e.g. from a browse card) kept visible while the full cover loads. */
+  placeholderCoverUrl?: string | null;
   /** Only used when there's no in-app history to go back to — a deep link or new tab. */
   backHref: string;
   backLabel: string;
@@ -96,7 +99,7 @@ export function MangaDetailLayout({
               Continue button come right after the cover instead of below the details. */}
           <aside className="w-full space-y-3 max-md:contents">
             <div className="mx-auto w-full max-w-[14rem] rounded-2xl border border-border/50 bg-card/60 p-2 max-md:order-1 md:max-w-none">
-              <MangaCoverDialog manga={sourceManga} />
+              <MangaCoverDialog manga={sourceManga} placeholderCoverUrl={placeholderCoverUrl} />
             </div>
             <div className="max-md:order-3">
               <MangaStatTiles manga={manga} />

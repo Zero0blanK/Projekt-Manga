@@ -22,6 +22,7 @@ import { entryName } from '@/components/manga-detail/anilist-match';
 import { TrackerLinkButton } from '@/components/manga-detail/tracker-link-button';
 import { kindOf, metaOf } from '@/lib/content-kinds';
 import type { Manga } from '@/lib/manga-data';
+import { websiteUrl } from '@/lib/source-url';
 import { useTitleRelations } from '@/lib/use-anime-metadata';
 
 /** Characters shown before "Show all". */
@@ -48,7 +49,7 @@ type TrackerCard = {
 
 /** Where a tracker's page for this title is, when the metadata match knows it. */
 function pageOf(tracker: TrackerName, kind: string, metadata: AnimeMetadata | null | undefined) {
-  if (metadata?.source?.tracker === tracker) return metadata.source.url;
+  if (metadata?.source?.tracker === tracker) return websiteUrl(metadata.source.url);
   if (tracker === 'ANILIST' && metadata?.anilistId)
     return `https://anilist.co/${kind}/${metadata.anilistId}`;
   if (tracker === 'MYANIMELIST' && metadata?.malId)

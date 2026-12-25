@@ -12,6 +12,7 @@ import {
   type MangaLinkGroup,
 } from '@projekt-manga/api-client';
 import { useSources } from '@/lib/library-store';
+import { formatSourceLabel } from '@/lib/source-label';
 import { toast } from '@/hooks/use-toast';
 import type { Manga } from '@/lib/manga-data';
 
@@ -32,15 +33,15 @@ const EXTRA_LIMIT = 30;
  * link; new links are made from the Migrate button.
  */
 export function LinkedSources({ manga }: { manga: Manga }) {
-  const { sources } = useSources();
+  const { sources, loading: sourcesLoading } = useSources();
   const [group, setGroup] = useState<MangaLinkGroup | null>(null);
   const [extras, setExtras] = useState<
     Array<{ number: number; title: string; source: string; mangaId: string }>
   >([]);
   const [busy, setBusy] = useState(false);
   const sourceName = useCallback(
-    (id: string) => sources.find((source) => source.id === id)?.name ?? id,
-    [sources],
+    (id: string) => formatSourceLabel(id, sources, { loading: sourcesLoading }),
+    [sources, sourcesLoading],
   );
 
   useEffect(() => {

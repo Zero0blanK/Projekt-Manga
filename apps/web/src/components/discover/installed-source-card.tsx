@@ -91,9 +91,6 @@ export function InstalledSourceCard({
             languageName(source.lang),
           )
         : languageName(source.lang);
-  const metaText = record
-    ? [langLabel, `v${record.version}`, author || null].filter(Boolean).join(' · ')
-    : [attribution, langLabel].filter(Boolean).join(' · ');
   const badges: ExtensionBadge[] = [];
   if (rating === 'mixed') badges.push({ label: 'Mixed', tone: 'primary' });
   if (health === 'failing') {
@@ -127,9 +124,11 @@ export function InstalledSourceCard({
       iconUrl={sourceIconOf(source, record, listingIconUrl)}
       iconCacheKey={source.id}
       accent={source.accent}
+      repository={attribution}
+      lang={langLabel}
+      version={record?.version ?? null}
       nsfw={rating === 'nsfw'}
       badges={badges}
-      metaLine={metaText}
       headerActions={
         <>
           <button

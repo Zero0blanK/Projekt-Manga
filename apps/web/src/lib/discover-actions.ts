@@ -1,6 +1,9 @@
 import { getSourceMangaDetails, addManga } from '@projekt-manga/api-client';
-import type { Mangas, MangaDetails } from '@projekt-manga/types';
-import { getSetting, SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
+import type { ContentKind, Mangas, MangaDetails } from '@projekt-manga/types';
+import { actions, getAppState, getSetting, SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
+import { categoriesForKind } from '@/lib/category-names';
+import { visibleShelvesForKind } from '@/lib/category-preferences';
+import { kindOf } from '@/lib/content-kinds';
 import { libraryActions } from '@/lib/library-store';
 
 /** Settings > Library > Default shelf: Reading unless another shelf was chosen. A stored
@@ -8,6 +11,23 @@ import { libraryActions } from '@/lib/library-store';
 function defaultShelf(): ShelfStatus {
   const value = String(getSetting('defaultShelf', 'reading'));
   return SHELF_OPTIONS.some((o) => o.value === value) ? (value as ShelfStatus) : 'reading';
+}
+
+/** Files a newly added title into the user's configured default shelf (when visible),
+ * falling back to the first visible shelf or first custom category for its kind. */
+export async function fileAddedTitle(mangaId: string, kind: ContentKind): Promise<void> {
+  const state = getAppState();
+  const visible = visibleShelvesForKind(kind, state.settings);
+  const configured = defaultShelf();
+  const targetShelf = visible.some((s) => s.value === configured) ? configured : visible[0]?.value;
+  if (targetShelf) {
+    await libraryActions.setShelf(mangaId, targetShelf);
+    return;
+  }
+  const firstCategory = categoriesForKind(state, kind)[0];
+  if (firstCategory) {
+    actions.setCategoryMember(firstCategory, mangaId, true, kind);
+  }
 }
 
 /** Fetches full details for a source catalog item and adds it to the library, returning
@@ -42,7 +62,7 @@ export async function addSourceMangaToLibrary(
   if (inLibrary) {
     // Best-effort: the title is already in the library, so a failed filing shouldn't
     // surface as "couldn't add".
-    await libraryActions.setShelf(created.id, defaultShelf()).catch(() => {});
+    await fileAddedTitle(created.id, kindOf(created)).catch(() => {});
   }
 
   return created.id;

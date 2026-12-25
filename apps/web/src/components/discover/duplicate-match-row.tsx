@@ -1,6 +1,7 @@
 'use client';
 
 import { Cover } from '@/components/cover';
+import { SourceName } from '@/components/manga-detail/source-name';
 import type { DuplicateMatch } from '@/lib/duplicate-detection';
 
 /** One possible duplicate, with the two things you can do about it. Presentational
@@ -27,7 +28,7 @@ export function MatchRow({
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium text-foreground">{match.manga.title}</p>
         <p className="truncate text-xs text-muted-foreground">
-          {match.manga.source}
+          <SourceName sourceId={match.manga.source} />
           {match.exact ? ' · same title' : ` · ${Math.round(match.score * 100)}% similar`}
         </p>
       </div>

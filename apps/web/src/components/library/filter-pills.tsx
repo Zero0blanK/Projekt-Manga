@@ -175,8 +175,6 @@ export function FilterPills({
     [customCategories, deleting],
   );
 
-  const activeCustomCategory = customCategories.includes(filter) ? filter : null;
-
   return (
     // One scrolling row on phones: wrapped, the shelves took two rows above the title.
     <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 [&::-webkit-scrollbar]:hidden">
@@ -317,27 +315,6 @@ export function FilterPills({
         >
           <Plus className="h-3.5 w-3.5" /> New category
         </button>
-      )}
-
-      {activeCustomCategory && (
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => openEditCategory(activeCustomCategory)}
-          >
-            Rename category
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            onClick={() => openDeleteCategory(activeCustomCategory)}
-          >
-            Delete category
-          </Button>
-        </div>
       )}
 
       <Dialog open={editing !== null} onOpenChange={(open) => !open && setEditing(null)}>

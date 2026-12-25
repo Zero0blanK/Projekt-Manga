@@ -24,6 +24,7 @@ import { refreshDownloads } from '@/components/downloads/row-data';
 import { useCurrentUser } from '@/lib/session-resource';
 import { useHistory } from '@/lib/shared-queries';
 import { queryClient, queryKeys } from '@/lib/query-client';
+import { sourcePreviewSeed } from '@/lib/source-preview-seed';
 import type { PublicUser } from '@projekt-manga/api-client';
 
 /** Source-backed manga preview page; creates a backing library row lazily only when needed. */
@@ -35,10 +36,12 @@ export function SourcePreviewClient({
   details: MangaDetails;
 }) {
   const { user, loading } = useCurrentUser();
+  const seed = sourcePreviewSeed(sourceId, details.id) ?? sourcePreviewSeed(sourceId, details.slug);
   if (loading)
     return (
       <MangaDetailLayout
         manga={fromSourceDetails(details, sourceId)}
+        placeholderCoverUrl={seed?.thumbnailUrl}
         backHref="/discover"
         backLabel="Discover"
         actions={
@@ -55,6 +58,7 @@ export function SourcePreviewClient({
       key={`${user?.id ?? 'anonymous'}:${sourceId}:${details.id}`}
       sourceId={sourceId}
       details={details}
+      placeholderCoverUrl={seed?.thumbnailUrl}
       owner={user?.id ?? 'anonymous'}
     />
   );
@@ -63,10 +67,12 @@ export function SourcePreviewClient({
 function SourcePreviewContent({
   sourceId,
   details,
+  placeholderCoverUrl,
   owner,
 }: {
   sourceId: string;
   details: MangaDetails;
+  placeholderCoverUrl?: string | null;
   owner: string;
 }) {
   const active = useRef(true);
@@ -336,6 +342,7 @@ function SourcePreviewContent({
   return (
     <MangaDetailLayout
       manga={known ?? sourceManga}
+      placeholderCoverUrl={placeholderCoverUrl}
       backHref="/discover"
       backLabel="Discover"
       actions={

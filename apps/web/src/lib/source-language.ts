@@ -1,7 +1,10 @@
 import type { CatalogEntry } from './extensions-store';
 
-export function normalizeSourceLanguage(code: string): string {
-  const normalized = code.trim().toLowerCase().replaceAll('_', '-');
+export function normalizeSourceLanguage(code: string | null | undefined): string {
+  const normalized = String(code ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '-');
   if (normalized === 'jp') return 'ja';
   if (['all', 'multi', 'multilingual'].includes(normalized)) return 'all';
   return normalized || 'und';

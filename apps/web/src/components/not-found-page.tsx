@@ -53,17 +53,18 @@ export function SourceNotInstalled() {
 }
 
 /** A library title that isn't there: removed, or a link from before it was. */
-export function TitleNotFound() {
+export function TitleNotFound({ kind = 'manga' }: { kind?: 'manga' | 'anime' }) {
+  const isAnime = kind === 'anime';
   return (
     <NotFoundPage
       title="This title isn't in your library"
       links={[
-        { href: '/', label: 'Back to library' },
-        { href: '/discover', label: 'Find it in Discover' },
+        { href: isAnime ? '/?kind=anime' : '/', label: 'Back to library' },
+        { href: isAnime ? '/discover?kind=anime' : '/discover', label: 'Find it in Discover' },
       ]}
     >
-      It may have been removed, or the link is from before it was. Add it again from Discover to
-      keep reading.
+      It may have been removed, or the link is from before it was. Add it again from Discover to{' '}
+      {isAnime ? 'keep watching' : 'keep reading'}.
     </NotFoundPage>
   );
 }

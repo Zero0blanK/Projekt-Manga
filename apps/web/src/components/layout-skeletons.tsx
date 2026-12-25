@@ -27,29 +27,32 @@ export function PanelsTitleSkeleton({
     <div className={DETAIL_FRAME} aria-busy="true">
       <Skeleton className="h-7 w-24 rounded-full" />
       <div className="mt-6 grid items-start gap-6 md:grid-cols-[260px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)] lg:gap-8">
-        <aside className="mx-auto w-full max-w-[20rem] space-y-3 md:max-w-none">
-          <div className={cn(CARD, 'p-2')}>
+        <aside className="w-full space-y-3 max-md:contents">
+          <div
+            className={cn(CARD, 'mx-auto w-full max-w-[14rem] p-2 max-md:order-1 md:max-w-none')}
+          >
             {cover ?? <Skeleton className="aspect-2/3 w-full rounded-xl" />}
           </div>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 max-md:order-3">
             {Array.from({ length: 3 }, (_, i) => (
               <Skeleton key={i} className="h-14 rounded-xl" />
             ))}
           </div>
-          {[6, 3].map((rows, card) => (
-            <div key={card} className={cn(CARD, 'space-y-2.5 p-4')}>
-              <Skeleton className="h-3 w-20" />
-              {Array.from({ length: rows }, (_, i) => (
-                <Skeleton key={i} className="h-3.5 w-full" />
-              ))}
-            </div>
-          ))}
+          <div className="space-y-3 max-md:order-4">
+            {[6, 3].map((rows, card) => (
+              <div key={card} className={cn(CARD, 'space-y-2.5 p-4')}>
+                <Skeleton className="h-3 w-20" />
+                {Array.from({ length: rows }, (_, i) => (
+                  <Skeleton key={i} className="h-3.5 w-full" />
+                ))}
+              </div>
+            ))}
+          </div>
         </aside>
 
-        <div className="min-w-0 space-y-6">
-          <section className={cn(CARD, 'overflow-hidden')}>
+        <div className="min-w-0 space-y-6 max-md:contents">
+          <section className={cn(CARD, 'overflow-hidden max-md:order-2')}>
             <div className="space-y-3 p-5 sm:p-6">
-              {status}
               {title ? (
                 <h1 className="text-display text-2xl leading-[1.05] text-foreground sm:text-4xl">
                   {title}
@@ -57,6 +60,7 @@ export function PanelsTitleSkeleton({
               ) : (
                 <Skeleton className="h-9 w-3/4" />
               )}
+              {status}
               <Skeleton className="h-4 w-1/3" />
               <div className="flex flex-wrap gap-1.5 pt-1">
                 {Array.from({ length: 5 }, (_, i) => (
@@ -73,7 +77,9 @@ export function PanelsTitleSkeleton({
               <Skeleton className="h-10 w-10 rounded-full" />
             </div>
           </section>
-          <ChapterListSkeleton />
+          <div className="min-w-0 max-md:order-5">
+            <ChapterListSkeleton />
+          </div>
         </div>
       </div>
     </div>
