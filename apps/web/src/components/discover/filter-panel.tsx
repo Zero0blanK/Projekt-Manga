@@ -5,7 +5,48 @@ import { SelectMenu } from '@/components/ui/select-menu';
 import type { MangaFilter } from '@projekt-manga/types';
 import type { FilterValue, TriStateFilterValue } from '@projekt-manga/types';
 import { countActiveFilters, isTriState, type FilterValues } from '@/lib/filter-values';
-import { RotateCcw } from 'lucide-react';
+import { ArrowDown, ArrowUp, RotateCcw } from 'lucide-react';
+
+type SortCriterion = {
+  id: string;
+  label: string;
+  descValue: string;
+  ascValue: string;
+};
+
+/** Detects paired `{id}:desc` / `{id}:asc` sort options (Mihon/Aniyomi/Suwayomi SortFilter) so
+ * each sort criterion renders once with a toggleable direction icon instead of duplicated rows. */
+function parseDirectionalSortOptions(options: MangaFilter['options']): SortCriterion[] | null {
+  if (!options || options.length < 2 || options.length % 2 !== 0) return null;
+  const order: string[] = [];
+  const byId = new Map<string, { label: string; desc?: string; asc?: string }>();
+  for (const option of options) {
+    const match = /^(.+):(asc|desc)$/.exec(option.value);
+    if (!match) return null;
+    const [, id, dir] = match;
+    const cleanLabel = option.label.replace(/\s*[↓↑]\s*$/, '').trim() || option.label;
+    let entry = byId.get(id);
+    if (!entry) {
+      entry = { label: cleanLabel };
+      byId.set(id, entry);
+      order.push(id);
+    }
+    if (dir === 'desc') entry.desc = option.value;
+    else entry.asc = option.value;
+  }
+  const criteria: SortCriterion[] = [];
+  for (const id of order) {
+    const entry = byId.get(id);
+    if (!entry?.desc || !entry.asc) return null;
+    criteria.push({
+      id,
+      label: entry.label,
+      descValue: entry.desc,
+      ascValue: entry.asc,
+    });
+  }
+  return criteria.length > 0 ? criteria : null;
+}
 
 function cycleTriStateOption(
   current: FilterValue | undefined,
@@ -178,6 +219,43 @@ export function FilterPanel({
     }
 
     if (field.type === 'select') {
+      const sortCriteria = parseDirectionalSortOptions(field.options);
+      if (sortCriteria) {
+        const current = typeof value === 'string' ? value : '';
+        return (
+          <FilterSection key={field.value} label={field.label} hint="click again to flip order">
+            <PillGroup
+              options={sortCriteria}
+              renderPill={(criterion) => {
+                const isDesc = current === criterion.descValue;
+                const isAsc = current === criterion.ascValue;
+                const active = isDesc || isAsc;
+                return (
+                  <button
+                    key={criterion.id}
+                    type="button"
+                    aria-pressed={active}
+                    data-sort-direction={isDesc ? 'desc' : isAsc ? 'asc' : undefined}
+                    onClick={() =>
+                      set(field.value, isDesc ? criterion.ascValue : criterion.descValue)
+                    }
+                    className={`${PILL_BASE} inline-flex items-center gap-1.5 ${
+                      active
+                        ? 'border-primary/60 bg-primary/15 text-primary'
+                        : 'border-border/60 bg-background text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    <span>{criterion.label}</span>
+                    {isDesc && <ArrowDown className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                    {isAsc && <ArrowUp className="h-3 w-3 shrink-0" aria-hidden="true" />}
+                  </button>
+                );
+              }}
+            />
+          </FilterSection>
+        );
+      }
+
       return (
         <FilterSection key={field.value} label={field.label}>
           <SelectMenu
@@ -207,9 +285,12 @@ export function FilterPanel({
       </FilterSection>
     );
   };
+  const isPillField = (field: MangaFilter) =>
+    PILL_TYPES.has(field.type) ||
+    (field.type === 'select' && parseDirectionalSortOptions(field.options) !== null);
   /** Dropdowns and text: short controls that sit side by side. */
-  const compact = fields.filter((field) => !PILL_TYPES.has(field.type));
-  const grouped = fields.filter((field) => PILL_TYPES.has(field.type));
+  const compact = fields.filter((field) => !isPillField(field));
+  const grouped = fields.filter(isPillField);
 
   return (
     <div className="mt-4 overflow-hidden rounded-2xl border border-border/60 bg-surface/40">

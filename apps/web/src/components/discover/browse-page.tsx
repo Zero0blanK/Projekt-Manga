@@ -158,6 +158,7 @@ export function DiscoverBrowsePage({
     lastSourceId.current = current;
     setFilterValues({});
     setSortValue('');
+    setShowFilters(false);
   }, [active?.id]);
 
   const filtersSettled =
@@ -182,6 +183,7 @@ export function DiscoverBrowsePage({
 
   const sortField = availableFilters.find((f) => f.value === SORT_FILTER_KEY);
   const sortOptions = (sortField?.options ?? []).filter((o) => o.value);
+  const filterFields = availableFilters.filter((f) => f.value !== SORT_FILTER_KEY);
 
   const language = capabilities?.languageFilter
     ? sourceLanguageValues(availableFilters, displayLanguage).language
@@ -395,7 +397,7 @@ export function DiscoverBrowsePage({
                 </button>
               </form>
             )}
-            {availableFilters.length > 0 && (
+            {filterFields.length > 0 && (
               <button
                 type="button"
                 onClick={() => setShowFilters((v) => !v)}
@@ -457,12 +459,8 @@ export function DiscoverBrowsePage({
         </div>
       )}
 
-      {showFilters && (
-        <FilterPanel
-          fields={availableFilters.filter((f) => f.value !== SORT_FILTER_KEY)}
-          values={filterValues}
-          onApply={setFilterValues}
-        />
+      {showFilters && filterFields.length > 0 && (
+        <FilterPanel fields={filterFields} values={filterValues} onApply={setFilterValues} />
       )}
 
       <section className="mt-8">
