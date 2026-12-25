@@ -8,8 +8,13 @@ vi.mock('next/navigation', () => ({
   usePathname: () => '/discover/preview/mangadex/a%2Fb',
 }));
 vi.mock('@/components/cover', () => ({
-  Cover: ({ alt, src }: { alt: string; src: string | null }) => (
-    <img alt={alt} src={src ?? undefined} />
+  Cover: ({ alt, src, priority }: { alt: string; src: string | null; priority?: boolean }) => (
+    <img alt={alt} src={src ?? undefined} data-priority={priority ? 'true' : 'false'} />
+  ),
+}));
+vi.mock('@/components/media', () => ({
+  AnimeBackdrop: ({ coverUrl }: { coverUrl?: string | null }) => (
+    <div data-testid="anime-top-backdrop" data-cover={coverUrl ?? ''} />
   ),
 }));
 
@@ -33,8 +38,11 @@ describe('the source title page while its details load', () => {
     render(<SourcePreviewShell />);
 
     expect(screen.getByRole('heading', { level: 1, name: 'Frieren' })).toBeInTheDocument();
-    expect(screen.getByRole('img', { name: 'Frieren' })).toHaveAttribute(
-      'src',
+    const img = screen.getByRole('img', { name: 'Frieren' });
+    expect(img).toHaveAttribute('src', '/api/source/image-proxy?url=x');
+    expect(img).toHaveAttribute('data-priority', 'true');
+    expect(screen.getByTestId('anime-top-backdrop')).toHaveAttribute(
+      'data-cover',
       '/api/source/image-proxy?url=x',
     );
     expect(screen.getByRole('status')).toHaveTextContent('Loading details from the source');

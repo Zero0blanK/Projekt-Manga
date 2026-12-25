@@ -27,6 +27,8 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => {
     ),
   };
 });
+const toast = vi.hoisted(() => vi.fn());
+vi.mock('@/hooks/use-toast', () => ({ toast }));
 // "My own Suwayomi server" is its own form, tested on its own.
 vi.mock('@/components/settings/suwayomi-server', () => ({
   SuwayomiServer: () => <form aria-label="Suwayomi server" />,
@@ -144,7 +146,10 @@ describe('Settings › Extensions › Extension engine', () => {
       screen.getByText(/engine v2\.4\.2366 · Java jdk-21\.0\.13\.1\+2 · 420 MB on disk/),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Check for updates' }));
-    expect(await screen.findByText('You have the latest versions.')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ description: 'You have the latest versions.' }),
+    );
+    expect(screen.queryByText('You have the latest versions.')).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Stop' }));
     expect(await screen.findByRole('button', { name: 'Start' })).toBeInTheDocument();
   });

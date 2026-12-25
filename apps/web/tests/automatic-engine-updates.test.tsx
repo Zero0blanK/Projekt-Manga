@@ -48,7 +48,7 @@ const animeBase = (overrides: Partial<AnimeEngineStatus> = {}): AnimeEngineStatu
   lastLines: [],
   diskBytes: 180 * 1024 * 1024,
   startWithServer: true,
-  repository: 'Zero0blanK/projektmanga-anime-engine',
+  repository: 'Zero0blanK/ProMa-Engines',
   licenses: [],
   ...overrides,
 });
@@ -105,12 +105,12 @@ describe('AutomaticEngineUpdates & EnginesPanel update notifications', () => {
     await waitFor(() => expect(toastMock).toHaveBeenCalledTimes(1));
     expect(toastMock).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: 'Anime engine v0.3.1 available',
+        title: 'ProMa-Engines v0.3.1 available',
         description: '489 KB quick update ready in Settings.',
       }),
     );
     expect(showNotificationMock).toHaveBeenCalledWith({
-      title: 'Anime engine v0.3.1 available',
+      title: 'ProMa-Engines v0.3.1 available',
       body: '489 KB quick update ready in Settings.',
       tag: 'anime-engine-update',
       destination: '/settings#extensions',

@@ -56,9 +56,9 @@ describe('RestoreStatusCard', () => {
     const { container } = render(<RestoreStatusCard />);
     start(pending);
 
-    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeTruthy();
-    expect(screen.getByRole('progressbar', { name: 'Restore in progress' })).toBeTruthy();
-    expect(screen.getByText(/keep reading if you like/i)).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Restore in progress' })).toBeInTheDocument();
+    expect(screen.getByText(/keep reading if you like/i)).toBeInTheDocument();
     expect(container.querySelector('[aria-modal="true"]')).toBeNull();
   });
 
@@ -66,8 +66,10 @@ describe('RestoreStatusCard', () => {
     const { container } = render(<RestoreStatusCard />);
     start({ ...pending, failed: true });
 
-    expect(screen.getByRole('alert', { name: 'Restore could not be completed' })).toBeTruthy();
-    expect(screen.getByText(/transaction was rolled back/i)).toBeTruthy();
+    expect(
+      screen.getByRole('alert', { name: 'Restore could not be completed' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/transaction was rolled back/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     await waitFor(() => expect(container.querySelector('section')).toBeNull());
     expect(localStorage.getItem(key)).toBeNull();
@@ -77,11 +79,12 @@ describe('RestoreStatusCard', () => {
     const { container } = render(<RestoreStatusCard />);
     start({ ...pending, progress: { phase: 'Restoring chapters', completed: 4, total: 10 } });
     const bar = screen.getByRole('progressbar', { name: 'Restore in progress' });
-    expect(bar.getAttribute('aria-valuenow')).toBe('4');
-    expect(screen.getByText(/4 of 10 records/)).toBeTruthy();
+    expect(bar).toHaveAttribute('aria-valuenow', '4');
+    expect(bar).toHaveAttribute('aria-valuemax', '10');
+    expect(screen.getByText(/4 of 10 records/)).toBeInTheDocument();
 
     start({ ...pending, cancelled: true });
-    expect(screen.getByRole('alert', { name: 'Restore cancelled' })).toBeTruthy();
+    expect(screen.getByRole('alert', { name: 'Restore cancelled' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Acknowledge' }));
     await waitFor(() => expect(container.querySelector('section')).toBeNull());
   });
@@ -99,9 +102,9 @@ describe('RestoreStatusCard', () => {
 
     render(<RestoreStatusCard />);
 
-    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeTruthy();
-    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('4');
-    expect(screen.getByText(/Restoring chapters · 4 of 10 records/)).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '4');
+    expect(screen.getByText(/Restoring chapters · 4 of 10 records/)).toBeInTheDocument();
   });
 
   it('explains an account mismatch without its progress, and can stop tracking it', async () => {
@@ -117,12 +120,14 @@ describe('RestoreStatusCard', () => {
 
     const { container } = render(<RestoreStatusCard />);
 
-    expect(screen.getByRole('alert', { name: 'Restore belongs to another account' })).toBeTruthy();
+    expect(
+      screen.getByRole('alert', { name: 'Restore belongs to another account' }),
+    ).toBeInTheDocument();
     expect(screen.queryByText(/4 of 10 records/)).toBeNull();
     // Loaded on demand: it brings the sign-in forms with it.
     expect(
       await screen.findByRole('button', { name: 'Sign out to switch accounts' }, { timeout: 5000 }),
-    ).toBeTruthy();
+    ).toBeInTheDocument();
     // Its account may be gone for good; this used to leave the app blocked forever.
     fireEvent.click(screen.getByRole('button', { name: 'Stop tracking this restore' }));
     await waitFor(() => expect(container.querySelector('section')).toBeNull());
@@ -141,13 +146,15 @@ describe('RestoreStatusCard', () => {
     );
 
     const { rerender } = render(<RestoreStatusCard />);
-    expect(screen.getByRole('alert', { name: 'Restore belongs to another account' })).toBeTruthy();
+    expect(
+      screen.getByRole('alert', { name: 'Restore belongs to another account' }),
+    ).toBeInTheDocument();
 
     currentUser.user = { id: 'account-1', email: 'reader@example.test' };
     rerender(<RestoreStatusCard />);
 
-    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeTruthy();
-    expect(screen.getByText(/Writing · 4 of 10 records/)).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Restoring your library' })).toBeInTheDocument();
+    expect(screen.getByText(/Writing · 4 of 10 records/)).toBeInTheDocument();
   });
 
   it('does not expose progress or cancellation before session ownership is known', () => {
@@ -164,7 +171,7 @@ describe('RestoreStatusCard', () => {
 
     render(<RestoreStatusCard />);
 
-    expect(screen.getByRole('status', { name: 'Checking restore account' })).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Checking restore account' })).toBeInTheDocument();
     expect(screen.queryByText(/4 of 10 records/)).toBeNull();
     expect(screen.queryByRole('button', { name: /cancel before processing/i })).toBeNull();
   });
@@ -175,7 +182,7 @@ describe('RestoreStatusCard', () => {
 
     expect(
       screen.getByRole('alert', { name: 'Restore result could not be confirmed' }),
-    ).toBeTruthy();
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh and acknowledge' }));
     await waitFor(() => expect(container.querySelector('section')).toBeNull());
     expect(localStorage.getItem(key)).toBeNull();

@@ -39,7 +39,7 @@ describe('source preview route identifiers', () => {
       await renderPage({
         params: Promise.resolve({ sourceId: 'leercapitulo', mangaId: 'nkusp8ja47%2F1-mas-1' }),
       });
-      expect(details).toHaveBeenCalledWith('leercapitulo', 'nkusp8ja47/1-mas-1');
+      expect(details).toHaveBeenCalledWith('leercapitulo', 'nkusp8ja47/1-mas-1', undefined);
     },
   );
 });

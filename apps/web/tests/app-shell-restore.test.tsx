@@ -21,6 +21,7 @@ vi.mock('@/lib/use-app-ready', () => ({
   useDesktopApiStarting: () => ({ starting: false, startedAt: null }),
 }));
 vi.mock('@/lib/startup-static-data', () => ({ useWarmStartupStaticData: () => true }));
+vi.mock('@/lib/ui-settings-sync', () => ({ useUiSettingsSync: vi.fn() }));
 vi.mock('@/lib/app-store', () => ({ useSetting: (_key: string, fallback: unknown) => fallback }));
 vi.mock('@/lib/theme', () => ({
   applyAppearance: vi.fn(),

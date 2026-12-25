@@ -273,4 +273,25 @@ describe('buildDiagnosticReport', () => {
     expect(report).toContain('attempts=4');
     assertNoSecrets(report);
   });
+
+  it('builds cleanly when server events omit counts or runtime omits nested fields', async () => {
+    getRecentServerDiagnostics.mockResolvedValue([
+      {
+        at: '2026-10-10T00:00:00.000Z',
+        level: 'info',
+        area: 'server',
+        event: 'boot',
+      },
+    ]);
+    getServerRuntimeDiagnostics.mockResolvedValue({
+      uptimeSeconds: 12,
+      memoryMb: { rss: 48 },
+    });
+
+    const report = await buildDiagnosticReport();
+
+    expect(report).toContain('Projekt Manga diagnostic report');
+    expect(report).toContain('INFO server boot');
+    expect(report).toContain('Uptime: 12s');
+  });
 });

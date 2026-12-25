@@ -63,14 +63,16 @@ describe('FilterPills accessibility', () => {
     expect(removeCategory).not.toHaveBeenCalled();
   });
 
-  it('offers visible category actions without a context menu and confirms deletion', async () => {
+  it('keeps category pills clean without inline rename/delete buttons and confirms deletion from context menu', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<FilterPills filter="Favorites" onChange={onChange} />);
-    await user.click(screen.getByRole('button', { name: 'Rename category' }));
-    expect(await screen.findByRole('dialog', { name: 'Rename category' })).toBeVisible();
-    await user.click(screen.getByRole('button', { name: 'Cancel' }));
-    await user.click(screen.getByRole('button', { name: 'Delete category' }));
+    expect(screen.queryByRole('button', { name: 'Rename category' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete category' })).not.toBeInTheDocument();
+
+    const trigger = screen.getByRole('button', { name: /Favorites/ });
+    fireEvent.contextMenu(trigger, { clientX: 20, clientY: 20 });
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }));
     expect(removeCategory).not.toHaveBeenCalled();
     await user.click(await screen.findByRole('button', { name: 'Delete', exact: true }));
     expect(removeCategory).toHaveBeenCalledWith('Favorites');

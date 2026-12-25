@@ -28,7 +28,7 @@ vi.mock('@/lib/library-store', () => ({
 }));
 vi.mock('@/lib/extensions-store', () => ({
   useInstalledExtensions: () => ({ installed: [] }),
-  useSourceCatalog: () => ({ entries: [] }),
+  useSourceCatalog: () => ({ entries: [], repositories: [] }),
 }));
 vi.mock('@/components/discover/content-privacy', () => ({
   useContentPrivacy: () => [{ hideAdult: false }],
