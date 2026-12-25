@@ -10,26 +10,32 @@ export function openEventStream(
   init: EventSourceInit | undefined,
   attach: (source: EventSource) => void,
 ): () => void {
-  let source: EventSource;
+  let source: EventSource | undefined;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let delay = 1_000;
   let closed = false;
   const open = () => {
-    source = new EventSource(url, init);
-    source.addEventListener('open', () => {
-      delay = 1_000;
+    if (closed) return;
+    retry = undefined;
+    const current = new EventSource(url, init);
+    source = current;
+    current.addEventListener('open', () => {
+      if (current === source) delay = 1_000;
     });
-    source.addEventListener('error', () => {
-      if (closed || source.readyState !== EventSource.CLOSED) return;
+    current.addEventListener('error', () => {
+      if (closed || current !== source || current.readyState !== EventSource.CLOSED) return;
+      if (retry !== undefined) return;
       retry = setTimeout(open, delay);
       delay = Math.min(delay * 2, 30_000);
     });
-    attach(source);
+    attach(current);
   };
   open();
   return () => {
     closed = true;
     clearTimeout(retry);
-    source.close();
+    retry = undefined;
+    source?.close();
+    source = undefined;
   };
 }

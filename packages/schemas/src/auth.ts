@@ -9,7 +9,7 @@ const newPasswordSchema = z
   });
 
 export const registerBodySchema = z.object({
-  email: z.string().trim().toLowerCase().email(),
+  email: z.string().trim().toLowerCase().max(254).email(),
   password: newPasswordSchema,
   display_name: z
     .string()
@@ -21,20 +21,20 @@ export const registerBodySchema = z.object({
 export type RegisterBody = z.infer<typeof registerBodySchema>;
 
 export const loginBodySchema = z.object({
-  email: z.string().trim().toLowerCase().email(),
-  password: z.string().min(1, 'Password is required'),
+  email: z.string().trim().toLowerCase().max(254).email(),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 export type LoginBody = z.infer<typeof loginBodySchema>;
 
 /** Deleting an account can't be undone, so it asks for the password again rather than
  * trusting whoever holds an unlocked session. */
 export const deleteAccountBodySchema = z.object({
-  password: z.string().min(1, 'Password is required'),
+  password: z.string().min(1, 'Password is required').max(1024),
 });
 export type DeleteAccountBody = z.infer<typeof deleteAccountBodySchema>;
 
 export const changePasswordBodySchema = z.object({
-  current_password: z.string().min(1, 'Current password is required'),
+  current_password: z.string().min(1, 'Current password is required').max(1024),
   new_password: newPasswordSchema,
 });
 export type ChangePasswordBody = z.infer<typeof changePasswordBodySchema>;

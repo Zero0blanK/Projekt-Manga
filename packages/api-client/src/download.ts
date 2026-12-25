@@ -150,7 +150,7 @@ export interface DownloadEventHandlers {
 
 /** Subscribes to the download SSE stream (browser-only); returns an unsubscribe callback. */
 export function subscribeToDownloadEvents(handlers: DownloadEventHandlers): () => void {
-  return openEventStream(buildApiUrl('/downloads/events'), undefined, (source) => {
+  return openEventStream(buildApiUrl('/downloads/events'), { withCredentials: true }, (source) => {
     const listen = <T>(event: string, handler?: (payload: T) => void) => {
       if (!handler) return;
       source.addEventListener(event, (e) => {

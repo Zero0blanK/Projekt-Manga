@@ -70,14 +70,30 @@ export const fetchMangaUpdatesBodySchema = z.object({
 });
 export type FetchMangaUpdatesBody = z.infer<typeof fetchMangaUpdatesBodySchema>;
 
+const hasNoHeaderBreakOrNull = (value: string) =>
+  !value.includes('\r') && !value.includes('\n') && !value.includes('\0');
+
 /** One cookie from the desktop source browser's partition. Bounds mirror the sandbox's
  * own jar limits (apps/extensions/sandbox/cookieJar.ts). */
 export const sourceBrowserCookieSchema = z.object({
-  name: z.string().min(1).max(256),
-  value: z.string().max(4096),
-  domain: z.string().min(1).max(253),
+  name: z
+    .string()
+    .min(1)
+    .max(256)
+    .refine(hasNoHeaderBreakOrNull, 'Invalid characters in cookie name'),
+  value: z.string().max(4096).refine(hasNoHeaderBreakOrNull, 'Invalid characters in cookie value'),
+  domain: z
+    .string()
+    .min(1)
+    .max(253)
+    .refine(hasNoHeaderBreakOrNull, 'Invalid characters in cookie domain'),
   hostOnly: z.boolean().default(false),
-  path: z.string().startsWith('/').max(1024).default('/'),
+  path: z
+    .string()
+    .startsWith('/')
+    .max(1024)
+    .refine(hasNoHeaderBreakOrNull, 'Invalid characters in cookie path')
+    .default('/'),
   secure: z.boolean().default(false),
   httpOnly: z.boolean().default(false),
   /** Unix seconds; omitted for a session cookie. */
@@ -85,7 +101,11 @@ export const sourceBrowserCookieSchema = z.object({
 });
 
 export const sourceBrowserSessionBodySchema = z.object({
-  userAgent: z.string().min(1).max(512),
+  userAgent: z
+    .string()
+    .min(1)
+    .max(512)
+    .regex(/^[\x20-\x7e]+$/, 'User-Agent must be printable ASCII'),
   /** Omitted to change only the User-Agent and keep the stored cookies. */
   cookies: z.array(sourceBrowserCookieSchema).max(300).optional(),
 });

@@ -54,6 +54,15 @@ export function isUnreachable(error: unknown): boolean {
   return error.kind === 'http' && error.status >= 502 && error.status <= 504;
 }
 
+/** True for transient/auth failures where queued progress should stay in the outbox and retry later. */
+function isRetryableFlushError(error: unknown): boolean {
+  if (isUnreachable(error)) return true;
+  if (!(error instanceof ApiError) || error.kind !== 'http') return false;
+  return (
+    error.status === 401 || error.status === 408 || error.status === 429 || error.status >= 500
+  );
+}
+
 export function pendingProgressWrites(): PendingWrite[] {
   return store?.read() ?? [];
 }
@@ -157,10 +166,12 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
         .sort((a, b) => a.at - b.at);
       for (const entry of mine) {
         const outcome = await withKeyLock(entry.key, async () => {
+          // Abort immediately if the store was unmounted or the signed-in account changed.
+          if (!store || store.owner() !== owner) return 'stop' as const;
           // Re-check the live store right before sending: if a newer online write already
           // superseded or updated this key while an earlier entry was flushing, skip it so
           // stale progress can never overwrite newer server state.
-          const stillCurrent = store!
+          const stillCurrent = store
             .read()
             .some((e) => e.key === entry.key && e.owner === owner && e.at === entry.at);
           if (!stillCurrent) return 'skip' as const;
@@ -168,13 +179,14 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
             await request(entry.path, { method: 'POST', body: entry.body });
             sent++;
           } catch (error) {
-            if (isUnreachable(error) || (error instanceof ApiError && error.status === 401)) {
+            if (isRetryableFlushError(error)) {
               return 'stop' as const;
             }
           }
-          // Sent or refused: either way it leaves, unless a newer write replaced it meanwhile.
-          const now = store!.read();
-          store!.write(
+          if (!store || store.owner() !== owner) return 'stop' as const;
+          // Sent or refused (permanent 4xx): either way it leaves, unless a newer write replaced it meanwhile.
+          const now = store.read();
+          store.write(
             now.filter((e) => !(e.key === entry.key && e.owner === owner && e.at === entry.at)),
           );
           changed();
@@ -182,7 +194,10 @@ export function flushProgressOutbox(): Promise<{ sent: number; remaining: number
         });
         if (outcome === 'stop') break;
       }
-      return { sent, remaining: store.read().filter((e) => e.owner === owner).length };
+      return {
+        sent,
+        remaining: store ? store.read().filter((e) => e.owner === owner).length : 0,
+      };
     } finally {
       flushing = null;
     }

@@ -12,11 +12,18 @@ export function setProgressWriteHold(next: ProgressWriteHold | null): void {
 /** Waits while writes are held (e.g. during a restore); returns false if superseded by a newer write for `key`. */
 export async function awaitProgressWrite(key: string): Promise<boolean> {
   const waiting = hold?.();
-  if (!waiting) return true;
+  if (!waiting) {
+    newestByKey.delete(key);
+    return true;
+  }
   const ticket = ++tickets;
   newestByKey.set(key, ticket);
-  await waiting;
-  if (newestByKey.get(key) !== ticket) return false;
-  newestByKey.delete(key);
-  return true;
+  try {
+    await waiting;
+    return newestByKey.get(key) === ticket;
+  } finally {
+    if (newestByKey.get(key) === ticket) {
+      newestByKey.delete(key);
+    }
+  }
 }

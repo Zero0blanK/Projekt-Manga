@@ -25,3 +25,4 @@ export * from './suwayomi.js';
 export * from './animeEngine.js';
 export * from './torrent.js';
 export * from './animeMetadata.js';
+export * from './uiSettings.js';
