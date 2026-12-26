@@ -123,31 +123,54 @@ pub fn restorable_bounds(
     if monitors.is_empty() || saved.width == 0 || saved.height == 0 {
         return None;
     }
-    const GRAB_W: i32 = 120;
-    const GRAB_H: i32 = 32;
-    let sw = saved.width as i32;
+    const GRAB_W: i64 = 120;
+    const GRAB_H: i64 = 32;
+    let sx = saved.x as i64;
+    let sy = saved.y as i64;
+    let sw = saved.width as i64;
     let matched = monitors.iter().find(|&&(mx, my, mw, mh)| {
-        let overlap_w = (saved.x + sw).min(mx + mw as i32) - saved.x.max(mx);
-        let overlap_h = (saved.y + GRAB_H).min(my + mh as i32) - saved.y.max(my);
+        let mx = mx as i64;
+        let my = my as i64;
+        let mw = mw as i64;
+        let mh = mh as i64;
+        let overlap_w = (sx + sw).min(mx + mw) - sx.max(mx);
+        let overlap_h = (sy + GRAB_H).min(my + mh) - sy.max(my);
         overlap_w >= GRAB_W.min(sw) && overlap_h >= GRAB_H / 2
     })?;
-    let (_, _, mw, mh) = *matched;
+    let (mx, my, mw, mh) = *matched;
+    let width = saved.width.max(min_w).min(mw);
+    let height = saved.height.max(min_h).min(mh);
+    let max_x = mx.saturating_add(mw.saturating_sub(width) as i32);
+    let max_y = my.saturating_add(mh.saturating_sub(height) as i32);
     Some(WindowBounds {
-        x: saved.x,
-        y: saved.y,
-        width: saved.width.max(min_w).min(mw),
-        height: saved.height.max(min_h).min(mh),
+        x: saved.x.clamp(mx, max_x.max(mx)),
+        y: saved.y.clamp(my, max_y.max(my)),
+        width,
+        height,
         maximized: saved.maximized,
     })
 }
 
 pub fn save_prefs(data_dir: &Path, prefs: &DesktopPrefs) {
+    static SAVE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _guard = SAVE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let _ = std::fs::create_dir_all(data_dir);
     if let Ok(raw) = serde_json::to_string_pretty(prefs) {
         let tmp = data_dir.join(format!("desktop-prefs.{}.tmp", pm_server::db::new_id()));
         if std::fs::write(&tmp, &raw).is_ok() {
-            if std::fs::rename(&tmp, prefs_path(data_dir)).is_err() {
-                let _ = std::fs::copy(&tmp, prefs_path(data_dir));
+            let target = prefs_path(data_dir);
+            let mut renamed = false;
+            for _ in 0..3 {
+                if std::fs::rename(&tmp, &target).is_ok() {
+                    renamed = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            if !renamed {
                 let _ = std::fs::remove_file(&tmp);
             }
         }

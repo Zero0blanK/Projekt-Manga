@@ -290,8 +290,9 @@ fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
 }
 
 fn looks_like_markup_or_script(bytes: &[u8]) -> bool {
-    let head = std::str::from_utf8(&bytes[..bytes.len().min(64)])
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(96)])
         .unwrap_or("")
+        .trim_start_matches('\u{feff}')
         .trim_start()
         .to_ascii_lowercase();
     head.starts_with("<svg")
@@ -299,6 +300,7 @@ fn looks_like_markup_or_script(bytes: &[u8]) -> bool {
         || head.starts_with("<!doctype")
         || head.starts_with("<html")
         || head.starts_with("<script")
+        || head.starts_with("<!--")
 }
 
 /// Rename-stable SHA-256 over up to the first 1 MiB + last 64 KiB + total file length.
@@ -454,11 +456,19 @@ fn normalize_zip_rel(base_dir: &str, href: &str) -> String {
 fn extract_tag_attr(tag: &str, attr: &str) -> Option<String> {
     for quote in ['"', '\''] {
         let pat = format!("{attr}={quote}");
-        if let Some(idx) = tag.find(&pat) {
-            let after = &tag[idx + pat.len()..];
-            if let Some(end) = after.find(quote) {
-                return Some(after[..end].to_string());
+        let mut offset = 0usize;
+        while let Some(rel) = tag[offset..].find(&pat) {
+            let idx = offset + rel;
+            let boundary_ok = idx == 0
+                || tag.as_bytes()[idx - 1].is_ascii_whitespace();
+            if boundary_ok {
+                let after = &tag[idx + pat.len()..];
+                if let Some(end) = after.find(quote) {
+                    return Some(after[..end].to_string());
+                }
+                break;
             }
+            offset = idx + 1;
         }
     }
     None
@@ -634,6 +644,8 @@ fn inspect_archive_file(
     const MAX_COMICINFO_BYTES: u64 = 64 * 1024;
     const MAX_OPF_BYTES: u64 = 256 * 1024;
     const MAX_EPUB_DOCS: usize = 600;
+    const MAX_EPUB_DOCS_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+    let mut epub_docs_bytes = 0usize;
     let entry_count = archive.len().min(MAX_ARCHIVE_ENTRIES);
     for i in 0..entry_count {
         let Ok(entry) = archive.by_index(i) else {
@@ -653,6 +665,7 @@ fn inspect_archive_file(
             }
         } else if is_epub
             && epub_docs.len() < MAX_EPUB_DOCS
+            && epub_docs_bytes < MAX_EPUB_DOCS_TOTAL_BYTES
             && (lower == "meta-inf/container.xml"
                 || lower.ends_with(".opf")
                 || lower.ends_with(".xhtml")
@@ -663,7 +676,9 @@ fn inspect_archive_file(
             let mut txt = String::new();
             if entry.take(MAX_OPF_BYTES + 1).read_to_string(&mut txt).is_ok()
                 && (txt.len() as u64) <= MAX_OPF_BYTES
+                && epub_docs_bytes.saturating_add(txt.len()) <= MAX_EPUB_DOCS_TOTAL_BYTES
             {
+                epub_docs_bytes += txt.len();
                 epub_docs.insert(name, txt);
             }
         } else if is_image_name(&name) && pages.len() < MAX_ARCHIVE_PAGES {
@@ -691,6 +706,9 @@ fn inspect_image_folder(dir: &Path) -> Result<(Vec<String>, ComicXmlMeta, String
     let mut comic_meta = ComicXmlMeta::default();
     let mut sized_pages: Vec<(String, u64)> = Vec::new();
     for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+            continue;
+        }
         let p = entry.path();
         if !p.is_file() {
             continue;
@@ -894,6 +912,9 @@ fn scan_folder_recursive(
     let mut has_images = false;
     let mut subdirs = Vec::new();
     for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|ft| ft.is_symlink()) {
+            continue;
+        }
         let p = entry.path();
         if p.is_file() {
             if is_supported_archive_file(&p) {
@@ -1049,7 +1070,7 @@ pub fn read_archive_page(data_dir: &Path, id: &str, index: usize) -> Result<Arch
     if bytes.len() as u64 > MAX_PAGE_BYTES {
         return Err("The comic page exceeds the 32 MiB limit.".into());
     }
-    if looks_like_markup_or_script(&bytes) {
+    if looks_like_markup_or_script(&bytes) || (bytes.len() >= 12 && sniff_image_mime(&bytes).is_none()) {
         return Err("Unsupported or unsafe comic page content.".into());
     }
     let detected_mime = sniff_image_mime(&bytes).unwrap_or_else(|| mime_for_name(page_name));
@@ -1071,11 +1092,18 @@ pub fn remove_archive(data_dir: &Path, id: &str) -> Result<bool, String> {
     if rec.linked != Some(true) {
         let managed = archives_storage_dir(data_dir);
         let p = PathBuf::from(&rec.source_path);
-        if p.starts_with(&managed) {
-            if rec.is_folder || p.is_dir() {
-                let _ = std::fs::remove_dir_all(&p);
-            } else {
-                let _ = std::fs::remove_file(&p);
+        let is_symlink = std::fs::symlink_metadata(&p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true);
+        if !is_symlink {
+            if let (Ok(canon_managed), Ok(canon_p)) = (std::fs::canonicalize(&managed), std::fs::canonicalize(&p)) {
+                if canon_p.starts_with(&canon_managed) && canon_p != canon_managed {
+                    if rec.is_folder || canon_p.is_dir() {
+                        let _ = std::fs::remove_dir_all(&canon_p);
+                    } else {
+                        let _ = std::fs::remove_file(&canon_p);
+                    }
+                }
             }
         }
     }

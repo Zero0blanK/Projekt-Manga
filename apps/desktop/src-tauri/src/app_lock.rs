@@ -31,6 +31,7 @@ pub struct AppLockManager {
     data_dir: PathBuf,
     inner: Mutex<LockInner>,
     server_locked: Mutex<Option<Arc<AtomicBool>>>,
+    unlocking: AtomicBool,
 }
 
 impl AppLockManager {
@@ -122,7 +123,12 @@ impl AppLockManager {
                 locked: starts_locked,
             }),
             server_locked: Mutex::new(None),
+            unlocking: AtomicBool::new(false),
         })
+    }
+
+    pub fn is_unlocking(&self) -> bool {
+        self.unlocking.load(Ordering::Acquire)
     }
 
     pub fn state_json(&self) -> Value {
@@ -228,16 +234,19 @@ impl AppLockManager {
 
     pub fn lock_now(&self, app: &AppHandle) -> Value {
         {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.config.is_none() {
                 return json!({ "enabled": false, "idleMinutes": 0, "locked": false });
             }
             g.locked = true;
         }
+        self.unlocking.store(false, Ordering::Release);
         self.sync_server_flag(true);
         for (label, win) in app.webview_windows() {
-            if label != "lock" {
+            if label == "main" {
                 let _ = win.hide();
+            } else if label != "lock" {
+                let _ = win.close();
             }
         }
         show_lock_window(app);
@@ -246,7 +255,7 @@ impl AppLockManager {
 
     pub fn unlock(&self, app: &AppHandle, pin: &str) -> Value {
         let res = {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             match self.verify_pin_locked(&mut g, pin) {
                 Ok(true) => {
                     g.locked = false;
@@ -258,6 +267,7 @@ impl AppLockManager {
         };
         match res {
             Ok(()) => {
+                self.unlocking.store(true, Ordering::Release);
                 self.sync_server_flag(false);
                 if let Some(lw) = app.get_webview_window("lock") {
                     let _ = lw.close();
@@ -346,7 +356,7 @@ pub fn show_lock_window(app: &AppHandle) {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     // Closing the lock prompt while still locked quits cleanly (no hidden zombie).
                     if let Some(shell) = app_clone.try_state::<crate::ShellState>() {
-                        if shell.lock.is_locked() {
+                        if shell.lock.is_locked() && !shell.lock.is_unlocking() {
                             shell.shutdown_and_exit(&app_clone);
                         }
                     }
@@ -437,7 +447,6 @@ pub fn spawn_os_screen_lock_listener(app: AppHandle, lock: Arc<AppLockManager>) 
     const WTS_SESSION_LOCK: usize = 0x7;
     const PBT_APMSUSPEND: usize = 0x4;
     const NOTIFY_FOR_THIS_SESSION: u32 = 0;
-    const HWND_MESSAGE: isize = -3;
 
     #[repr(C)]
     #[allow(non_snake_case)]
@@ -536,6 +545,8 @@ pub fn spawn_os_screen_lock_listener(app: AppHandle, lock: Arc<AppLockManager>) 
             lpszClassName: class_name.as_ptr(),
         };
         let _ = RegisterClassW(&wc);
+        // Use a hidden top-level window (parent = 0, without WS_VISIBLE) so both
+        // WM_WTSSESSION_CHANGE and broadcast WM_POWERBROADCAST (PBT_APMSUSPEND) are delivered.
         let hwnd = CreateWindowExW(
             0,
             class_name.as_ptr(),
@@ -545,7 +556,7 @@ pub fn spawn_os_screen_lock_listener(app: AppHandle, lock: Arc<AppLockManager>) 
             0,
             0,
             0,
-            HWND_MESSAGE,
+            0,
             0,
             0,
             std::ptr::null_mut(),

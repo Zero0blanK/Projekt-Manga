@@ -53,7 +53,7 @@ pub(crate) struct ShellState {
     updater: DesktopUpdater,
     logs: LogBuffer,
     tray_available: bool,
-    _instance_guard: Option<SingleInstanceGuard>,
+    instance_guard: Mutex<Option<SingleInstanceGuard>>,
     pending_open: Mutex<std::collections::VecDeque<PathBuf>>,
     allowed_drops: Mutex<HashSet<PathBuf>>,
     last_bounds_save: Mutex<Option<Instant>>,
@@ -124,6 +124,12 @@ fn acquire_single_instance_lock(prefs_dir: &Path) -> Option<SingleInstanceGuard>
     }
     #[cfg(not(target_os = "windows"))]
     {
+        use std::os::unix::io::AsRawFd;
+        const LOCK_EX: i32 = 2;
+        const LOCK_NB: i32 = 4;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
         let _ = std::fs::create_dir_all(prefs_dir);
         let lock_path = prefs_dir.join("desktop-instance.lock");
         let file = std::fs::OpenOptions::new()
@@ -132,13 +138,17 @@ fn acquire_single_instance_lock(prefs_dir: &Path) -> Option<SingleInstanceGuard>
             .write(true)
             .open(lock_path)
             .ok()?;
+        let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX | LOCK_NB) };
+        if rc != 0 {
+            return None;
+        }
         Some(SingleInstanceGuard { _file: file })
     }
 }
 
 impl ShellState {
     fn flush_prefs(&self) {
-        let p = self.prefs.lock().unwrap().clone();
+        let p = self.prefs.lock().unwrap_or_else(|e| e.into_inner()).clone();
         save_prefs(&self.prefs_dir, &p);
     }
 
@@ -149,9 +159,11 @@ impl ShellState {
         let sandbox = self.server.sandbox.clone();
         let local_tr = self.server.local_translation.clone();
         let _ = tokio::time::timeout(Duration::from_secs(4), async {
-            engines.shutdown_all().await;
-            sandbox.shutdown_all().await;
-            local_tr.stop_llama().await;
+            tokio::join!(
+                engines.shutdown_all(),
+                sandbox.shutdown_all(),
+                local_tr.stop_llama(),
+            );
         })
         .await;
     }
@@ -164,9 +176,11 @@ impl ShellState {
         let local_tr = self.server.local_translation.clone();
         self._rt.block_on(async move {
             let _ = tokio::time::timeout(Duration::from_secs(4), async {
-                engines.shutdown_all().await;
-                sandbox.shutdown_all().await;
-                local_tr.stop_llama().await;
+                tokio::join!(
+                    engines.shutdown_all(),
+                    sandbox.shutdown_all(),
+                    local_tr.stop_llama(),
+                );
             })
             .await;
         });
@@ -176,8 +190,8 @@ impl ShellState {
         if self.quitting.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.updater.maybe_install_on_quit_blocking(&self._rt);
         self.shutdown_children();
+        self.updater.maybe_install_on_quit_blocking(&self._rt);
         app.exit(0);
     }
 
@@ -185,8 +199,8 @@ impl ShellState {
         if self.quitting.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.updater.maybe_install_on_quit().await;
         self.shutdown_children_async().await;
+        self.updater.maybe_install_on_quit().await;
         app.exit(0);
     }
 
@@ -197,6 +211,9 @@ impl ShellState {
             return Ok(());
         }
         self.shutdown_children();
+        // Release the OS single-instance lock BEFORE spawning the replacement process so it
+        // never sees ERROR_ALREADY_EXISTS and self-terminates.
+        *self.instance_guard.lock().unwrap_or_else(|e| e.into_inner()) = None;
         std::process::Command::new(&exe)
             .args(&args)
             .spawn()
@@ -268,6 +285,12 @@ fn open_external_url(url_str: &str) {
 }
 
 fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
+    let Some(state) = app.try_state::<ShellState>() else {
+        return;
+    };
+    if state.lock.is_locked() {
+        return;
+    }
     let aux_count = app
         .webview_windows()
         .keys()
@@ -276,11 +299,8 @@ fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
     if aux_count >= 8 {
         return;
     }
-    let Some(state) = app.try_state::<ShellState>() else {
-        return;
-    };
     let webview_token = state.server.webview_token.clone();
-    let capture_hidden = state.prefs.lock().unwrap().capture_hidden;
+    let capture_hidden = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).capture_hidden;
     let label = format!("aux-{}", &pm_server::db::new_id()[..8]);
     let bridge_init = build_bridge_init_script(port);
     let app_for_nav = app.clone();
@@ -332,16 +352,19 @@ fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
 }
 
 fn open_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
+    let Some(state) = app.try_state::<ShellState>() else {
+        return;
+    };
+    if state.lock.is_locked() {
+        return;
+    }
     if let Some(existing) = app.get_webview_window("oauth-popup") {
         let _ = existing.navigate(oauth_url);
         let _ = existing.show();
         let _ = existing.set_focus();
         return;
     }
-    let Some(state) = app.try_state::<ShellState>() else {
-        return;
-    };
-    let capture_hidden = state.prefs.lock().unwrap().capture_hidden;
+    let capture_hidden = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).capture_hidden;
     let profile_dir = state.prefs_dir.join("oauth-popup-profile");
     let _ = std::fs::create_dir_all(&profile_dir);
     let app_for_nav = app.clone();
@@ -710,6 +733,9 @@ fn count_source_bundles_recursive(dir: &Path, depth: usize) -> usize {
 
 #[tauri::command]
 fn get_runtime_info(state: State<'_, ShellState>) -> Value {
+    if state.lock.is_locked() {
+        return locked_json();
+    }
     json!({
         "shell": "tauri-2",
         "backend": "rust-axum",
@@ -720,6 +746,9 @@ fn get_runtime_info(state: State<'_, ShellState>) -> Value {
 
 #[tauri::command]
 fn desktop_init_get_state(state: State<'_, ShellState>) -> Value {
+    if state.lock.is_locked() {
+        return locked_json();
+    }
     json!({
         "success": true,
         "data": {
@@ -816,8 +845,13 @@ async fn desktop_pick_folder(state: State<'_, ShellState>, title: Option<String>
     let picked = tokio::task::spawn_blocking(move || {
         let mut dialog = rfd::FileDialog::new();
         if let Some(t) = title {
-            if !t.trim().is_empty() {
-                dialog = dialog.set_title(&t);
+            let safe_title: String = t
+                .chars()
+                .filter(|c| !c.is_control() && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'))
+                .take(128)
+                .collect();
+            if !safe_title.trim().is_empty() {
+                dialog = dialog.set_title(&safe_title);
             }
         }
         dialog.pick_folder()
@@ -976,6 +1010,9 @@ fn desktop_clipboard_write_text(
     if state.lock.is_locked() {
         return Err("App is locked".to_string());
     }
+    if text.len() > 2 * 1024 * 1024 {
+        return Err("Clipboard text exceeds 2 MiB limit".to_string());
+    }
     write_native_clipboard_text(&text)?;
     Ok(json!({ "success": true, "message": "OK", "data": Value::Null }))
 }
@@ -989,6 +1026,9 @@ fn desktop_window_set_badge(
 ) -> Value {
     if state.lock.is_locked() {
         return locked_json();
+    }
+    if data_url.as_ref().is_some_and(|u| u.len() > 128 * 1024) {
+        return json!({ "success": false, "message": "Badge icon exceeds 128 KiB limit" });
     }
     if let Some(win) = app.get_webview_window("main") {
         #[cfg(target_os = "windows")]
@@ -1289,6 +1329,9 @@ fn desktop_lock_set(
     new_pin: String,
     idle_minutes: u64,
 ) -> Value {
+    if state.lock.is_locked() {
+        return locked_json();
+    }
     match state
         .lock
         .set_lock(current_pin.as_deref(), &new_pin, idle_minutes)
@@ -1300,6 +1343,9 @@ fn desktop_lock_set(
 
 #[tauri::command]
 fn desktop_lock_clear(state: State<'_, ShellState>, current_pin: String) -> Value {
+    if state.lock.is_locked() {
+        return locked_json();
+    }
     match state.lock.clear_lock(&current_pin) {
         Ok(data) => json!({ "success": true, "data": data }),
         Err(msg) => json!({ "success": false, "message": msg }),
@@ -1814,11 +1860,17 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
             dispatch_renderer_command(app, json!({ "type": "update-library" }));
         }
         "menu-reload" => {
+            if app.try_state::<ShellState>().is_some_and(|s| s.lock.is_locked()) {
+                return;
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.eval("window.location.reload();");
             }
         }
         "menu-fullscreen" => {
+            if app.try_state::<ShellState>().is_some_and(|s| s.lock.is_locked()) {
+                return;
+            }
             if let Some(win) = app.get_webview_window("main") {
                 let cur = win.is_fullscreen().unwrap_or(false);
                 let _ = win.set_fullscreen(!cur);
@@ -1829,6 +1881,10 @@ fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
             dispatch_renderer_command(app, json!({ "type": "command-palette" }));
         }
         "menu-check-updates" => {
+            if app.try_state::<ShellState>().is_some_and(|s| s.lock.is_locked()) {
+                show_or_unlock_main(app);
+                return;
+            }
             show_or_unlock_main(app);
             dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings#about" }));
             if let Some(shell) = app.try_state::<ShellState>() {
@@ -1863,6 +1919,10 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 dispatch_renderer_command(app, json!({ "type": "update-library" }));
             }
             "check-updates" => {
+                if app.try_state::<ShellState>().is_some_and(|s| s.lock.is_locked()) {
+                    show_or_unlock_main(app);
+                    return;
+                }
                 show_or_unlock_main(app);
                 dispatch_renderer_command(app, json!({ "type": "navigate", "path": "/settings#about" }));
                 if let Some(shell) = app.try_state::<ShellState>() {
@@ -2121,7 +2181,7 @@ fn main() {
                 updater: updater_mgr,
                 logs,
                 tray_available,
-                _instance_guard: instance_guard,
+                instance_guard: Mutex::new(instance_guard),
                 pending_open: Mutex::new(
                     pending_cli_archives.into_iter().collect::<std::collections::VecDeque<PathBuf>>(),
                 ),
@@ -2160,6 +2220,7 @@ fn main() {
             let app_for_nav = app.handle().clone();
             let app_for_new_win = app.handle().clone();
             let blank = Url::parse("about:blank").expect("valid blank WebView URL");
+            let effective_hidden = start_hidden && tray_available;
             let mut win_builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(blank))
                 .title("Projekt Manga")
                 .inner_size(
@@ -2169,7 +2230,7 @@ fn main() {
                 .min_inner_size(960.0, 640.0)
                 .always_on_top(always_on_top)
                 .content_protected(capture_hidden)
-                .visible(!start_hidden && !starts_locked)
+                .visible(!effective_hidden && !starts_locked)
                 .initialization_script(&bridge_init)
                 .on_navigation(move |nav_url| {
                     let host = nav_url.host_str().unwrap_or("");

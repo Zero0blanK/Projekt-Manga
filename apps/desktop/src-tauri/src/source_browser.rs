@@ -298,18 +298,12 @@ pub async fn open_and_capture(
         }
     }
 
-    let label = format!(
-        "source-{}",
-        source_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect::<String>()
-    );
+    let label = format!("source-{}", source_profile_key(&source_id));
 
     // Deduplicate concurrent capture calls for the same source: await the in-flight capture
     // instead of returning a stub "Window already open." error.
     let existing_rx = {
-        let mut map = in_flight_captures().lock().unwrap();
+        let mut map = in_flight_captures().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(tx) = map.get(&source_id) {
             Some(tx.subscribe())
         } else {
@@ -319,7 +313,10 @@ pub async fn open_and_capture(
         }
     };
     if let Some(mut rx) = existing_rx {
-        if show_window {
+        let locked = app
+            .try_state::<crate::ShellState>()
+            .is_some_and(|s| s.lock.is_locked());
+        if show_window && !locked {
             if let Some(existing) = app.get_webview_window(&label) {
                 let _ = existing.show();
                 let _ = existing.set_focus();
@@ -352,10 +349,23 @@ pub async fn open_and_capture(
         result: None,
     };
 
+    if app
+        .try_state::<crate::ShellState>()
+        .is_some_and(|s| s.lock.is_locked())
+    {
+        let res = json!({
+            "success": false,
+            "message": "App is locked",
+            "code": "APP_LOCKED",
+        });
+        guard.result = Some(res.clone());
+        return res;
+    }
+
     let visible = show_window || !close_when_passed;
     let capture_hidden = app
         .try_state::<crate::ShellState>()
-        .map(|s| s.prefs.lock().unwrap().capture_hidden)
+        .map(|s| s.prefs.lock().unwrap_or_else(|e| e.into_inner()).capture_hidden)
         .unwrap_or(false);
     let isolated_profile_dir = db_path
         .parent()

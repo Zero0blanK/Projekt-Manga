@@ -36,6 +36,7 @@ struct InnerState {
     checksums_sig_url: Option<String>,
     download_bytes: Option<u64>,
     downloaded_file: Option<PathBuf>,
+    downloaded_sha256: Option<String>,
     install_on_quit: bool,
 }
 
@@ -163,6 +164,12 @@ fn parse_semver(v: &str) -> (u64, u64, u64) {
 }
 
 fn is_newer(candidate: &str, current: &str) -> bool {
+    let clean_cand = candidate.trim().trim_start_matches('v');
+    let clean_cur = current.trim().trim_start_matches('v');
+    // Stable builds never auto-upgrade to pre-release tags (e.g. v2.0.1-rc.1).
+    if clean_cand.contains('-') && !clean_cur.contains('-') {
+        return false;
+    }
     parse_semver(candidate) > parse_semver(current)
 }
 
@@ -263,6 +270,7 @@ impl DesktopUpdater {
                 checksums_sig_url: None,
                 download_bytes: None,
                 downloaded_file: None,
+                downloaded_sha256: None,
                 install_on_quit: false,
             })),
         }
@@ -578,6 +586,7 @@ impl DesktopUpdater {
             s.status = "downloaded".to_string();
             s.download_percent = Some(100.0);
             s.downloaded_file = Some(target);
+            s.downloaded_sha256 = Some(actual_sha256);
         }
         self.state_json().await
     }
@@ -620,13 +629,44 @@ impl DesktopUpdater {
     }
 
     pub async fn install_now(&self) -> Result<(), String> {
-        let path = {
+        let (path, expected_sha256) = {
             let mut s = self.inner.lock().await;
             s.install_on_quit = false;
-            s.downloaded_file
+            let p = s
+                .downloaded_file
                 .clone()
-                .ok_or("No downloaded update ready to install.")?
+                .ok_or("No downloaded update ready to install.")?;
+            let h = s
+                .downloaded_sha256
+                .clone()
+                .ok_or("Missing verified checksum for downloaded update.")?;
+            (p, h)
         };
+        // Re-verify SHA-256 immediately before execution to prevent TOCTOU tampering.
+        let path_for_hash = path.clone();
+        let actual_sha256 = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            use std::io::Read;
+            let mut f = std::fs::File::open(&path_for_hash)
+                .map_err(|e| format!("Open installer for verification failed: {e}"))?;
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = f
+                    .read(&mut buf)
+                    .map_err(|e| format!("Read installer for verification failed: {e}"))?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+            }
+            Ok(hex_sha256(&hasher.finalize()))
+        })
+        .await
+        .map_err(|e| format!("Verify task failed: {e}"))??;
+        if !crypto::constant_time_eq(actual_sha256.as_bytes(), expected_sha256.as_bytes()) {
+            let _ = tokio::fs::remove_file(&path).await;
+            return Err("Downloaded installer failed integrity verification before launch.".to_string());
+        }
         #[cfg(target_os = "windows")]
         {
             let is_msi = path
