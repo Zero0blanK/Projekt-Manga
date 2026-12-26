@@ -12,7 +12,7 @@ base64 = "0.22"
 bcrypt = "0.17"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
-hmac = "0.12"
+hmac = "0.13"
 pbkdf2 = "0.12"
 rand = "0.9"
 ring = "0.17"
