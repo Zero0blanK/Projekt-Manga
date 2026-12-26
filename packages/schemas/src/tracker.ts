@@ -42,7 +42,13 @@ export type LinkTrackerBody = z.infer<typeof linkTrackerBodySchema>;
 export const connectTrackerBodySchema = z.object({
   username: z.string().trim().min(1).max(255).optional(),
   password: z.string().min(1).max(1024).optional(),
-  base_url: z.string().trim().url().max(2048).optional(),
+  base_url: z
+    .string()
+    .trim()
+    .max(2048)
+    .url()
+    .refine((value) => /^https?:\/\//i.test(value), 'URL must use http or https')
+    .optional(),
   api_key: z.string().trim().min(1).max(1024).optional(),
 });
 export type ConnectTrackerBody = z.infer<typeof connectTrackerBodySchema>;

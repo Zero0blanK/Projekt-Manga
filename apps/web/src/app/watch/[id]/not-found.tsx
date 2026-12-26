@@ -1,1 +1,5 @@
-export { default } from '../../manga/[id]/not-found';
+import { TitleNotFound } from '@/components/not-found-page';
+
+export default function WatchNotFound() {
+  return <TitleNotFound kind="anime" />;
+}

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { z } from 'zod';
 import { dohUrlSchema, sourceUserAgentSchema } from '@projekt-manga/schemas';
 import { parseTrustedExtensionSigningKeys } from '../utils/extensionSignature.js';
@@ -9,6 +12,7 @@ const blankAsUnset = (value: unknown) =>
 
 const envSchema = z.object({
   DATABASE_URL: z.string().min(1).optional(),
+  PROJEKT_MANGA_DATA_DIR: z.preprocess(blankAsUnset, z.string().min(1).optional()),
   SERVER_PORT: z.coerce.number().int().positive().default(4000),
   SERVER_HOST: z.string().min(1).optional(),
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -57,6 +61,61 @@ export type Env = z.infer<typeof envSchema>;
 export const DEFAULT_DATABASE_URL = 'file:./data/projektmanga.db';
 
 /**
+ * Resolves the OS-standard Desktop app data directory (`%APPDATA%\@projekt-manga\desktop` on
+ * Windows, `~/Library/Application Support/@projekt-manga/desktop` on macOS,
+ * `$XDG_CONFIG_HOME/@projekt-manga/desktop` or `~/.config/@projekt-manga/desktop` on Linux).
+ */
+export function resolveOsDesktopDataDir(
+  envLike: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform === 'win32') {
+    const appData = envLike.APPDATA?.trim() || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appData, '@projekt-manga', 'desktop');
+  }
+  if (platform === 'darwin') {
+    return path.join(os.homedir(), 'Library', 'Application Support', '@projekt-manga', 'desktop');
+  }
+  const configHome = envLike.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), '.config');
+  return path.join(configHome, '@projekt-manga', 'desktop');
+}
+
+/**
+ * Resolves the shared data directory for database, extensions, thumbnails, engines, backups,
+ * and shared UI settings:
+ * 1. Explicit `PROJEKT_MANGA_DATA_DIR` override.
+ * 2. Directory containing explicit `DATABASE_URL` (`file:...`).
+ * 3. Outside tests, if local `./data/projektmanga.db` does not exist yet and the OS Desktop
+ *    data directory already exists, share the Desktop directory so standalone Web + installed
+ *    Desktop use the same library and settings by default.
+ * 4. Fallback to `<cwd>/data`.
+ */
+export function resolveSharedDataDir(
+  envLike: {
+    DATABASE_URL?: string;
+    PROJEKT_MANGA_DATA_DIR?: string;
+    NODE_ENV?: string;
+  } = process.env,
+): string {
+  const explicitDir = envLike.PROJEKT_MANGA_DATA_DIR?.trim();
+  if (explicitDir) {
+    return path.resolve(explicitDir);
+  }
+  const databaseUrl = envLike.DATABASE_URL?.trim();
+  if (databaseUrl && databaseUrl.startsWith('file:')) {
+    return path.dirname(path.resolve(databaseUrl.slice('file:'.length)));
+  }
+  const localDir = path.resolve(process.cwd(), 'data');
+  if (envLike.NODE_ENV !== 'test' && !fs.existsSync(path.join(localDir, 'projektmanga.db'))) {
+    const desktopDir = resolveOsDesktopDataDir();
+    if (fs.existsSync(desktopDir)) {
+      return desktopDir;
+    }
+  }
+  return localDir;
+}
+
+/**
  * Resolves Express `trust proxy` setting; defaults to `loopback` so direct clients
  * cannot spoof `X-Forwarded-For` to bypass per-IP auth rate limits.
  */
@@ -74,7 +133,22 @@ export function resolveTrustProxy(raw: string | undefined): boolean | number | s
 
 /** Resolves and validates the SQLite `DATABASE_URL`. */
 export function resolveDatabaseConfig(env: Env): DatabaseConfig {
-  const raw = env.DATABASE_URL?.trim() || DEFAULT_DATABASE_URL;
+  const explicitDb = env.DATABASE_URL?.trim();
+  let raw = explicitDb;
+  if (!raw) {
+    if (env.PROJEKT_MANGA_DATA_DIR?.trim()) {
+      raw = `file:${path.join(path.resolve(env.PROJEKT_MANGA_DATA_DIR.trim()), 'projektmanga.db')}`;
+    } else if (env.NODE_ENV !== 'test') {
+      const localDb = path.resolve(process.cwd(), 'data', 'projektmanga.db');
+      const desktopDir = resolveOsDesktopDataDir();
+      raw =
+        !fs.existsSync(localDb) && fs.existsSync(desktopDir)
+          ? `file:${path.join(desktopDir, 'projektmanga.db')}`
+          : DEFAULT_DATABASE_URL;
+    } else {
+      raw = DEFAULT_DATABASE_URL;
+    }
+  }
 
   if (/^(mysql|mariadb|postgres|postgresql):/i.test(raw)) {
     throw new Error(

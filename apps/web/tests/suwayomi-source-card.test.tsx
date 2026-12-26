@@ -70,6 +70,8 @@ describe('a Suwayomi source in Discover', () => {
         onOpenOptions={vi.fn()}
       />,
     );
-    expect(screen.getByText(/v1\.4\.0 · @someone/)).toBeInTheDocument();
+    expect(screen.getByText('@someone')).toBeInTheDocument();
+    expect(screen.getByText('v1.4.0')).toBeInTheDocument();
+    expect(screen.getByText('English')).toBeInTheDocument();
   });
 });

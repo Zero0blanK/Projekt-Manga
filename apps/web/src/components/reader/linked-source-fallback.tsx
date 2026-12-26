@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { Layers } from 'lucide-react';
 import { getMangaChapters, getMangaLinks } from '@projekt-manga/api-client';
 import { useSources } from '@/lib/library-store';
+import { formatSourceLabel } from '@/lib/source-label';
 import { isLinkGroup } from '@/components/manga-detail/linked-sources';
 
 type Offer = { href: string; number: number; source: string };
@@ -25,7 +26,7 @@ export function LinkedSourceFallback({
   /** 'same': this chapter failed to load. 'next': there is no next chapter here. */
   need: 'same' | 'next' | null;
 }) {
-  const { sources } = useSources();
+  const { sources, loading: sourcesLoading } = useSources();
   const [offer, setOffer] = useState<Offer | null>(null);
 
   useEffect(() => {
@@ -73,7 +74,7 @@ export function LinkedSourceFallback({
   }, [mangaId, chapterNumber, need]);
 
   if (!need || !offer) return null;
-  const name = sources.find((source) => source.id === offer.source)?.name ?? offer.source;
+  const name = formatSourceLabel(offer.source, sources, { loading: sourcesLoading });
   return (
     <div
       role="status"

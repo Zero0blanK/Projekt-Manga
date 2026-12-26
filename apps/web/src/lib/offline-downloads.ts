@@ -61,7 +61,6 @@ export async function keepDownloadsOffline(downloads: DownloadSummary[]): Promis
     (download) => download.status === 'COMPLETED' && !kept.has(download.chapter_id),
   );
   if (completed.length === 0) return;
-  for (const download of completed) kept.add(download.chapter_id);
 
   const active = await worker();
   if (!active) return;
@@ -71,6 +70,7 @@ export async function keepDownloadsOffline(downloads: DownloadSummary[]): Promis
   // One chapter at a time: this runs behind whatever the reader is doing.
   for (const download of completed) {
     if (!navigator.onLine || !(await roomLeft())) return;
+    kept.add(download.chapter_id);
     try {
       const base = window.location.origin;
       if (!titles.has(download.manga_id)) {

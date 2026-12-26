@@ -24,6 +24,7 @@ import { toast } from '@/hooks/use-toast';
 import { desktopBridge } from '@/lib/desktop-bridge';
 import { refreshLibrary, setTitleInLibrary } from '@/lib/library-store';
 import { isAborted, reportError } from '@/lib/report-error';
+import { formatSourceLabel } from '@/lib/source-label';
 
 /**
  * Brings back downloads the app has no record of.
@@ -331,7 +332,7 @@ export function RestoreDownloads({ onRestored }: { onRestored: () => void }) {
                       {title.title}
                     </label>
                     <p className="text-xs text-muted-foreground">
-                      {title.sourceName ?? title.source}
+                      {title.sourceName ?? formatSourceLabel(title.source)}
                       {restorable &&
                         ` · ${plural(title.chapters.ready, 'chapter')} · ${formatBytes(title.sizeBytes)}`}
                     </p>

@@ -189,18 +189,24 @@ export function stopLlama(): void {
   if (stopping) fs.rmSync(pidFile(), { force: true });
 }
 
+export type ProcessNameReader = (pid: number) => Promise<string>;
+
+const defaultReadProcessName: ProcessNameReader = (pid) =>
+  process.platform === 'win32'
+    ? run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'])
+    : run('ps', ['-p', String(pid), '-o', 'comm=']);
+
 /**
  * Stops a llama-server left running when this server was killed or crashed (its exit hook
  * never ran): the process in the pid file, if it is still a llama-server.
  */
-export async function stopOrphanedLlama(): Promise<void> {
+export async function stopOrphanedLlama(
+  readProcessName: ProcessNameReader = defaultReadProcessName,
+): Promise<void> {
   swept = true;
   const pid = Number(await fs.promises.readFile(pidFile(), 'utf8').catch(() => ''));
   if (!Number.isInteger(pid) || pid <= 0 || pid === running?.process.pid) return;
-  const name =
-    process.platform === 'win32'
-      ? await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'])
-      : await run('ps', ['-p', String(pid), '-o', 'comm=']);
+  const name = await readProcessName(pid);
   // A recycled id belongs to some other program: leave it alone.
   if (name.toLowerCase().includes('llama-server')) {
     try {

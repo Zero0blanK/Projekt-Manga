@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { Cover } from '@/components/cover';
+import { AnimeBackdrop } from '@/components/media';
 import { PanelsTitleSkeleton } from '@/components/layout-skeletons';
 import { sourcePreviewSeed } from '@/lib/source-preview-seed';
 import { decodeSourceRouteId } from '@/lib/source-route-id';
@@ -36,21 +37,26 @@ export default function Loading() {
   );
 
   return (
-    <PanelsTitleSkeleton
-      title={seed?.title}
-      status={status}
-      cover={
-        seed ? (
-          <Cover
-            src={seed.thumbnailUrl}
-            alt={seed.title}
-            sourceId={sourceId}
-            className="aspect-[2/3] w-full"
-            rounded="rounded-xl"
-            priority
-          />
-        ) : undefined
-      }
-    />
+    <div className="relative">
+      {seed && <AnimeBackdrop coverUrl={seed.thumbnailUrl} sourceId={sourceId} />}
+      <PanelsTitleSkeleton
+        title={seed?.title}
+        status={status}
+        cover={
+          seed ? (
+            <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-border/50 bg-muted shadow-md dark:shadow-lg">
+              <Cover
+                src={seed.thumbnailUrl}
+                alt={seed.title}
+                sourceId={sourceId}
+                className="h-full w-full"
+                rounded="rounded-xl"
+                priority
+              />
+            </div>
+          ) : undefined
+        }
+      />
+    </div>
   );
 }

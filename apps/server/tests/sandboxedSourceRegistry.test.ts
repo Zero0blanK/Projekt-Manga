@@ -7,6 +7,9 @@ import { prismaMock } from './mocks/prismaMock.js';
 
 const spawnSandboxedSource = vi.fn();
 const dispose = vi.fn();
+const mockGetCapabilities = vi.fn();
+const mockSleep = vi.fn(() => true);
+let spawnFactory: ((...args: unknown[]) => Record<string, unknown>) | null = null;
 
 // The `/sandbox` subpath, matching what the registry imports.
 vi.mock('@projekt-manga/extensions/sandbox', async (importOriginal) => {
@@ -15,7 +18,16 @@ vi.mock('@projekt-manga/extensions/sandbox', async (importOriginal) => {
     ...actual,
     spawnSandboxedSource: (...args: unknown[]) => {
       spawnSandboxedSource(...args);
-      return { id: 'test-source', dispose };
+      if (spawnFactory) return spawnFactory(...args);
+      return {
+        id: 'test-source',
+        dispose,
+        getCapabilities: mockGetCapabilities,
+        isRunning: () => false,
+        isIdle: () => false,
+        lastUsedAt: () => 0,
+        sleep: mockSleep,
+      };
     },
   };
 });
@@ -58,6 +70,9 @@ beforeEach(async () => {
   process.env.EXTENSION_BUNDLES_DIR = tmpBundlesDir;
   spawnSandboxedSource.mockReset();
   dispose.mockReset();
+  mockGetCapabilities.mockReset();
+  mockSleep.mockReset().mockReturnValue(true);
+  spawnFactory = null;
 });
 
 afterEach(async () => {
@@ -65,6 +80,7 @@ afterEach(async () => {
   // source spawned by one test is reused by the next and its spawn never happens again.
   disposeAllSandboxedSources();
   delete process.env.EXTENSION_BUNDLES_DIR;
+  delete process.env.PROJEKT_MANGA_MAX_WARM_SANDBOXES;
   await fs.rm(tmpBundlesDir, { recursive: true, force: true });
 });
 
@@ -98,5 +114,76 @@ describe('getInstalledSandboxedSources', () => {
 
     expect(sources).toHaveLength(0);
     expect(spawnSandboxedSource).not.toHaveBeenCalled();
+  });
+
+  it('caches getCapabilities() on disk by source_code_hash so subsequent boots skip spawning', async () => {
+    await writeBundle(BUNDLE);
+    const caps = {
+      latest: true,
+      search: true,
+      filters: false,
+      languageFilter: false,
+      urlSearch: false,
+      nativePagination: true,
+    };
+    mockGetCapabilities.mockResolvedValue(caps);
+    prismaMock.installed_extension.findMany.mockResolvedValue([installedRow(BUNDLE_HASH)]);
+
+    const [first] = await getInstalledSandboxedSources();
+    expect(await first.getCapabilities!()).toEqual(caps);
+    expect(mockGetCapabilities).toHaveBeenCalledTimes(1);
+
+    // Wait briefly for fire-and-forget cache persistence, then simulate a fresh server boot.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    disposeAllSandboxedSources();
+    mockGetCapabilities.mockClear();
+
+    const [second] = await getInstalledSandboxedSources();
+    expect(await second.getCapabilities!()).toEqual(caps);
+    expect(mockGetCapabilities).not.toHaveBeenCalled();
+  });
+
+  it('evicts the oldest idle sandbox via LRU when onSpawn exceeds PROJEKT_MANGA_MAX_WARM_SANDBOXES', async () => {
+    process.env.PROJEKT_MANGA_MAX_WARM_SANDBOXES = '1';
+    const dir1 = path.join(tmpBundlesDir, 'ext-1');
+    const dir2 = path.join(tmpBundlesDir, 'ext-2');
+    await fs.mkdir(dir1, { recursive: true });
+    await fs.mkdir(dir2, { recursive: true });
+    await fs.writeFile(path.join(dir1, 'bundle.js'), BUNDLE);
+    await fs.writeFile(path.join(dir2, 'bundle.js'), BUNDLE);
+
+    const onSpawns = new Map<string, () => void>();
+    const sleeps = new Map<string, ReturnType<typeof vi.fn>>();
+    let runningId: string | null = 'ext-1';
+
+    spawnFactory = (meta: unknown, opts: unknown) => {
+      const m = meta as { id: string };
+      const o = opts as { onSpawn?: () => void };
+      const sleep = vi.fn(() => {
+        if (runningId === m.id) runningId = null;
+        return true;
+      });
+      sleeps.set(m.id, sleep);
+      if (o.onSpawn) onSpawns.set(m.id, o.onSpawn);
+      return {
+        id: m.id,
+        dispose,
+        isRunning: () => runningId === m.id,
+        isIdle: () => runningId === m.id,
+        lastUsedAt: () => (m.id === 'ext-1' ? 100 : 200),
+        sleep,
+      };
+    };
+
+    prismaMock.installed_extension.findMany.mockResolvedValueOnce([
+      installedRow(BUNDLE_HASH),
+      { ...installedRow(BUNDLE_HASH), id: 'ext-2', source_key: 'ext-2' },
+    ]);
+    await getInstalledSandboxedSources();
+
+    // Spawning ext-2 while ext-1 is running & idle triggers LRU eviction of ext-1.
+    runningId = 'test-source';
+    onSpawns.get('ext-2')!();
+    expect(sleeps.get('test-source')).toHaveBeenCalledTimes(1);
   });
 });

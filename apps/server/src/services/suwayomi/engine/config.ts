@@ -49,10 +49,10 @@ export function managedSettings(config: EngineConfig): Record<string, string | n
     updateMangas: false,
     autoDownloadNewChapters: false,
     backupInterval: 0,
-    // Its embedded Chromium (for extensions that need a web view) is off: when on, the
-    // engine downloads it from GitHub by itself on first start and runs it as a separate
-    // browser process, and nothing here downloads or runs without the user asking.
-    kcefEnabled: false,
+    // Embedded Chromium (KCEF) stays off by default so nothing downloads without consent.
+    // Once the user opts into Cloudflare bypass, enable KCEF (on non-macOS where supported)
+    // so extensions that solve Turnstile/JS challenges via WebView (e.g. Comix) also work.
+    kcefEnabled: Boolean(config.flareSolverrUrl) && process.platform !== 'darwin',
     // Cloudflare checks go through FlareSolverr when the user turned the bypass on and it
     // runs beside the engine; otherwise sources that ask for one fail with a clear error.
     flareSolverrEnabled: Boolean(config.flareSolverrUrl),

@@ -3,6 +3,7 @@ import type { Readable } from 'node:stream';
 import type { SourceErrorCode } from '@projekt-manga/types';
 import { detectRasterImageType, MAX_IMAGE_BYTES } from '../../utils/imageContent.js';
 import {
+  ensureSuwayomiConnection,
   getSuwayomiSettings,
   readSuwayomiConnection,
   type SuwayomiConnection,
@@ -36,6 +37,19 @@ export class SuwayomiError extends Error {
 
 export function requireConnection(): SuwayomiConnection {
   const connection = readSuwayomiConnection();
+  if (!connection) {
+    throw new SuwayomiError(
+      'NETWORK_ERROR',
+      getSuwayomiSettings()?.mode === 'built-in'
+        ? "The extension engine isn't running"
+        : 'The Suwayomi server is not connected',
+    );
+  }
+  return connection;
+}
+
+async function requireConnectionAsync(): Promise<SuwayomiConnection> {
+  const connection = await ensureSuwayomiConnection();
   if (!connection) {
     throw new SuwayomiError(
       'NETWORK_ERROR',
@@ -96,6 +110,14 @@ function graphqlError(message: string): SuwayomiError {
         : "This site wants a Cloudflare check, and Suwayomi's Cloudflare bypass is off. Turn on FlareSolverr in Suwayomi's settings (it needs a FlareSolverr server running) and try again.",
     );
   }
+  if (/cef is disabled/i.test(message)) {
+    return new SuwayomiError(
+      'BLOCKED',
+      getSuwayomiSettings()?.mode === 'built-in'
+        ? "This source needs Suwayomi's WebView (KCEF) to pass a site check. Turn on Cloudflare bypass in Settings › Extensions › Extension engine and restart the engine."
+        : "This source needs Suwayomi's WebView (KCEF) to pass a site check. Enable KCEF in Suwayomi's server settings and restart Suwayomi.",
+    );
+  }
   // Any package-qualified exception class name goes, not only java./kotlin. ones: names
   // from the libraries extensions are built on say nothing to the reader, and repeating the
   // same message after one ("HTTP error 404" twice) is dropped with it.
@@ -124,15 +146,19 @@ function graphqlError(message: string): SuwayomiError {
 export async function suwayomiGraphql<T>(
   query: string,
   variables: Record<string, unknown> = {},
-  connection: SuwayomiConnection = requireConnection(),
+  connection?: SuwayomiConnection,
 ): Promise<T> {
+  const activeConnection = connection ?? (await requireConnectionAsync());
   let body: { data?: T; errors?: Array<{ message?: unknown }> };
   try {
     const response = await axios.post(
-      `${connection.baseUrl}/api/graphql`,
+      `${activeConnection.baseUrl}/api/graphql`,
       { query, variables },
       {
-        headers: { ...headers(connection, 'application/json'), 'Content-Type': 'application/json' },
+        headers: {
+          ...headers(activeConnection, 'application/json'),
+          'Content-Type': 'application/json',
+        },
         timeout: GRAPHQL_TIMEOUT_MS,
         maxRedirects: 0,
         maxContentLength: MAX_GRAPHQL_BYTES,
@@ -229,7 +255,7 @@ export function isSuwayomiImageUrl(
 export async function openSuwayomiImage(
   url: string,
 ): Promise<{ stream: Readable; size: number | null }> {
-  const connection = requireConnection();
+  const connection = await requireConnectionAsync();
   if (!isSuwayomiImageUrl(url, connection)) {
     throw new SuwayomiError('BLOCKED', 'Not an image on the Suwayomi server');
   }
@@ -259,7 +285,7 @@ export async function fetchSuwayomiImage(
   url: string,
   signal?: AbortSignal,
 ): Promise<SuwayomiImage> {
-  const connection = requireConnection();
+  const connection = await requireConnectionAsync();
   if (!isSuwayomiImageUrl(url, connection)) {
     throw new SuwayomiError('BLOCKED', 'Not an image on the Suwayomi server');
   }

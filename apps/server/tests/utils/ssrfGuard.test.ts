@@ -3,6 +3,8 @@ import {
   assertPublicHttpUrl,
   isDisallowedIpAddress,
   isDisallowedRedirectHost,
+  loopbackOrPublicHttpAgent,
+  loopbackOrPublicLookup,
   UnsafeUrlError,
 } from '../../src/utils/ssrfGuard.js';
 
@@ -126,5 +128,28 @@ describe('isDisallowedRedirectHost', () => {
   it('allows a public IP literal or hostname', () => {
     expect(isDisallowedRedirectHost('93.184.216.34')).toBe(false);
     expect(isDisallowedRedirectHost('cdn.example.com')).toBe(false);
+  });
+});
+
+describe('loopbackOrPublicLookup & loopbackOrPublicHttpAgent', () => {
+  it('permits loopback and public IP literals while blocking RFC1918, metadata, and link-local', async () => {
+    const resolveIp = (host: string) =>
+      new Promise<string>((resolve, reject) => {
+        loopbackOrPublicLookup(host, {}, (err, address) => {
+          if (err) reject(err);
+          else resolve(address as string);
+        });
+      });
+
+    await expect(resolveIp('127.0.0.1')).resolves.toBe('127.0.0.1');
+    await expect(resolveIp('::1')).resolves.toBe('::1');
+    await expect(resolveIp('93.184.216.34')).resolves.toBe('93.184.216.34');
+
+    for (const blocked of ['10.0.0.1', '169.254.169.254', '192.168.1.1', 'fc00::1', 'fe80::1']) {
+      await expect(resolveIp(blocked)).rejects.toBeInstanceOf(UnsafeUrlError);
+      expect(() => loopbackOrPublicHttpAgent.createConnection({ host: blocked, port: 80 })).toThrow(
+        UnsafeUrlError,
+      );
+    }
   });
 });

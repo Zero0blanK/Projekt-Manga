@@ -31,7 +31,13 @@ const primaryButtonClass =
  * Keeps artwork unobstructed at rest and opens a theme-matched cover viewer dialog
  * displaying the full-resolution, uncropped cover with save and custom-cover controls.
  */
-export function MangaCoverDialog({ manga }: { manga: Manga }) {
+export function MangaCoverDialog({
+  manga,
+  placeholderCoverUrl,
+}: {
+  manga: Manga;
+  placeholderCoverUrl?: string | null;
+}) {
   const router = useRouter();
   const fileInput = useRef<HTMLInputElement | null>(null);
   const [busy, setBusy] = useState<'save' | 'change' | 'reset' | null>(null);
@@ -127,6 +133,7 @@ export function MangaCoverDialog({ manga }: { manga: Manga }) {
               sourceId={manga.source}
               mangaId={mangaId}
               src={manga.thumbnailUrl}
+              placeholderSrc={placeholderCoverUrl}
               alt={manga.title}
               rounded="rounded-xl"
               className="h-full w-full"

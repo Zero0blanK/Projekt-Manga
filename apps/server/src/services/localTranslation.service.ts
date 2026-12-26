@@ -237,19 +237,28 @@ function requireEnabled() {
 }
 
 /**
- * Waits for the models when they are already on disk; otherwise starts the download and
- * answers at once, so a request never hangs on a large download.
+ * Requires the models to already be on disk. Model downloads are host-admin actions triggered
+ * explicitly via `POST /api/translate/local/download` so ordinary reader requests cannot fill
+ * the server disk with multi-gigabyte downloads.
  */
 async function requireModels(id: TranslationModelId): Promise<void> {
   const state = await modelsState(id);
   if (state.state === 'ready') return;
-  if (!currentDownload()) void ensureModels(id).catch(() => undefined);
-  const percent =
-    state.state === 'downloading' ? Math.floor((state.downloaded / state.total) * 100) : 0;
+  if (state.state === 'downloading' || currentDownload()) {
+    const percent =
+      state.state === 'downloading' && state.total > 0
+        ? Math.floor((state.downloaded / state.total) * 100)
+        : 0;
+    const error = new ServiceUnavailableError(
+      `The translation models are downloading (${percent}%). Try again when they finish.`,
+    );
+    error.code = 'TRANSLATION_MODELS_DOWNLOADING';
+    throw error;
+  }
   const error = new ServiceUnavailableError(
-    `The translation models are downloading (${percent}%). Try again when they finish.`,
+    'The local translation models are not installed yet. Download them from Settings first.',
   );
-  error.code = 'TRANSLATION_MODELS_DOWNLOADING';
+  error.code = 'TRANSLATION_MODELS_MISSING';
   throw error;
 }
 

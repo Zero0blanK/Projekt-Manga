@@ -211,6 +211,89 @@ class GuardedHttpsAgent extends https.Agent {
 export const guardedHttpAgent: http.Agent = new GuardedHttpAgent({ lookup: guardedLookup });
 export const guardedHttpsAgent: https.Agent = new GuardedHttpsAgent({ lookup: guardedLookup });
 
+function isLoopbackIp(ip: string): boolean {
+  if (net.isIPv4(ip)) return isInRange(ip, '127.0.0.0/8', 4);
+  if (!net.isIPv6(ip) || ip.includes('%')) return false;
+  const normalized = ip.toLowerCase();
+  const mapped = unmapIpv4(normalized);
+  if (mapped !== null) return isInRange(mapped, '127.0.0.0/8', 4);
+  return isInRange(normalized, '::1/128', 6);
+}
+
+function isDisallowedNonLoopbackIp(ip: string): boolean {
+  return !isLoopbackIp(ip) && isPrivateOrReservedIp(ip);
+}
+
+/** Lookup permitting public or loopback IPs while still blocking RFC1918, link-local, and metadata IPs. */
+export const loopbackOrPublicLookup: net.LookupFunction = (hostname, options, callback) => {
+  dnsCallback.lookup(hostname, options, (err, address, family) => {
+    if (err) {
+      callback(err, address as string, family as number);
+      return;
+    }
+
+    const addresses = Array.isArray(address)
+      ? (address as { address: string }[]).map((entry) => entry.address)
+      : [address as string];
+
+    const blocked = addresses.find((candidate) => isDisallowedNonLoopbackIp(candidate));
+    if (blocked) {
+      callback(new UnsafeUrlError(`Refusing to connect to ${hostname} (${blocked})`), '', 0);
+      return;
+    }
+
+    callback(null, address as string, family as number);
+  });
+};
+
+function assertConnectHostLoopbackOrPublic(options: { host?: string; hostname?: string }): void {
+  const raw = options.host ?? options.hostname ?? '';
+  const host = unbracketHost(String(raw)).trim();
+  if (!host || isLocalhostName(host)) return;
+  if (net.isIP(host) && isDisallowedNonLoopbackIp(host)) {
+    throw new UnsafeUrlError(`Refusing to connect to ${host}`);
+  }
+}
+
+class LoopbackOrPublicHttpAgent extends http.Agent {
+  override createConnection(
+    options: http.ClientRequestArgs,
+    callback?: (err: Error | null, stream: net.Socket) => void,
+  ): net.Socket {
+    assertConnectHostLoopbackOrPublic(options as { host?: string; hostname?: string });
+    return (
+      http.Agent.prototype.createConnection as (
+        this: http.Agent,
+        opts: http.ClientRequestArgs,
+        cb?: (err: Error | null, stream: net.Socket) => void,
+      ) => net.Socket
+    ).call(this, options, callback);
+  }
+}
+
+class LoopbackOrPublicHttpsAgent extends https.Agent {
+  override createConnection(
+    options: https.RequestOptions,
+    callback?: (err: Error | null, stream: net.Socket) => void,
+  ): net.Socket {
+    assertConnectHostLoopbackOrPublic(options as { host?: string; hostname?: string });
+    return (
+      https.Agent.prototype.createConnection as (
+        this: https.Agent,
+        opts: https.RequestOptions,
+        cb?: (err: Error | null, stream: net.Socket) => void,
+      ) => net.Socket
+    ).call(this, options, callback);
+  }
+}
+
+export const loopbackOrPublicHttpAgent: http.Agent = new LoopbackOrPublicHttpAgent({
+  lookup: loopbackOrPublicLookup,
+});
+export const loopbackOrPublicHttpsAgent: https.Agent = new LoopbackOrPublicHttpsAgent({
+  lookup: loopbackOrPublicLookup,
+});
+
 /** Returns non-pooled guarded agents to bypass CDN keep-alive connection blocks. */
 export function freshGuardedAgents(): { httpAgent: http.Agent; httpsAgent: https.Agent } {
   return {

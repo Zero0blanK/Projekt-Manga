@@ -47,9 +47,12 @@ export function SelectMenu({
 }) {
   // One entry per value: a repeated one (from a source's own list, say) would be the same
   // choice twice, and React can't tell the two rows apart.
-  const choices = options.filter(
-    (option, index) => options.findIndex((other) => other.value === option.value) === index,
-  );
+  const seenValues = new Set<string>();
+  const choices = options.filter((option) => {
+    if (seenValues.has(option.value)) return false;
+    seenValues.add(option.value);
+    return true;
+  });
   const valueId = useId();
   const shown = choices.find((option) => option.value === value)?.label ?? placeholder;
   return (

@@ -7,12 +7,58 @@ export interface AnimeEngineUpdateOffer {
   incremental?: boolean;
 }
 
-/** The anime engine Projekt Manga installs and runs (server: services/animeEngine/managed.ts). */
+export type ProMaSolverProvider = 'off' | 'flaresolverr' | 'byparr';
+export type ProMaFlareSolverrMode = 'managed' | 'external';
+
+export interface ProMaSolverStatus {
+  provider: ProMaSolverProvider;
+  flareSolverrMode: ProMaFlareSolverrMode;
+  flareSolverrUrl: string;
+  byparrUrl: string;
+  timeoutSecs: number;
+  asResponseFallback: boolean;
+  managedFlareSolverr: {
+    supported: boolean;
+    installed: string | null;
+    running: boolean;
+    downloading: boolean;
+    downloadReceived?: number;
+    downloadTotal?: number | null;
+    downloadBytes: number | null;
+    error: string | null;
+    license: { name: string; license: string; url: string };
+  };
+  byparr: {
+    defaultUrl: string;
+    license: { name: string; license: string; url: string };
+  };
+}
+
+export interface ProMaSolverPatch {
+  provider?: ProMaSolverProvider;
+  flare_solverr_mode?: ProMaFlareSolverrMode;
+  flare_solverr_url?: string;
+  byparr_url?: string;
+  timeout_secs?: number;
+  as_response_fallback?: boolean;
+}
+
+export interface ProMaSolverTestResult {
+  ok: boolean;
+  url: string;
+  detectedProvider: 'byparr' | 'flaresolverr' | 'unknown';
+  version: string | null;
+  message: string;
+  latencyMs: number;
+  warning: string | null;
+}
+
+/** The unified ProMa-Engines engine Projekt Manga installs and runs. */
 export interface AnimeEngineStatus {
   state: 'not-installed' | 'downloading' | 'stopped' | 'starting' | 'running' | 'error';
-  /** False where no Java runtime is published for this platform. */
+  /** False where no compatible runtime is published for this platform. */
   supported: boolean;
-  /** An engine named by ANIME_ENGINE_URL is in use; this one is left alone. */
+  /** An engine named by PROMA_ENGINES_URL / ANIME_ENGINE_URL is in use; this one is left alone. */
   external: boolean;
   version: string | null;
   runtime?: string | null;
@@ -30,6 +76,7 @@ export interface AnimeEngineStatus {
   /** Installs a newer release as soon as a check finds one (on unless turned off). */
   autoUpdate?: boolean | null;
   repository: string;
+  cloudflareBypass?: ProMaSolverStatus;
   licenses: ReadonlyArray<{ name: string; license: string; url: string }>;
 }
 
@@ -70,4 +117,23 @@ export const setAnimeEngineAutoUpdate = (autoUpdate: boolean) =>
   request<AnimeEngineStatus>('/anime-engine/settings', {
     method: 'PUT',
     body: { auto_update: autoUpdate },
+  });
+
+export const saveAnimeEngineSolverSettings = (solver: ProMaSolverPatch) =>
+  request<AnimeEngineStatus>('/anime-engine/settings', {
+    method: 'PUT',
+    body: { solver },
+  });
+
+export const installAnimeEngineSolver = () =>
+  request<AnimeEngineStatus>('/anime-engine/solver/install', { method: 'POST' });
+
+export const uninstallAnimeEngineSolver = () =>
+  request<AnimeEngineStatus>('/anime-engine/solver', { method: 'DELETE' });
+
+export const testAnimeEngineSolver = (input?: { provider?: ProMaSolverProvider; url?: string }) =>
+  request<ProMaSolverTestResult>('/anime-engine/solver/test', {
+    method: 'POST',
+    body: input ?? {},
+    timeoutMs: 15_000,
   });

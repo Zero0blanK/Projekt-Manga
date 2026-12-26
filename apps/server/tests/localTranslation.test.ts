@@ -97,14 +97,19 @@ describe('local translation', () => {
     expect(res.status).toBe(400);
   });
 
-  it('answers at once while the models are missing, and starts downloading them', async () => {
+  it('answers 503 while the models are missing without starting an implicit download', async () => {
     const fetchMock = vi.fn(() => new Promise<Response>(() => undefined));
     vi.stubGlobal('fetch', fetchMock);
     const res = await request(app)
       .post('/api/translate/read')
       .send({ images: [PNG] });
     expect(res.status).toBe(503);
-    expect(res.body.message).toMatch(/downloading/);
+    expect(res.body.message).toMatch(/not installed/);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect((await modelsState('fugumt-fp32')).state).toBe('missing');
+
+    const dl = await request(app).post('/api/translate/local/download').send({});
+    expect(dl.status).toBe(200);
     await vi.waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         expect.stringContaining(`/${BASE_FILES[0].repo}/resolve/${BASE_FILES[0].revision}/`),

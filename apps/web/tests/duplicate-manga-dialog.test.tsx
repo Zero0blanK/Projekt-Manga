@@ -21,6 +21,7 @@ const refresh = vi.fn();
 let libraryRows: unknown[] = [];
 vi.mock('@/lib/library-store', () => ({
   useMangaLibrary: () => ({ manga: libraryRows, refresh }),
+  useSources: () => ({ sources: [], loading: false }),
 }));
 
 const toast = vi.fn();

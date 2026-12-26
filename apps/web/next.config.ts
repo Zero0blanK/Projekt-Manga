@@ -39,12 +39,38 @@ function apiIsLocalAddress(): boolean {
 
 const STANDALONE = process.env.PROJEKT_MANGA_STANDALONE === '1';
 
+function contentSecurityPolicy(): string {
+  const connectSources = ["'self'"];
+  if (!isRelativeApiUrl(API_URL)) {
+    try {
+      connectSources.push(new URL(API_URL).origin);
+    } catch {
+      // Ignore malformed API_URL at config time.
+    }
+  }
+  return [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "frame-ancestors 'self'",
+    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "media-src 'self' blob: https: http:",
+    "font-src 'self' data:",
+    "worker-src 'self' blob:",
+    `connect-src ${connectSources.join(' ')}`,
+  ].join('; ');
+}
+
 const nextConfig: NextConfig = {
   // Set by scripts/smoke.mjs, so it can run beside an open dev server.
   ...(process.env.NEXT_DIST_DIR ? { distDir: process.env.NEXT_DIST_DIR } : {}),
   ...(STANDALONE
     ? {
         output: 'standalone' as const,
+        // Disable Next.js in-memory incremental cache on desktop so RSS stays flat across navigations.
+        cacheMaxMemorySize: 0,
         // Trace hoisted workspace packages from the repo root.
         outputFileTracingRoot: path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..'),
       }
@@ -54,6 +80,7 @@ const nextConfig: NextConfig = {
       {
         source: '/(.*)',
         headers: [
+          { key: 'Content-Security-Policy', value: contentSecurityPolicy() },
           { key: 'X-Frame-Options', value: 'SAMEORIGIN' },
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },

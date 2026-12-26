@@ -260,7 +260,7 @@ export function SourceCatalog({
     runRow(`${item.repositoryId}:${item.entry.source_key}`, 'update', async () => {
       if (!item.installedId) return;
       try {
-        const changed = await extensionActions.checkForUpdate(item.installedId);
+        const changed = await extensionActions.checkForUpdate(item.installedId, confirmUnsigned);
         toast({
           description: changed
             ? `${repairSourceName(item.entry.name)} updated.`
@@ -337,7 +337,10 @@ export function SourceCatalog({
         primaryAction = {
           label: busy ? 'Installing…' : 'Install',
           ariaLabel: `Install ${row.name}`,
-          onClick: () => void engineActions.change(extension, 'install'),
+          onClick: () =>
+            void engineActions.change(extension, 'install', () =>
+              confirmUnsigned({ name: row.name, kind: 'apk' }),
+            ),
           disabled: extension.obsolete,
           busy,
           tone: 'primary',
@@ -347,7 +350,10 @@ export function SourceCatalog({
         primaryAction = {
           label: busy ? 'Updating…' : 'Update',
           ariaLabel: `Update ${row.name}`,
-          onClick: () => void engineActions.change(extension, 'update'),
+          onClick: () =>
+            void engineActions.change(extension, 'update', () =>
+              confirmUnsigned({ name: row.name, kind: 'apk' }),
+            ),
           busy,
           tone: 'amber',
           icon: <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />,
@@ -494,13 +500,13 @@ export function SourceCatalog({
             <EngineStatusNotice builtIn={engine.builtIn} list={engine.list} />
           </div>
         )}
-        {loading && showRepositories && (
+        {((loading && showRepositories) || (withEngine && engine.list.isPending)) && (
           <div className="mt-4 space-y-2">
             <Skeleton className="h-16 w-full rounded-xl" />
             <Skeleton className="h-16 w-full rounded-xl" />
           </div>
         )}
-        {resultCount === 0 && !loading && (
+        {resultCount === 0 && !loading && !(withEngine && engine.list.isPending) && (
           <p className="mt-4 text-sm text-muted-foreground">
             No sources match the current filters.
           </p>

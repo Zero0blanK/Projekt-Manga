@@ -16,7 +16,7 @@ import {
   type MigrationOptions,
 } from '@/lib/migration-state';
 import { sourceLanguageName } from '@/lib/source-language';
-import { sourceNameOfUnmatched } from '@/lib/external-backup/stored-names';
+import { formatSourceLabel } from '@/lib/source-label';
 import {
   bulkMigration,
   bulkProgress,
@@ -38,11 +38,8 @@ const optionLabels = (kind: ContentKind): Record<keyof MigrationOptions, string>
 });
 
 /** Titles an import kept without a source are stored under `imported:<name>`. */
-const sourceLabel = (id: string, name?: string) => {
-  if (name) return name;
-  const unmatched = sourceNameOfUnmatched(id);
-  return unmatched === null ? id : `${unmatched} (from a Tachiyomi/Mihon backup)`;
-};
+const sourceLabel = (id: string, name?: string) =>
+  name ? name : formatSourceLabel(id, undefined, { backupSuffix: true });
 
 /**
  * Library › Migrate a source: moves every library title from one source to others in one
@@ -103,7 +100,7 @@ export function BulkMigration({
   const targetOrder = preferences.sourceOrder.filter((id) =>
     targets.some((source) => source.id === id),
   );
-  const nameOf = (id: string) => sources.find((source) => source.id === id)?.name ?? id;
+  const nameOf = (id: string) => formatSourceLabel(id, sources);
   const progress = bulkProgress(work);
   const included = work.rows.filter(isIncluded).length;
   const remaining = work.rows.filter((row) => isIncluded(row) && row.run.state !== 'done').length;

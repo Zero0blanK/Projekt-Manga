@@ -3,6 +3,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { BACKUP_FILE_NAME_PATTERN } from '@projekt-manga/schemas';
 import type { BackupConfig, BackupFileInfo } from '@projekt-manga/types';
+import { resolveSharedDataDir } from '../configs/env.js';
 import { NotFoundError } from './customErrors.js';
 
 /**
@@ -22,7 +23,7 @@ const OWNER_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 /** Read on each call rather than captured at import: tests point it at a temp folder, and
  * the server's working directory is only final once startup has run. */
 export const backupRoot = (): string =>
-  path.resolve(process.env.BACKUP_DIR?.trim() || path.join(process.cwd(), 'data', 'backups'));
+  path.resolve(process.env.BACKUP_DIR?.trim() || path.join(resolveSharedDataDir(), 'backups'));
 
 const configFile = () => path.join(backupRoot(), 'config.json');
 

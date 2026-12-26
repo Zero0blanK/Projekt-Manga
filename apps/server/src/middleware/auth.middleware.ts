@@ -3,6 +3,12 @@ import authService, { SESSION_COOKIE_NAME, SESSION_TTL_MS } from '../services/au
 import { writeSessionCookie } from '../utils/sessionCookie.js';
 import sessionRepository from '../repositories/session.repository.js';
 import { UnauthorizedError } from '../utils/customErrors.js';
+import { isDirectLoopback } from './admin.middleware.js';
+import {
+  isSharedLocalSessionEnabled,
+  readActiveLocalSessionId,
+  writeActiveLocalSessionId,
+} from '../utils/localSharedSession.js';
 import type { user as User } from '@prisma/client';
 
 declare global {
@@ -27,7 +33,18 @@ export const LAST_SEEN_INTERVAL_MS = 5 * 60 * 1000;
  * routes that must reject anonymous requests use requireAuth in addition to this. */
 export async function attachUser(req: Request, res: Response, next: NextFunction) {
   const sessionToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
-  const result = await authService.getSessionUser(sessionToken);
+  let result = await authService.getSessionUser(sessionToken);
+  const canUseSharedLocal = isSharedLocalSessionEnabled() && isDirectLoopback(req);
+
+  if (result && canUseSharedLocal && !readActiveLocalSessionId()) {
+    // Seed the shared local session pointer for an already-signed-in loopback browser.
+    writeActiveLocalSessionId(result.session.id);
+  } else if (!result && canUseSharedLocal) {
+    const sharedSessionId = readActiveLocalSessionId();
+    if (sharedSessionId) {
+      result = await authService.getSessionUserById(sharedSessionId);
+    }
+  }
 
   if (result) {
     req.user = result.user;

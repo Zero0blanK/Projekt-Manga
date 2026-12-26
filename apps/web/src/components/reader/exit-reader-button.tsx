@@ -50,11 +50,12 @@ export function ExitReaderButton({
         )
       )
         return;
-      exit();
+      if (canGoBack) router.back();
+      else router.push(fallbackHref);
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  });
+  }, [escapeKey, canGoBack, router, fallbackHref]);
 
   return (
     <button

@@ -117,7 +117,7 @@ export function SourceResultCard({
   };
 
   const thumbnailUrl = item.thumbnail_url
-    ? buildImageProxyUrl(item.thumbnail_url, item.source)
+    ? buildImageProxyUrl(item.thumbnail_url, item.source || sourceId)
     : null;
   const previewHref = libraryEntry
     ? KIND_META[kind].detailHref(libraryEntry.id)

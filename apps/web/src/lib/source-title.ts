@@ -22,20 +22,29 @@ export async function fetchSourceTitle(
   sourceId: string,
   routeMangaId: string,
 ): Promise<SourceTitleResult> {
+  return fetchSourceTitleByKey(sourceId, decodeSourceRouteId(routeMangaId));
+}
+
+/** Reads a source title when the caller already has its native identifier. */
+export async function fetchSourceTitleByKey(
+  sourceId: string,
+  mangaId: string,
+  signal?: AbortSignal,
+): Promise<SourceTitleResult> {
   try {
-    const details = await getSourceMangaDetails(sourceId, decodeSourceRouteId(routeMangaId));
+    const details = await getSourceMangaDetails(sourceId, mangaId, signal);
     return { status: 'found', details };
   } catch (error) {
     if (!(error instanceof ApiError) || error.kind !== 'http') throw error;
     if (error.status === 404) return { status: 'missing-title' };
-    if (await isUninstalled(sourceId)) return { status: 'missing-source' };
+    if (await isUninstalled(sourceId, signal)) return { status: 'missing-source' };
     throw error;
   }
 }
 
-async function isUninstalled(sourceId: string): Promise<boolean> {
+async function isUninstalled(sourceId: string, signal?: AbortSignal): Promise<boolean> {
   try {
-    const sources = await getSources();
+    const sources = await getSources(signal);
     return !sources.some((source) => source.id === sourceId);
   } catch {
     return false;

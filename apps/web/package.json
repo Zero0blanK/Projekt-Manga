@@ -7,6 +7,8 @@
     "dev": "next dev",
     "prebuild": "npm run build --workspace=@projekt-manga/types && npm run build --workspace=@projekt-manga/schemas && npm run build --workspace=@projekt-manga/api-client && node scripts/copy-ocr-assets.mjs",
     "build": "next build",
+    "prebuild:spa": "npm run build --workspace=@projekt-manga/types && npm run build --workspace=@projekt-manga/schemas && npm run build --workspace=@projekt-manga/api-client && node scripts/copy-ocr-assets.mjs",
+    "build:spa": "vite build --config vite.spa.config.ts",
     "start": "next start",
     "lint": "eslint .",
     "format": "prettier --write . --ignore-path ../../.prettierignore",
@@ -94,6 +96,7 @@
     "globals": "^17.15.0",
     "typescript": "^7.0.2",
     "typescript-eslint": "^8.74.0",
+    "vite": "^8.3.6",
     "vitest": "^5.1.2"
   }
 }

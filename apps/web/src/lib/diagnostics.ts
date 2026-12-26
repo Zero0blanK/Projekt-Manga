@@ -157,11 +157,21 @@ function codeBlock(lines: string[]): string {
   return lines.length === 0 ? '_(empty)_' : ['```', ...lines, '```'].join('\n');
 }
 
+const SETTLED_TIMEOUT_MS = 10_000;
+
 async function settled<T>(promise: Promise<T>): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    return await promise;
+    return await Promise.race([
+      promise,
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), SETTLED_TIMEOUT_MS);
+      }),
+    ]);
   } catch {
     return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -194,16 +204,29 @@ function scraperSection(scraper: ScraperHealth | null): string {
 
 function serverEventsSection(events: ServerDiagnosticEvent[] | null): string[] {
   if (events === null) return ['_Could not read recent server events._'];
-  if (events.length === 0) return ['_(No recent server events.)_'];
+  if (!Array.isArray(events) || events.length === 0) return ['_(No recent server events.)_'];
   return events.slice(-40).map((entry) => {
-    const counts = Object.entries(entry.counts)
-      .slice(0, 8)
-      .map(([key, value]) => `${key}=${value}`)
-      .join(' ');
-    const fields = [entry.at, entry.level.toUpperCase(), entry.area, entry.event];
-    if (entry.requestId) fields.push(`request=${entry.requestId}`);
-    if (entry.jobId) fields.push(`job=${entry.jobId}`);
-    if (entry.code) fields.push(`code=${entry.code}`);
+    const raw = entry as ServerDiagnosticEvent & {
+      timestamp?: string;
+      category?: string;
+      message?: string;
+    };
+    const counts =
+      raw.counts && typeof raw.counts === 'object'
+        ? Object.entries(raw.counts)
+            .slice(0, 8)
+            .map(([key, value]) => `${key}=${value}`)
+            .join(' ')
+        : '';
+    const fields = [
+      raw.at ?? raw.timestamp ?? 'unknown',
+      String(raw.level ?? 'info').toUpperCase(),
+      raw.area ?? raw.category ?? 'server',
+      raw.event ?? raw.message ?? 'event',
+    ];
+    if (raw.requestId) fields.push(`request=${raw.requestId}`);
+    if (raw.jobId) fields.push(`job=${raw.jobId}`);
+    if (raw.code) fields.push(`code=${raw.code}`);
     if (counts) fields.push(counts);
     return scrubText(fields.join(' ')).slice(0, 300);
   });
@@ -256,9 +279,13 @@ function appHealthSection(d: DesktopDiagnostics | null): string[] {
   }
   const appUptime = d.appUptimeSeconds ?? d.uptimeSeconds?.app;
   const appMemory = d.appMemoryMb ?? d.memory?.appProcessesMb;
+  const shellLabel = d.electronVersion.startsWith('Tauri')
+    ? d.electronVersion
+    : `Electron ${d.electronVersion}`;
+  const backendLabel = d.nodeVersion.startsWith('Rust') ? d.nodeVersion : `Node ${d.nodeVersion}`;
   const lines = [
     `- App version: ${d.appVersion}${d.packaged === false ? ' (development)' : ''}`,
-    `- Runtime: Desktop (Electron ${d.electronVersion}, Node ${d.nodeVersion}, ${d.platform} ${d.arch})`,
+    `- Runtime: Desktop (${shellLabel}, ${backendLabel}, ${d.platform} ${d.arch})`,
     `- Network online: ${yesNo(online)}`,
   ];
   if (appUptime !== undefined) lines.push(`- App uptime: ${duration(appUptime)}`);
@@ -312,16 +339,19 @@ function enginesSection(
     const version = mangaEngine.installed
       ? `${mangaEngine.installed.server} (Java ${mangaEngine.installed.runtime})`
       : 'not installed';
+    const bypass = mangaEngine.cloudflareBypass;
     rows.push([
       'Manga engine',
       mangaEngine.state,
       version,
-      mangaEngine.cloudflareBypass.installed
-        ? `bypass ${mangaEngine.cloudflareBypass.running ? 'running' : 'stopped'}`
-        : 'built-in',
-      mangaEngine.error ?? mangaEngine.cloudflareBypass.error ?? null,
+      bypass?.installed ? `bypass ${bypass.running ? 'running' : 'stopped'}` : 'built-in',
+      mangaEngine.error ?? bypass?.error ?? null,
     ]);
-    if (mangaEngine.state === 'error' && mangaEngine.lastLines.length > 0) {
+    if (
+      mangaEngine.state === 'error' &&
+      Array.isArray(mangaEngine.lastLines) &&
+      mangaEngine.lastLines.length > 0
+    ) {
       logs.push('#### Manga engine error tail', codeBlock(scrubLogs(mangaEngine.lastLines)));
     }
   } else {
@@ -339,7 +369,11 @@ function enginesSection(
       animeEngine.external ? 'external' : 'built-in',
       animeEngine.error ?? null,
     ]);
-    if (animeEngine.state === 'error' && animeEngine.lastLines.length > 0) {
+    if (
+      animeEngine.state === 'error' &&
+      Array.isArray(animeEngine.lastLines) &&
+      animeEngine.lastLines.length > 0
+    ) {
       logs.push('#### Anime engine error tail', codeBlock(scrubLogs(animeEngine.lastLines)));
     }
   } else {
@@ -353,22 +387,38 @@ function enginesSection(
 function runtimeSection(runtime: ServerRuntimeDiagnostics | null): string[] {
   if (runtime === null)
     return ['- Runtime details: unavailable (server unreachable, or this client is not an admin)'];
-  const counts = Object.entries(runtime.counts)
-    .map(([key, value]) => `${key} ${value ?? 'unreadable'}`)
-    .join(', ');
-  const downloads = runtime.downloads
-    ? Object.entries(runtime.downloads)
-        .map(([status, n]) => `${status.toLowerCase()} ${n}`)
-        .join(', ') || 'none'
-    : 'unreadable';
-  const features = Object.entries(runtime.features)
-    .map(([key, value]) => `${key} ${typeof value === 'boolean' ? yesNo(value) : (value ?? 'no')}`)
-    .join(', ');
+  const counts =
+    runtime.counts && typeof runtime.counts === 'object'
+      ? Object.entries(runtime.counts)
+          .map(([key, value]) => `${key} ${value ?? 'unreadable'}`)
+          .join(', ')
+      : 'unreadable';
+  const downloads =
+    runtime.downloads && typeof runtime.downloads === 'object'
+      ? Object.entries(runtime.downloads)
+          .map(([status, n]) => `${status.toLowerCase()} ${n}`)
+          .join(', ') || 'none'
+      : 'unreadable';
+  const features =
+    runtime.features && typeof runtime.features === 'object'
+      ? Object.entries(runtime.features)
+          .map(
+            ([key, value]) =>
+              `${key} ${typeof value === 'boolean' ? yesNo(value) : (value ?? 'no')}`,
+          )
+          .join(', ')
+      : 'unreadable';
   const m = runtime.migrations;
+  const mem = runtime.memoryMb;
+  const runtimeLabel = runtime.node?.startsWith('rust-')
+    ? runtime.node
+    : `Node ${runtime.node ?? 'unknown'}`;
   return [
-    `- Server runtime: Node ${runtime.node} (${runtime.nodeEnv ?? 'no NODE_ENV'})`,
+    `- Server runtime: ${runtimeLabel} (${runtime.nodeEnv ?? 'no NODE_ENV'})`,
     `- Uptime: ${duration(runtime.uptimeSeconds)}`,
-    `- Server memory: ${runtime.memoryMb.rss} MB RSS (heap ${runtime.memoryMb.heapUsed}/${runtime.memoryMb.heapTotal} MB)`,
+    mem
+      ? `- Server memory: ${mem.rss} MB RSS (heap ${mem.heapUsed}/${mem.heapTotal} MB)`
+      : '- Server memory: unavailable',
     m
       ? `- Migrations: ${m.applied} applied, latest ${m.latest ?? 'none'}${m.failed ? `, ${m.failed} FAILED` : ''}`
       : '- Migrations: could not read the migrations table',
@@ -481,7 +531,11 @@ export function likelyProblems(input: {
     problems.push(`Start-up step "${startup.stage}" failed: ${firstLine(startup.message)}`);
   if (runtime?.migrations?.failed)
     problems.push(`${runtime.migrations.failed} server database migration(s) did not finish.`);
-  if (runtime && Object.values(runtime.counts).some((n) => n === null))
+  if (
+    runtime?.counts &&
+    typeof runtime.counts === 'object' &&
+    Object.values(runtime.counts).some((n) => n === null)
+  )
     problems.push('Some server tables could not be read; the database schema may be incomplete.');
 
   if (isLowDisk(desktop))

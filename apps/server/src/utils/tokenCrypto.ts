@@ -1,4 +1,7 @@
 import crypto from 'crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { resolveSharedDataDir } from '../configs/env.js';
 import { ServiceUnavailableError } from './customErrors.js';
 
 /**
@@ -14,7 +17,15 @@ const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12;
 
 function getKey(): Buffer {
-  const raw = process.env.TOKEN_ENCRYPTION_KEY;
+  let raw = process.env.TOKEN_ENCRYPTION_KEY?.trim();
+  if (!raw && process.env.NODE_ENV !== 'test') {
+    // Share key with packaged Rust Desktop if TOKEN_ENCRYPTION_KEY isn't set in .env.
+    try {
+      raw = fs.readFileSync(path.join(resolveSharedDataDir(), 'pm-secret.key'), 'utf8').trim();
+    } catch {
+      raw = undefined;
+    }
+  }
   if (!raw) {
     // Fails closed rather than falling back to an ephemeral/derived key: a key that
     // isn't stable across restarts would make every previously-stored token
@@ -49,6 +60,25 @@ export function encryptToken(plaintext: string): string {
 
 export function decryptToken(stored: string): string {
   const key = getKey();
+  // Legacy Rust pm-server format: `v1:<base64(nonce12 || ciphertext || tag16)>`
+  if (stored.startsWith('v1:')) {
+    const combined = Buffer.from(stored.slice(3), 'base64');
+    if (combined.length < IV_LENGTH + 16) {
+      throw new ServiceUnavailableError('Stored legacy token value is truncated');
+    }
+    const iv = combined.subarray(0, IV_LENGTH);
+    const ct = combined.subarray(IV_LENGTH, combined.length - 16);
+    const tag = combined.subarray(combined.length - 16);
+    try {
+      const decipher = crypto.createDecipheriv(ALGORITHM, key, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf-8');
+    } catch {
+      throw new ServiceUnavailableError(
+        'Failed to decrypt stored credential — verify TOKEN_ENCRYPTION_KEY',
+      );
+    }
+  }
   const parts = stored.split(':');
   if (parts.length !== 3) {
     throw new ServiceUnavailableError(

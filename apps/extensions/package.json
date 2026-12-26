@@ -33,8 +33,6 @@
   "dependencies": {
     "@projekt-manga/types": "*",
     "axios": "^1.22.0",
-    "cheerio": "^1.2.0",
-    "domhandler": "^6.0.1",
     "https-proxy-agent": "^9.1.0",
     "playwright": "^1.65.2",
     "puppeteer": "^26.0.0",

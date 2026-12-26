@@ -174,7 +174,10 @@ export async function detectText(
 ): Promise<{ width: number; height: number; boxes: DetectedBox[] }> {
   const sharp = (await import('sharp')).default;
   const source = sharp(image, { limitInputPixels: MAX_IMAGE_PIXELS }).rotate();
-  const { width = 0, height = 0 } = await source.metadata();
+  const meta = await source.metadata();
+  const swapped = (meta.orientation ?? 1) >= 5 && (meta.orientation ?? 1) <= 8;
+  const width = (swapped ? meta.height : meta.width) ?? 0;
+  const height = (swapped ? meta.width : meta.height) ?? 0;
   if (!width || !height) return { width: 0, height: 0, boxes: [] };
   const { data } = await source
     .clone()

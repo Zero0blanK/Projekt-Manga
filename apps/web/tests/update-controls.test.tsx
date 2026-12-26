@@ -82,6 +82,15 @@ describe('UpdateControls', () => {
     expect(screen.queryByRole('button', { name: /download now/i })).not.toBeInTheDocument();
   });
 
+  it('pops a toast when Check for updates confirms the app is up to date', async () => {
+    installBridge({ status: 'up-to-date' });
+    render(<UpdateControls />);
+    fireEvent.click(await screen.findByRole('button', { name: /check for updates/i }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({ description: 'You have the latest version.' }),
+    );
+  });
+
   it('reports a failed update check instead of leaving an unhandled action', async () => {
     const bridge = installBridge({ status: 'up-to-date' });
     bridge.check.mockRejectedValueOnce(new Error('Update server unavailable'));

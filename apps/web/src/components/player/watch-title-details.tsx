@@ -8,6 +8,7 @@ import { Cover } from '@/components/cover';
 import { GenrePillList, animeAltTitle, animeTrailerHref } from '@/components/media';
 import { TitleFacts } from '@/components/media/title-facts';
 import type { Manga } from '@/lib/manga-data';
+import { websiteUrl } from '@/lib/source-url';
 import { cn } from '@/lib/utils';
 
 const SYNOPSIS_CLAMP_THRESHOLD = 160;
@@ -79,15 +80,22 @@ export function WatchTitleDetails({
           )}
           {metadata && (
             <div className="grid grid-cols-2 gap-1.5">
-              <a
-                href={metadata.source?.url ?? `https://anilist.co/anime/${metadata.anilistId}`}
-                target="_blank"
-                rel="noreferrer"
-                aria-label={`Open on ${metadata.source?.name ?? 'AniList'}`}
-                className={LINK_BUTTON}
-              >
-                {metadata.source?.name ?? 'AniList'}
-              </a>
+              {(() => {
+                const primaryHref =
+                  websiteUrl(metadata.source?.url) ??
+                  (metadata.anilistId ? `https://anilist.co/anime/${metadata.anilistId}` : null);
+                return primaryHref ? (
+                  <a
+                    href={primaryHref}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`Open on ${metadata.source?.name ?? 'AniList'}`}
+                    className={LINK_BUTTON}
+                  >
+                    {metadata.source?.name ?? 'AniList'}
+                  </a>
+                ) : null;
+              })()}
               {metadata.malId ? (
                 <a
                   href={`https://myanimelist.net/anime/${metadata.malId}`}
@@ -146,7 +154,7 @@ export function WatchTitleDetails({
         )}
 
         <TitleFacts
-          manga={manga}
+          manga={{ ...manga, kind: 'anime' }}
           metadata={metadata}
           unitCount={episodeCount}
           className="gap-x-6 sm:grid-cols-2"

@@ -51,6 +51,7 @@ export interface KavitaChapter {
 
 // Keyed by a hash of the stored credential, never the credential itself.
 const jwtCache = new Map<string, { token: string; expires_at: number }>();
+const MAX_JWT_CACHE_ENTRIES = 500;
 
 async function authenticate(
   credential: ServerCredential,
@@ -74,13 +75,23 @@ const JWT_CACHE_KEY_SECRET = crypto.randomBytes(32);
 
 async function getJwt(credential: ServerCredential): Promise<string> {
   const key = crypto
-    .createHmac('sha256', JWT_CACHE_KEY_SECRET)
-    .update(encodeServerCredential(credential))
-    .digest('base64url');
+    .scryptSync(encodeServerCredential(credential), JWT_CACHE_KEY_SECRET, 32)
+    .toString('base64url');
+  const now = Date.now();
   const cached = jwtCache.get(key);
-  if (cached && cached.expires_at > Date.now()) return cached.token;
+  if (cached && cached.expires_at > now) return cached.token;
+  if (jwtCache.size >= MAX_JWT_CACHE_ENTRIES) {
+    for (const [k, v] of jwtCache) {
+      if (v.expires_at <= now) jwtCache.delete(k);
+    }
+    while (jwtCache.size >= MAX_JWT_CACHE_ENTRIES) {
+      const oldest = jwtCache.keys().next().value;
+      if (oldest === undefined) break;
+      jwtCache.delete(oldest);
+    }
+  }
   const { token } = await authenticate(credential);
-  jwtCache.set(key, { token, expires_at: Date.now() + JWT_TTL_MS });
+  jwtCache.set(key, { token, expires_at: now + JWT_TTL_MS });
   return token;
 }
 

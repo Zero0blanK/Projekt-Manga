@@ -47,6 +47,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     // is a deliberate server/client difference — suppress the warning it would raise.
     <html lang="en" className="dark" suppressHydrationWarning>
       <head>
+        <link rel="preload" as="image" type="image/webp" href="/assets/peek-chibi.webp" />
         {/* Must run before first paint so the stylesheet's defaults never flash — see
             THEME_INIT_SCRIPT. */}
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />

@@ -74,6 +74,25 @@ export function setCategoryBackend(backend: CategoryBackend) {
   categoryBackend = backend;
 }
 
+export type StoredUiSettingsSnapshot = {
+  settings: Record<string, SettingValue>;
+  view: AppState['view'];
+  sort: AppState['sort'];
+  sortDir: AppState['sortDir'];
+  updatedAt: number;
+};
+
+/** Optional shared-storage persistence hook for UI settings (set by lib/ui-settings-sync.ts). */
+type SettingsBackend = {
+  save(snapshot: StoredUiSettingsSnapshot): void;
+};
+let settingsBackend: SettingsBackend | null = null;
+let uiSettingsUpdatedAt = 0;
+
+export function setSettingsBackend(backend: SettingsBackend | null) {
+  settingsBackend = backend;
+}
+
 const initial: AppState = {
   settings: {},
   view: 'grid',
@@ -101,7 +120,7 @@ function persist() {
       categoryMembersByKind: _membersByKind,
       ...stored
     } = state;
-    localStorage.setItem(KEY, JSON.stringify(stored));
+    localStorage.setItem(KEY, JSON.stringify({ ...stored, updatedAt: uiSettingsUpdatedAt }));
     return true;
   } catch {
     /* storage unavailable — keep in memory */
@@ -126,10 +145,28 @@ function sanitizeStoredState(parsed: unknown): Partial<AppState> {
   const out: Partial<AppState> = {};
 
   if (typeof raw.settings === 'object' && raw.settings !== null && !Array.isArray(raw.settings)) {
-    out.settings = raw.settings as AppState['settings'];
+    const cleanSettings: Record<string, SettingValue> = {};
+    for (const [k, v] of Object.entries(raw.settings as Record<string, unknown>)) {
+      if (
+        typeof v === 'string' ||
+        typeof v === 'boolean' ||
+        (typeof v === 'number' && Number.isFinite(v))
+      ) {
+        cleanSettings[k] = v;
+      }
+    }
+    out.settings = cleanSettings as AppState['settings'];
   }
   if (raw.view === 'grid' || raw.view === 'compact' || raw.view === 'list') out.view = raw.view;
-  if (typeof raw.sort === 'string') out.sort = raw.sort as AppState['sort'];
+  if (
+    raw.sort === 'latest' ||
+    raw.sort === 'title' ||
+    raw.sort === 'rating' ||
+    raw.sort === 'progress' ||
+    raw.sort === 'lastRead'
+  ) {
+    out.sort = raw.sort;
+  }
   if (raw.sortDir === 'asc' || raw.sortDir === 'desc') out.sortDir = raw.sortDir;
   const pending = readLocalCategories(raw.pendingCategoryImport) ?? readLocalCategories(raw);
   if (pending) out.pendingCategoryImport = pending;
@@ -165,15 +202,66 @@ function hydrate() {
   hydrated = true;
   try {
     const raw = localStorage.getItem(KEY);
-    if (raw) state = { ...initial, ...sanitizeStoredState(JSON.parse(raw)) };
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw);
+      state = { ...initial, ...sanitizeStoredState(parsed) };
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        typeof (parsed as Record<string, unknown>).updatedAt === 'number' &&
+        Number.isFinite((parsed as Record<string, unknown>).updatedAt)
+      ) {
+        uiSettingsUpdatedAt = Math.trunc((parsed as Record<string, unknown>).updatedAt as number);
+      }
+    }
   } catch {
     /* ignore corrupt state */
   }
 }
 
+export function getUiSettingsSnapshot(): StoredUiSettingsSnapshot {
+  hydrate();
+  return {
+    settings: { ...state.settings },
+    view: state.view,
+    sort: state.sort,
+    sortDir: state.sortDir,
+    updatedAt: uiSettingsUpdatedAt,
+  };
+}
+
+/** Applies a snapshot fetched from `/api/ui-settings` without echoing a write back. */
+export function applyServerUiSettings(snapshot: {
+  settings?: Record<string, SettingValue>;
+  view?: AppState['view'];
+  sort?: AppState['sort'];
+  sortDir?: AppState['sortDir'];
+  updatedAt?: number;
+}) {
+  hydrate();
+  const sanitized = sanitizeStoredState(snapshot);
+  state = {
+    ...state,
+    ...(sanitized.settings !== undefined ? { settings: sanitized.settings } : {}),
+    ...(sanitized.view !== undefined ? { view: sanitized.view } : {}),
+    ...(sanitized.sort !== undefined ? { sort: sanitized.sort } : {}),
+    ...(sanitized.sortDir !== undefined ? { sortDir: sanitized.sortDir } : {}),
+  };
+  if (typeof snapshot.updatedAt === 'number' && Number.isFinite(snapshot.updatedAt)) {
+    uiSettingsUpdatedAt = Math.trunc(snapshot.updatedAt);
+  }
+  persist();
+  emit();
+}
+
 export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)) {
   hydrate();
   const next = typeof patch === 'function' ? patch(state) : patch;
+  const uiChanged =
+    next.settings !== undefined ||
+    next.view !== undefined ||
+    next.sort !== undefined ||
+    next.sortDir !== undefined;
   const merged: AppState = { ...state, ...next };
   // Keep legacy flat manga category fields and per-kind maps in sync even when callers or
   // tests patch only one side directly.
@@ -194,8 +282,20 @@ export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<Ap
     merged.categoryMembers = merged.categoryMembersByKind[DEFAULT_CATEGORY_KIND] ?? {};
   }
   state = merged;
+  if (uiChanged) {
+    uiSettingsUpdatedAt = Date.now();
+  }
   const persisted = persist();
   emit();
+  if (uiChanged && settingsBackend) {
+    settingsBackend.save({
+      settings: { ...state.settings },
+      view: state.view,
+      sort: state.sort,
+      sortDir: state.sortDir,
+      updatedAt: uiSettingsUpdatedAt,
+    });
+  }
   return persisted;
 }
 
@@ -370,8 +470,16 @@ export const actions = {
       categoriesByKind: emptyCategoriesByKind(),
       categoryMembersByKind: emptyCategoryMembersByKind(),
     };
+    uiSettingsUpdatedAt = Date.now();
     persist();
     emit();
+    settingsBackend?.save({
+      settings: {},
+      view: state.view,
+      sort: state.sort,
+      sortDir: state.sortDir,
+      updatedAt: uiSettingsUpdatedAt,
+    });
   },
 };
 

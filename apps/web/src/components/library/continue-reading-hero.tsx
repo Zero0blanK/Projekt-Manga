@@ -10,6 +10,7 @@ import {
   useSources,
 } from '@/lib/library-store';
 import { metaOf, titleHref } from '@/lib/content-kinds';
+import { formatSourceLabel } from '@/lib/source-label';
 import { formatPlaybackTime } from '@/lib/watch';
 import { formatRelative, type Manga } from '@/lib/manga-data';
 import { MangaCover } from '@/components/manga-card';
@@ -23,7 +24,7 @@ export function ContinueReadingHero({
   recentRead?: HistoryEntry;
 }) {
   const { bookmarks } = useLibraryState();
-  const { sources } = useSources();
+  const { sources, loading: sourcesLoading } = useSources();
   const meta = metaOf(manga);
   const unit = meta.unit;
   const unitLower = unit.toLowerCase();
@@ -81,7 +82,7 @@ export function ContinueReadingHero({
     });
   };
 
-  const sourceName = sources.find((source) => source.id === manga.source)?.name ?? manga.source;
+  const sourceName = formatSourceLabel(manga.source, sources, { loading: sourcesLoading });
   const people = [...new Set([...(manga.authors ?? []), ...(manga.artists ?? [])])];
   const remaining =
     manga.latestChapterNum > 0 ? Math.max(0, Math.floor(manga.latestChapterNum - chapter)) : 0;
@@ -133,7 +134,7 @@ export function ContinueReadingHero({
           aria-label={`Open ${manga.title}`}
           className="w-24 shrink-0 self-start sm:w-36 md:w-40"
         >
-          <MangaCover manga={manga} chapterBadge={false} />
+          <MangaCover key={manga.id} manga={manga} chapterBadge={false} />
         </Link>
         <div className="flex min-w-0 flex-1 flex-col">
           <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">

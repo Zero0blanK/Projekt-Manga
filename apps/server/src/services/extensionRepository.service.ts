@@ -20,8 +20,7 @@ import {
 import { guardedFetch } from '../utils/guardedFetch.js';
 import {
   extensionRepositoryIndexSchema,
-  apkRepositoryIndexSchema,
-  apkIndexFormat,
+  parseApkRepositoryIndex,
   type ExtensionRepositoryFormat,
   SUPPORTED_EXTENSION_API_VERSION,
   SUPPORTED_INDEX_FORMAT_VERSION,
@@ -35,6 +34,7 @@ import {
   ValidationError,
   UpstreamError,
 } from '../utils/customErrors.js';
+import { resolveSharedDataDir } from '../configs/env.js';
 import {
   isTrustedRepository,
   parseTrustedExtensionSigningKeys,
@@ -46,7 +46,7 @@ const MAX_BUNDLE_BYTES = 10 * 1024 * 1024;
 
 function resolveBundlesDir(): string {
   return (
-    process.env.EXTENSION_BUNDLES_DIR || path.join(process.cwd(), 'data', 'installed-extensions')
+    process.env.EXTENSION_BUNDLES_DIR || path.join(resolveSharedDataDir(), 'installed-extensions')
   );
 }
 
@@ -90,9 +90,52 @@ const isApkRepository = (repository: { format?: string | null }) =>
   repository.format === 'mihon' || repository.format === 'aniyomi';
 
 interface FetchedIndex {
+  resolvedUrl: string;
   format: ExtensionRepositoryFormat;
   repository: RepositoryMetadataInput;
   sources: ExtensionListingEntry[];
+}
+
+/**
+ * Normalizes common repository URLs users paste from Mihon/Aniyomi/Keiyoushi:
+ * - Unwraps `tachiyomi://`, `mihon://`, `aniyomi://` `?url=...` deep links
+ * - Rewrites `github.com/<owner>/<repo>/(raw|blob)/<ref>/<path>` to `raw.githubusercontent.com`
+ */
+export function normalizeRepositoryUrl(raw: string): string {
+  let trimmed = raw.trim();
+  if (/^(?:tachiyomi|mihon|aniyomi):\/\//i.test(trimmed)) {
+    try {
+      const inner = new URL(trimmed).searchParams.get('url')?.trim();
+      if (inner) trimmed = inner;
+    } catch {
+      // Leave invalid URL to fail validation cleanly below.
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.hostname.toLowerCase() === 'github.com') {
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      if (
+        segs.length >= 5 &&
+        (segs[2].toLowerCase() === 'raw' || segs[2].toLowerCase() === 'blob')
+      ) {
+        return `https://raw.githubusercontent.com/${segs[0]}/${segs[1]}/${segs.slice(3).join('/')}`;
+      }
+    }
+  } catch {
+    // Keep original trimmed text.
+  }
+  return trimmed;
+}
+
+/** Candidate JSON URLs to try; automatically resolves sibling `index.min.json`/`index.json` for `index.pb`. */
+export function repositoryIndexCandidates(raw: string): string[] {
+  const normalized = normalizeRepositoryUrl(raw);
+  if (/\/index\.pb$/i.test(normalized)) {
+    const base = normalized.slice(0, -'/index.pb'.length);
+    return [`${base}/index.min.json`, `${base}/index.json`];
+  }
+  return [normalized];
 }
 
 // Query-string cache buster bypasses CDN max-age caches on explicit refresh.
@@ -101,7 +144,7 @@ function withCacheBuster(url: string): string {
   return `${url}${separator}_=${Date.now()}`;
 }
 
-const fetchRepositoryIndex = async (
+const fetchSingleRepositoryIndex = async (
   url: string,
   options: { bustCache?: boolean } = {},
 ): Promise<FetchedIndex> => {
@@ -124,23 +167,24 @@ const fetchRepositoryIndex = async (
     throw new ValidationError('Repository index is not valid JSON');
   }
 
-  if (Array.isArray(parsedJson)) {
-    const apks = apkRepositoryIndexSchema.safeParse(parsedJson);
-    if (!apks.success) {
-      throw new ValidationError(
-        "This doesn't look like an extension repository: its list has no extension packages",
-      );
-    }
+  const apkRepo = parseApkRepositoryIndex(parsedJson);
+  if (apkRepo) {
     return {
-      format: apkIndexFormat(apks.data),
+      resolvedUrl: url,
+      format: apkRepo.format,
       repository: {
-        name: repositoryNameFromUrl(url),
-        badge_label: null,
-        description: null,
-        website: null,
+        name: apkRepo.repository.name ?? repositoryNameFromUrl(url),
+        badge_label: apkRepo.repository.badge_label,
+        description: apkRepo.repository.description,
+        website: apkRepo.repository.website,
       },
       sources: [],
     };
+  }
+  if (Array.isArray(parsedJson)) {
+    throw new ValidationError(
+      "This doesn't look like an extension repository: its list has no extension packages",
+    );
   }
 
   const result = extensionRepositoryIndexSchema.safeParse(parsedJson);
@@ -159,6 +203,7 @@ const fetchRepositoryIndex = async (
 
   const published = result.data.repository;
   return {
+    resolvedUrl: url,
     format: 'projekt',
     repository: {
       name: published?.name ?? null,
@@ -170,25 +215,50 @@ const fetchRepositoryIndex = async (
   };
 };
 
+const fetchRepositoryIndex = async (
+  url: string,
+  options: { bustCache?: boolean } = {},
+): Promise<FetchedIndex> => {
+  const candidates = repositoryIndexCandidates(url);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      return await fetchSingleRepositoryIndex(candidate, options);
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new ValidationError('Invalid repository index');
+};
+
 /** Fetches and validates a Mihon or Aniyomi APK repository index. */
 export const fetchApkIndex = async (url: string) => {
-  let raw: Buffer;
-  try {
-    raw = await fetchWithSizeCap(url, MAX_INDEX_BYTES);
-  } catch {
-    throw new UpstreamError('Could not fetch the repository index');
+  const candidates = repositoryIndexCandidates(url);
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const raw = await fetchWithSizeCap(candidate, MAX_INDEX_BYTES);
+      const parsed = parseApkRepositoryIndex(
+        (() => {
+          try {
+            return JSON.parse(raw.toString('utf-8'));
+          } catch {
+            return null;
+          }
+        })(),
+      );
+      if (parsed) return parsed.entries;
+      lastError = new ValidationError('The repository index is not an APK index');
+    } catch (error) {
+      lastError =
+        error instanceof ValidationError
+          ? error
+          : new UpstreamError('Could not fetch the repository index');
+    }
   }
-  const parsed = apkRepositoryIndexSchema.safeParse(
-    (() => {
-      try {
-        return JSON.parse(raw.toString('utf-8'));
-      } catch {
-        return null;
-      }
-    })(),
-  );
-  if (!parsed.success) throw new ValidationError('The repository index is not an APK index');
-  return parsed.data;
+  throw lastError instanceof Error
+    ? lastError
+    : new ValidationError('The repository index is not an APK index');
 };
 
 const addRepository = async (url: string) => {
@@ -197,9 +267,19 @@ const addRepository = async (url: string) => {
     throw new DuplicateResourceError('This repository has already been added');
   }
 
-  const { repository, format } = await fetchRepositoryIndex(url);
+  const { resolvedUrl, repository, format } = await fetchRepositoryIndex(url);
+  if (resolvedUrl !== url) {
+    const existingResolved = await extensionRepositoryRepository.getRepositoryByUrl(resolvedUrl);
+    if (existingResolved) {
+      throw new DuplicateResourceError('This repository has already been added');
+    }
+  }
 
-  const created = await extensionRepositoryRepository.createRepository(url, repository, format);
+  const created = await extensionRepositoryRepository.createRepository(
+    resolvedUrl,
+    repository,
+    format,
+  );
   if (format === 'mihon') await syncEngineRepositoriesQuietly();
   return created;
 };

@@ -199,8 +199,10 @@ async function call(
       );
     throw new UpstreamError("Couldn't reach the translation service");
   }
-  if (!response.ok)
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
     throw new UpstreamError(`The translation service answered HTTP ${response.status}`);
+  }
 
   const data = (await response.json().catch(() => null)) as unknown;
   const out = deepl

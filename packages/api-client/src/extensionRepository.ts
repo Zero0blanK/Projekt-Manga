@@ -34,11 +34,12 @@ export const listInstalledExtensions = (signal?: AbortSignal) =>
 export const installExtension = (body: InstallExtensionBody) =>
   request<InstalledExtension>('/extensions/installed', { method: 'POST', body });
 
-export const updateInstalledExtension = (id: string) =>
+export const updateInstalledExtension = (id: string, acknowledgeUnsigned?: boolean) =>
   request<{ installed: InstalledExtension; changed: boolean }>(
     `/extensions/installed/${encodeURIComponent(id)}/update`,
     {
       method: 'POST',
+      body: acknowledgeUnsigned ? { acknowledge_unsigned: true } : undefined,
     },
   );
 
@@ -72,10 +73,14 @@ export interface AnimeExtensionList {
 export const getAnimeExtensions = (signal?: AbortSignal) =>
   request<AnimeExtensionList>('/extensions/anime', { signal, cache: 'no-store' });
 
-export const installAnimeExtension = (repository_id: string, pkg: string) =>
+export const installAnimeExtension = (
+  repository_id: string,
+  pkg: string,
+  acknowledgeUnsigned?: boolean,
+) =>
   request<unknown>('/extensions/anime/install', {
     method: 'POST',
-    body: { repository_id, pkg },
+    body: { repository_id, pkg, ...(acknowledgeUnsigned ? { acknowledge_unsigned: true } : {}) },
     // Download plus APK conversion in the engine.
     timeoutMs: 200_000,
   });

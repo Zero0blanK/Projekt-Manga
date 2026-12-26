@@ -23,6 +23,7 @@ import { ActionButton, LoadingBlock } from '@/components/settings/field-controls
 import { SuwayomiServer } from '@/components/settings/suwayomi-server';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useConfirm } from '@/hooks/use-confirm';
+import { toast } from '@/hooks/use-toast';
 import { describeLoadError } from '@/lib/load-error';
 import { queryClient, queryKeys } from '@/lib/query-client';
 
@@ -121,7 +122,7 @@ function CloudflareBypass({
               : `Without it, a source that asks for a Cloudflare check opens in a browser window once for you to pass it, as your other sources do. With it, FlareSolverr passes the check by itself: it downloads${
                   bypass.downloadBytes ? ` about ${megabytes(bypass.downloadBytes)}` : ''
                 } and runs its own browser beside the engine. `}
-        {bypass.supported && !installed && (
+        {bypass.supported && !installed && bypass.license && (
           <a href={bypass.license.url} target="_blank" rel="noreferrer" className="underline">
             {bypass.license.name} ({bypass.license.license})
           </a>
@@ -286,7 +287,6 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
     queryClient,
   );
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState('');
   const [keepData, setKeepData] = useState(true);
   const { confirm, dialog } = useConfirm();
 
@@ -306,15 +306,14 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
     done?: string | ((next: ExtensionEngineStatus) => string | undefined),
   ) => {
     setBusy(true);
-    setMessage('');
     try {
       const next = await work();
       queryClient.setQueryData(ENGINE_KEY, next);
       const text = typeof done === 'function' ? done(next) : done;
-      if (text) setMessage(text);
+      if (text) toast({ description: text });
       await refreshSources();
     } catch (error) {
-      setMessage(errorText(error, fallback));
+      toast({ variant: 'destructive', description: errorText(error, fallback) });
       await queryClient.invalidateQueries({ queryKey: ENGINE_KEY });
     } finally {
       setBusy(false);
@@ -463,7 +462,9 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
                   disabled={busy}
                   onClick={() =>
                     void act(checkExtensionEngineUpdates, "Couldn't check for updates.", (next) =>
-                      next.update ? undefined : 'You have the latest versions.',
+                      next.update
+                        ? `Update available: ${next.update.server}.`
+                        : 'You have the latest versions.',
                     )
                   }
                 >
@@ -576,11 +577,6 @@ function BuiltInEngine({ chosen }: { chosen: boolean }) {
         </div>
       )}
 
-      {message && (
-        <p role="status" className="text-xs text-muted-foreground">
-          {message}
-        </p>
-      )}
       {dialog}
     </div>
   );

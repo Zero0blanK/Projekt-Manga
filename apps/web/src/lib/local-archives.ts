@@ -36,9 +36,13 @@ export function localArchiveBridge(): LocalArchiveBridge | undefined {
   return desktopBridge<{ archives: LocalArchiveBridge }>()?.archives;
 }
 
-/** Strips Electron's "Error invoking remote method" wrapper from a main-process error. */
+/** Strips Electron's "Error invoking remote method" wrapper or unwraps raw Tauri string errors. */
 export function localArchiveError(cause: unknown, fallback: string): string {
-  return cause instanceof Error
-    ? cause.message.replace(/^Error invoking remote method '[^']+': Error: /, '')
-    : fallback;
+  if (cause instanceof Error) {
+    return cause.message.replace(/^Error invoking remote method '[^']+': Error: /, '');
+  }
+  if (typeof cause === 'string' && cause.trim().length > 0) {
+    return cause.replace(/^Error invoking remote method '[^']+': Error: /, '').trim();
+  }
+  return fallback;
 }

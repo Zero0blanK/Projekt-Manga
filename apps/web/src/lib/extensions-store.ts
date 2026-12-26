@@ -4,7 +4,6 @@ import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useHydrated } from './use-hydrated';
 import {
-  ApiError,
   addExtensionRepository,
   deleteExtensionRepository,
   deleteInstalledExtension,
@@ -16,7 +15,8 @@ import {
   type ExtensionRepositoryWithListing,
   type InstalledExtension,
 } from '@projekt-manga/api-client';
-import { UNSIGNED_REPOSITORY_ERROR, type ExtensionListingEntry } from '@projekt-manga/schemas';
+import type { ExtensionListingEntry } from '@projekt-manga/schemas';
+import { withUnsignedConsent } from './extension-install-consent';
 import { invalidateSourceDependentQueries, queryClient, queryKeys } from './query-client';
 import { clearStaticDataCache, staticDataQueries } from './startup-static-data';
 
@@ -116,19 +116,31 @@ export const extensionActions = {
   async addRepository(url: string): Promise<void> {
     await addExtensionRepository({ url: url.trim() });
     clearStaticDataCache();
-    await queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
+      queryClient.invalidateQueries({ queryKey: ['suwayomi', 'extensions'] }),
+    ]);
   },
 
   async removeRepository(id: string): Promise<void> {
     await deleteExtensionRepository(id);
     clearStaticDataCache();
-    await invalidateSourceDependentQueries();
+    await Promise.all([
+      invalidateSourceDependentQueries(),
+      queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
+      queryClient.invalidateQueries({ queryKey: ['suwayomi', 'extensions'] }),
+    ]);
   },
 
   async refreshRepository(id: string): Promise<void> {
     await refreshExtensionRepository(id);
     clearStaticDataCache();
-    await queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: queryKeys.extensionRepositories }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
+      queryClient.invalidateQueries({ queryKey: ['suwayomi', 'extensions'] }),
+    ]);
   },
 
   async install(
@@ -140,20 +152,15 @@ export const extensionActions = {
     const existing = pendingInstalls.get(key);
     if (existing) return existing;
     const request = (async () => {
-      try {
-        await installExtension({ repository_id: repositoryId, source_key: sourceKey });
-      } catch (error) {
-        const unsigned =
-          error instanceof ApiError &&
-          error.status === 409 &&
-          error.message.startsWith(UNSIGNED_REPOSITORY_ERROR);
-        if (!unsigned || !confirmUnsigned || !(await confirmUnsigned())) throw error;
-        await installExtension({
-          repository_id: repositoryId,
-          source_key: sourceKey,
-          acknowledge_unsigned: true,
-        });
-      }
+      await withUnsignedConsent(
+        (acknowledge_unsigned) =>
+          installExtension({
+            repository_id: repositoryId,
+            source_key: sourceKey,
+            acknowledge_unsigned,
+          }),
+        confirmUnsigned,
+      );
       clearStaticDataCache();
       await invalidateSourceDependentQueries();
     })();
@@ -171,8 +178,14 @@ export const extensionActions = {
     await invalidateSourceDependentQueries();
   },
 
-  async checkForUpdate(installedId: string): Promise<boolean> {
-    const result = await updateInstalledExtension(installedId);
+  async checkForUpdate(
+    installedId: string,
+    confirmUnsigned?: () => Promise<boolean>,
+  ): Promise<boolean> {
+    const result = await withUnsignedConsent(
+      (acknowledge) => updateInstalledExtension(installedId, acknowledge),
+      confirmUnsigned,
+    );
     clearStaticDataCache();
     // Server stamps last_checked_at even when unchanged, which refreshes the update badge.
     await invalidateSourceDependentQueries();

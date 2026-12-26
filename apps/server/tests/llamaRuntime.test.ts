@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -122,9 +123,36 @@ describe('when llama-server does not start', () => {
     try {
       // This test's own process stands in for one that took over the id.
       fs.writeFileSync(path.join(dir, 'llama-server.pid'), String(process.pid));
-      await stopOrphanedLlama();
+      const readProcessName = async (pid: number) =>
+        pid === process.pid ? '"node.exe","1234","Console","1","10,000 K"' : '';
+      await stopOrphanedLlama(readProcessName);
       expect(fs.existsSync(path.join(dir, 'llama-server.pid'))).toBe(false);
     } finally {
+      process.env.TRANSLATION_MODELS_DIR = before;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('kills an orphaned llama-server process and removes the pid file', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llama-pid-'));
+    const before = process.env.TRANSLATION_MODELS_DIR;
+    process.env.TRANSLATION_MODELS_DIR = dir;
+    const dummy = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    try {
+      const pid = dummy.pid!;
+      fs.writeFileSync(path.join(dir, 'llama-server.pid'), String(pid));
+      await stopOrphanedLlama(async (queriedPid) =>
+        queriedPid === pid ? `"llama-server.exe","${pid}","Console","1","100,000 K"` : '',
+      );
+      expect(fs.existsSync(path.join(dir, 'llama-server.pid'))).toBe(false);
+      await expect
+        .poll(() => dummy.exitCode !== null || dummy.signalCode !== null, { timeout: 5_000 })
+        .toBe(true);
+    } finally {
+      if (dummy.exitCode === null && dummy.signalCode === null) dummy.kill('SIGKILL');
       process.env.TRANSLATION_MODELS_DIR = before;
       fs.rmSync(dir, { recursive: true, force: true });
     }

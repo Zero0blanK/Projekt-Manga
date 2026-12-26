@@ -1,8 +1,14 @@
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
-import { fetchApkIndex } from '../extensionRepository.service.js';
+import { fetchApkIndex, normalizeRepositoryUrl } from '../extensionRepository.service.js';
 import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
 import { NotFoundError, ValidationError } from '../../utils/customErrors.js';
+import { assertPublicHttpUrl, UnsafeUrlError } from '../../utils/ssrfGuard.js';
 import { animeEngineConnection, animeEngineRequest } from './client.js';
+import {
+  ensureAnimeEngineStartedInBackground,
+  isAnimeEngineInstalled,
+  isAnimeEngineStandby,
+} from './managed.js';
 import {
   forgetAnimeEngineListing,
   getAnimeEngineExtensions,
@@ -37,6 +43,7 @@ const listAnimeExtensions = async (): Promise<{
   available: AvailableAnimeExtension[];
   installed: AnimeEngineExtension[];
 }> => {
+  ensureAnimeEngineStartedInBackground();
   const repositories = (await extensionRepositoryRepository.getAllRepositories()).filter(
     (repository) => repository.format === 'aniyomi',
   );
@@ -51,7 +58,12 @@ const listAnimeExtensions = async (): Promise<{
       return entries.map((entry) => ({
         repository_id: repository.id,
         repository_name: repository.name ?? repositoryNameFromUrl(repository.url) ?? repository.url,
-        icon_url: new URL(`icon/${encodeURIComponent(entry.pkg)}.png`, repository.url).href,
+        icon_url: entry.icon_url
+          ? normalizeRepositoryUrl(entry.icon_url)
+          : new URL(
+              `icon/${encodeURIComponent(entry.pkg)}.png`,
+              normalizeRepositoryUrl(repository.url),
+            ).href,
         pkg: entry.pkg,
         name: entry.name.replace(/^Aniyomi:\s*/, ''),
         version: String(entry.version ?? ''),
@@ -61,7 +73,11 @@ const listAnimeExtensions = async (): Promise<{
       }));
     }),
   );
-  return { engine: animeEngineConnection() !== null, available: lists.flat(), installed };
+  return {
+    engine: animeEngineConnection() !== null || isAnimeEngineStandby() || isAnimeEngineInstalled(),
+    available: lists.flat(),
+    installed,
+  };
 };
 
 /**
@@ -76,9 +92,26 @@ const installAnimeExtension = async (repository_id: string, pkg: string) => {
   }
   const entry = (await fetchApkIndex(repository.url)).find((item) => item.pkg === pkg);
   if (!entry) throw new NotFoundError(`The repository has no package ${pkg}`);
-  if (!APK_FILE.test(entry.apk))
-    throw new ValidationError('The repository lists an invalid APK name');
-  const apkUrl = new URL(`apk/${entry.apk}`, repository.url).href;
+  let apkUrl: string;
+  if (entry.apk_url && /^https?:\/\/.*\.apk(?:$|[?#])/i.test(entry.apk_url)) {
+    apkUrl = entry.apk_url;
+  } else {
+    if (!APK_FILE.test(entry.apk))
+      throw new ValidationError('The repository lists an invalid APK name');
+    apkUrl = new URL(`apk/${entry.apk}`, repository.url).href;
+  }
+  try {
+    const validated = await assertPublicHttpUrl(apkUrl);
+    if (validated.username || validated.password) {
+      throw new ValidationError('The APK URL must not embed credentials');
+    }
+    apkUrl = validated.href;
+  } catch (error) {
+    if (error instanceof UnsafeUrlError) {
+      throw new ValidationError(error.message);
+    }
+    throw error;
+  }
   const extension = await animeEngineRequest<AnimeEngineExtension>('/extensions', {
     method: 'POST',
     body: { apkUrl, pkg },

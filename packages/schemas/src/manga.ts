@@ -16,31 +16,31 @@ export type GetMangaQuery = z.infer<typeof getMangaQuerySchema>;
 
 // Defaults fill omitted Chapters fields so parsed output satisfies AddMangaPayload directly.
 const addMangaChapterSchema = z.object({
-  id: z.string().min(1),
-  url: z.string().default(''),
-  name: z.string().default(''),
-  scanlator: z.string().optional(),
-  chapter_number: z.number(),
-  last_page_read: z.number().default(0),
-  release_date: z.string().default(''),
-  page_count: z.number().optional(),
-  language: z.string().optional(),
-  pages: z.array(z.any()).default([]),
+  id: z.string().min(1).max(512),
+  url: z.string().max(2048).default(''),
+  name: z.string().max(500).default(''),
+  scanlator: z.string().max(255).optional(),
+  chapter_number: z.number().finite(),
+  last_page_read: z.number().int().nonnegative().default(0),
+  release_date: z.string().max(100).default(''),
+  page_count: z.number().int().nonnegative().optional(),
+  language: z.string().max(32).optional(),
+  pages: z.array(z.any()).max(2000).default([]),
 });
 
 export const addMangaBodySchema = z.object({
-  source: z.string().min(1),
+  source: z.string().min(1).max(255),
   title: z.string().trim().min(1).max(1000),
-  slug: z.string().min(1),
-  author: z.string().min(1).default('Unknown'),
-  thumbnail_url: z.string().default(''),
-  artist: z.string().optional(),
-  description: z.string(),
-  genres: z.string(),
-  status: z.string().default('UNKNOWN'),
-  rating: z.number().optional(),
+  slug: z.string().min(1).max(512),
+  author: z.string().min(1).max(255).default('Unknown'),
+  thumbnail_url: z.string().max(2048).default(''),
+  artist: z.string().max(255).optional(),
+  description: z.string().max(50_000),
+  genres: z.string().max(5_000),
+  status: z.string().max(64).default('UNKNOWN'),
+  rating: z.number().finite().optional(),
   in_library: z.boolean().optional(),
-  chapters: z.array(addMangaChapterSchema).default([]),
+  chapters: z.array(addMangaChapterSchema).max(10_000).default([]),
 });
 export type AddMangaBody = z.infer<typeof addMangaBodySchema>;
 

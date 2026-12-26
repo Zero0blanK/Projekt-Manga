@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 
 /**
@@ -19,7 +20,16 @@ let sharp: Promise<Sharp | null> | undefined;
 
 function loadSharp(): Promise<Sharp | null> {
   sharp ??= import('sharp').then(
-    (module) => module.default as unknown as Sharp,
+    (module) => {
+      const lib = module.default as unknown as Sharp & {
+        cache?: (options: boolean) => void;
+        concurrency?: (threads: number) => void;
+      };
+      // Disable libvips operation cache & limit thread pool so native C arenas don't pin 100+ MB.
+      lib.cache?.(false);
+      lib.concurrency?.(1);
+      return lib;
+    },
     () => {
       console.warn('[thumbnails] Image resizing is unavailable; serving original covers');
       return null;
@@ -34,30 +44,46 @@ export function thumbnailWidth(raw: unknown): number | null {
   return (THUMBNAIL_WIDTHS as readonly number[]).includes(width) ? width : null;
 }
 
+const inflight = new Map<string, Promise<string>>();
+
 /** The file to send for `file` at `width`: a resized copy, or `file` itself. */
 export async function resizedThumbnail(file: string, width: number): Promise<string> {
-  const resized = `${file}.w${width}.webp`;
+  const key = `${file}:${width}`;
+  const active = inflight.get(key);
+  if (active) return active;
+
+  const task = (async (): Promise<string> => {
+    const resized = `${file}.w${width}.webp`;
+    const partial = `${resized}.${crypto.randomUUID()}.tmp`;
+    try {
+      const [original, existing] = await Promise.all([
+        fs.stat(file),
+        fs.stat(resized).catch(() => null),
+      ]);
+      if (existing && existing.mtimeMs >= original.mtimeMs) return resized;
+      const library = await loadSharp();
+      if (!library) return file;
+      // Written beside it and renamed, so a reader never gets half a file.
+      await (library as unknown as (input: string) => import('sharp').Sharp)(file)
+        .resize({ width, withoutEnlargement: true })
+        .webp({ quality: 82 })
+        .toFile(partial);
+      await fs.rename(partial, resized);
+      return resized;
+    } catch (error) {
+      await fs.rm(partial, { force: true }).catch(() => undefined);
+      console.warn(
+        `[thumbnails] Could not resize a cover: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+      return file;
+    }
+  })();
+
+  inflight.set(key, task);
   try {
-    const [original, existing] = await Promise.all([
-      fs.stat(file),
-      fs.stat(resized).catch(() => null),
-    ]);
-    if (existing && existing.mtimeMs >= original.mtimeMs) return resized;
-    const library = await loadSharp();
-    if (!library) return file;
-    // Written beside it and renamed, so a reader never gets half a file.
-    const partial = `${resized}.${process.pid}.tmp`;
-    await (library as unknown as (input: string) => import('sharp').Sharp)(file)
-      .resize({ width, withoutEnlargement: true })
-      .webp({ quality: 82 })
-      .toFile(partial);
-    await fs.rename(partial, resized);
-    return resized;
-  } catch (error) {
-    console.warn(
-      `[thumbnails] Could not resize a cover: ${error instanceof Error ? error.message : 'unknown error'}`,
-    );
-    return file;
+    return await task;
+  } finally {
+    if (inflight.get(key) === task) inflight.delete(key);
   }
 }
 

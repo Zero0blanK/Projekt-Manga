@@ -5,6 +5,7 @@ import { BellRing } from 'lucide-react';
 import { Field, NumberSelect, Toggle } from '@/components/settings/field-controls';
 import { useAppState } from '@/lib/app-store';
 import { useMangaLibrary, useSources } from '@/lib/library-store';
+import { formatSourceLabel } from '@/lib/source-label';
 import {
   Dialog,
   DialogContent,
@@ -90,10 +91,10 @@ export function SourceAlerts() {
 }
 
 function SourceAlertList({ sourceIds }: { sourceIds: string[] }) {
-  const { sources } = useSources();
+  const { sources, loading: sourcesLoading } = useSources();
   const [query, setQuery] = useState('');
   const named = sourceIds
-    .map((id) => ({ id, name: sources.find((source) => source.id === id)?.name ?? id }))
+    .map((id) => ({ id, name: formatSourceLabel(id, sources, { loading: sourcesLoading }) }))
     .sort((a, b) => a.name.localeCompare(b.name));
   const needle = query.trim().toLowerCase();
   const shown = needle

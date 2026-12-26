@@ -1,6 +1,9 @@
 import bcrypt from 'bcrypt';
 import crypto from 'crypto';
+import { promisify } from 'node:util';
 import { SESSION_COOKIE_NAME, type DevicePlatform } from '@projekt-manga/types';
+
+const pbkdf2Async = promisify(crypto.pbkdf2);
 import prisma from '../configs/prisma.config.js';
 import userRepository from '../repositories/user.repository.js';
 import sessionRepository from '../repositories/session.repository.js';
@@ -31,8 +34,28 @@ function generateSessionToken(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
 
-function hashSessionToken(token: string): string {
+export function hashSessionToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/** Verifies passwords created by either Node (bcrypt) or Rust pm-server (pbkdf2$iters$salt$hash). */
+export async function verifyPasswordHash(password: string, storedHash: string): Promise<boolean> {
+  if (storedHash.startsWith('pbkdf2$')) {
+    const parts = storedHash.split('$');
+    if (parts.length !== 4) return false;
+    const iters = Number.parseInt(parts[1] ?? '', 10);
+    if (!Number.isFinite(iters) || iters < 1000 || iters > 1_000_000) return false;
+    try {
+      const salt = Buffer.from(parts[2] ?? '', 'base64');
+      const expected = Buffer.from(parts[3] ?? '', 'base64');
+      if (salt.length === 0 || expected.length === 0) return false;
+      const actual = await pbkdf2Async(password, salt, iters, expected.length, 'sha256');
+      return actual.length === expected.length && crypto.timingSafeEqual(actual, expected);
+    } catch {
+      return false;
+    }
+  }
+  return await bcrypt.compare(password, storedHash);
 }
 
 function toPublicUser(user: {
@@ -260,7 +283,7 @@ const register = async (body: RegisterBody, fromHost: boolean, userAgent?: strin
 
 const login = async (body: LoginBody, userAgent?: string) => {
   const user = await userRepository.getByEmail(body.email);
-  const passwordMatches = await bcrypt.compare(
+  const passwordMatches = await verifyPasswordHash(
     body.password,
     user?.password_hash ?? DUMMY_PASSWORD_HASH,
   );
@@ -287,13 +310,13 @@ const createSession = async (user_id: string, userAgent?: string, device_id?: st
   return { session, token };
 };
 
-/** Resolves a raw session cookie token to `{ user, session }`, or null if missing/expired. */
-const getSessionUser = async (sessionToken: string | undefined) => {
-  if (!sessionToken) {
+/** Resolves a stored hashed session id directly to `{ user, session }`, or null if missing/expired. */
+const getSessionUserById = async (sessionId: string | undefined) => {
+  if (!sessionId) {
     return null;
   }
 
-  const session = await sessionRepository.getByIdWithUser(hashSessionToken(sessionToken));
+  const session = await sessionRepository.getByIdWithUser(sessionId);
   if (!session) {
     return null;
   }
@@ -304,6 +327,21 @@ const getSessionUser = async (sessionToken: string | undefined) => {
   }
 
   return { user: session.user, session };
+};
+
+/** Resolves a raw session cookie token to `{ user, session }`, or null if missing/expired. */
+const getSessionUser = async (sessionToken: string | undefined) => {
+  if (!sessionToken) {
+    return null;
+  }
+  return await getSessionUserById(hashSessionToken(sessionToken));
+};
+
+/** Revokes a session by stored hashed session id. */
+const logoutById = async (sessionId: string | undefined) => {
+  if (sessionId) {
+    await sessionRepository.deleteById(sessionId);
+  }
 };
 
 /** Revokes a session by raw cookie token (even if already expired). */
@@ -334,7 +372,7 @@ const changePassword = async (user_id: string, body: ChangePasswordBody) => {
   if (!user) {
     throw new NotFoundError('Account not found');
   }
-  if (!(await bcrypt.compare(body.current_password, user.password_hash))) {
+  if (!(await verifyPasswordHash(body.current_password, user.password_hash))) {
     throw new UnauthorizedError('Incorrect password');
   }
   await userRepository.setPasswordHash(
@@ -355,7 +393,7 @@ const deleteAccount = async (user_id: string, password: string) => {
   if (!user) {
     throw new NotFoundError('Account not found');
   }
-  if (!(await bcrypt.compare(password, user.password_hash))) {
+  if (!(await verifyPasswordHash(password, user.password_hash))) {
     throw new UnauthorizedError('Incorrect password');
   }
   await userRepository.deleteById(user_id);
@@ -368,8 +406,10 @@ const authService = {
   register,
   login,
   logout,
+  logoutById,
   signOutOtherDevices,
   getSessionUser,
+  getSessionUserById,
   registerDevice,
   updateProfile,
   changePassword,

@@ -1,12 +1,13 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
+import path from 'path';
 // The `/sandbox` subpath, not the package root: the root re-exports the anti-detection
 // stack, which loads puppeteer and playwright. Nothing here needs them — a sandboxed source
 // has no child-process permission and no network of its own, so it could not drive a browser
 // even if one were present — and importing the root would make the desktop installer carry
 // a browser stack it can never use.
-import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
-import { isContentKind, type Source } from '@projekt-manga/types';
+import { spawnSandboxedSource, type SandboxedSource } from '@projekt-manga/extensions/sandbox';
+import { isContentKind, type Source, type SourceCapabilities } from '@projekt-manga/types';
 import extensionRepositoryRepository from '../repositories/extensionRepository.repository.js';
 import extensionRepositoryService from './extensionRepository.service.js';
 import { assertPublicHttpUrl } from '../utils/ssrfGuard.js';
@@ -15,17 +16,138 @@ import { readSourceNetworkConfig } from '../utils/sourceNetworkConfig.js';
 import { browserSessionFor, forgetBrowserSessions } from './sourceBrowserSession.service.js';
 
 /**
- * Keeps one live sandboxed child process per enabled installed_extension row, reused
- * across calls (see spawnSandboxedSource.ts). Re-checks the database on every call so
- * install/update/remove/disable takes effect on the next request without a restart.
+ * Keeps one lazily-started sandboxed source wrapper per enabled installed_extension row,
+ * capping simultaneously warm child processes (LRU eviction) and caching static
+ * `getCapabilities()` results on disk by `source_code_hash` so listing capabilities on
+ * `/discover` does not spawn a Node child process per installed extension.
  */
+type ManagedSandboxedSource = Source &
+  Partial<Pick<SandboxedSource, 'isRunning' | 'isIdle' | 'lastUsedAt' | 'sleep'>> & {
+    dispose(): void;
+  };
+
 interface RegistryEntry {
-  source: Source & { dispose(): void };
+  source: ManagedSandboxedSource;
   fingerprint: string;
 }
 
+const DEFAULT_MAX_WARM_SANDBOXES = 2;
+const DEFAULT_SANDBOX_IDLE_MS = 60_000;
+const CAPABILITIES_CACHE_FILE = 'capabilities-cache.json';
+
 const registry = new Map<string, RegistryEntry>();
 let refreshInFlight: Promise<Source[]> | null = null;
+
+// Hash-keyed cache of SourceCapabilities persisted beside the installed-extension bundles.
+let capabilitiesCachePath: string | null = null;
+let capabilitiesCache: Map<string, SourceCapabilities> | null = null;
+let capabilitiesLoadInFlight: Promise<Map<string, SourceCapabilities>> | null = null;
+let capabilitiesWriteChain: Promise<void> = Promise.resolve();
+
+function maxWarmSandboxes(): number {
+  const raw = Number(process.env.PROJEKT_MANGA_MAX_WARM_SANDBOXES);
+  return Number.isInteger(raw) && raw >= 1 ? raw : DEFAULT_MAX_WARM_SANDBOXES;
+}
+
+function sandboxIdleTimeoutMs(): number {
+  const raw = Number(process.env.PROJEKT_MANGA_SANDBOX_IDLE_MS);
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_SANDBOX_IDLE_MS;
+}
+
+function isSourceCapabilities(value: unknown): value is SourceCapabilities {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.latest === 'boolean' &&
+    typeof candidate.search === 'boolean' &&
+    typeof candidate.filters === 'boolean' &&
+    typeof candidate.languageFilter === 'boolean' &&
+    typeof candidate.urlSearch === 'boolean' &&
+    typeof candidate.nativePagination === 'boolean'
+  );
+}
+
+function resolveCapabilitiesCacheFile(bundlePath: string): string {
+  // bundlePath is `<bundlesRoot>/<installedExtensionId>/bundle.js`
+  return path.join(path.dirname(path.dirname(bundlePath)), CAPABILITIES_CACHE_FILE);
+}
+
+async function loadCapabilitiesCache(filePath: string): Promise<Map<string, SourceCapabilities>> {
+  if (capabilitiesCache && capabilitiesCachePath === filePath) {
+    return capabilitiesCache;
+  }
+  if (capabilitiesLoadInFlight && capabilitiesCachePath === filePath) {
+    return capabilitiesLoadInFlight;
+  }
+  capabilitiesCachePath = filePath;
+  capabilitiesLoadInFlight = (async () => {
+    const map = new Map<string, SourceCapabilities>();
+    try {
+      const raw = await fs.readFile(filePath, 'utf8');
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        for (const [hash, value] of Object.entries(parsed)) {
+          if (isSourceCapabilities(value)) {
+            map.set(hash, value);
+          }
+        }
+      }
+    } catch {
+      // Missing or unreadable cache file simply populates lazily on first call.
+    }
+    capabilitiesCache = map;
+    return map;
+  })().finally(() => {
+    capabilitiesLoadInFlight = null;
+  });
+  return capabilitiesLoadInFlight;
+}
+
+function persistCapabilitiesCache(filePath: string, cache: Map<string, SourceCapabilities>): void {
+  const snapshot = JSON.stringify(Object.fromEntries(cache), null, 2);
+  capabilitiesWriteChain = capabilitiesWriteChain
+    .then(async () => {
+      const temp = `${filePath}.${process.pid}.tmp`;
+      await fs.mkdir(path.dirname(filePath), { recursive: true });
+      await fs.writeFile(temp, snapshot, 'utf8');
+      await fs.rename(temp, filePath);
+    })
+    .catch(() => {
+      // Best effort: an unwritable directory never breaks live source calls.
+    });
+}
+
+function evictIdleSandboxesFor(incomingId: string): void {
+  const limit = maxWarmSandboxes();
+  let runningCount = 0;
+  const idleCandidates: Array<{ id: string; lastUsed: number; source: ManagedSandboxedSource }> =
+    [];
+
+  for (const [id, entry] of registry) {
+    if (id === incomingId) continue;
+    if (!entry.source.isRunning?.()) continue;
+    runningCount += 1;
+    if (entry.source.isIdle?.()) {
+      idleCandidates.push({
+        id,
+        lastUsed: entry.source.lastUsedAt?.() ?? 0,
+        source: entry.source,
+      });
+    }
+  }
+
+  if (runningCount < limit) {
+    return;
+  }
+
+  idleCandidates.sort((a, b) => a.lastUsed - b.lastUsed);
+  for (const candidate of idleCandidates) {
+    if (runningCount < limit) break;
+    if (candidate.source.sleep?.()) {
+      runningCount -= 1;
+    }
+  }
+}
 
 function entryFingerprint(row: {
   source_code_hash: string;
@@ -93,16 +215,19 @@ async function bundleMatchesRecordedHash(row: {
 function buildSource(row: {
   id: string;
   source_key: string;
+  source_code_hash: string;
   name: string;
   lang: string;
   base_url: string;
   is_nsfw: boolean;
   kind: string;
   allowed_hosts: unknown;
-}): Source & { dispose(): void } {
+}): ManagedSandboxedSource {
   // A respawn may follow an update that changed the allowlist the session is filtered by.
   forgetBrowserSessions(row.source_key);
-  return spawnSandboxedSource(
+  const bundlePath = extensionRepositoryService.getBundlePath(row.id);
+  const cacheFile = resolveCapabilitiesCacheFile(bundlePath);
+  const rawSource = spawnSandboxedSource(
     {
       id: row.source_key,
       name: row.name,
@@ -112,14 +237,38 @@ function buildSource(row: {
       kind: isContentKind(row.kind) ? row.kind : 'manga',
     },
     {
-      bundlePath: extensionRepositoryService.getBundlePath(row.id),
+      bundlePath,
       allowedNetHosts: Array.isArray(row.allowed_hosts) ? (row.allowed_hosts as string[]) : [],
+      idleTimeoutMs: sandboxIdleTimeoutMs(),
+      onSpawn: () => evictIdleSandboxesFor(row.id),
       validateOutboundUrl,
       fetchImpl: guardedFetch,
       browserSession: browserSessionFor(row.source_key),
       networkSettings: readSourceNetworkConfig,
     },
-  );
+  ) as ManagedSandboxedSource;
+
+  if (typeof rawSource.getCapabilities !== 'function') {
+    return rawSource;
+  }
+
+  const uncachedGetCapabilities = rawSource.getCapabilities.bind(rawSource);
+  return {
+    ...rawSource,
+    async getCapabilities(): Promise<SourceCapabilities> {
+      const cache = await loadCapabilitiesCache(cacheFile);
+      const cached = cache.get(row.source_code_hash);
+      if (cached) {
+        return cached;
+      }
+      const computed = await uncachedGetCapabilities();
+      if (isSourceCapabilities(computed)) {
+        cache.set(row.source_code_hash, computed);
+        persistCapabilitiesCache(cacheFile, cache);
+      }
+      return computed;
+    },
+  };
 }
 
 /** Returns every enabled installed extension as a plain `Source`, respawning a process
@@ -201,4 +350,7 @@ export function disposeAllSandboxedSources(): void {
     entry.source.dispose();
   }
   registry.clear();
+  capabilitiesCache = null;
+  capabilitiesCachePath = null;
+  capabilitiesLoadInFlight = null;
 }

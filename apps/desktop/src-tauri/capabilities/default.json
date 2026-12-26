@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Allow the lock dialog to unlock the desktop window",
+  "local": false,
+  "windows": ["lock"],
+  "remote": {
+    "urls": ["data:*"]
+  },
+  "permissions": ["allow-desktop-lock-unlock"]
+}

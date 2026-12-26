@@ -89,12 +89,27 @@ export function UpdateControls() {
   // Not the desktop app, or a build with no update feed — nothing to offer.
   if (!state || !state.supported) return null;
 
-  const run = async (action: () => Promise<Envelope<unknown>>) => {
+  const run = async (action: () => Promise<Envelope<unknown>>, notifyCheck = false) => {
     setBusy(true);
     try {
       const result = await action();
       if (!result.success) throw new Error(result.message ?? 'Update action failed');
+      const latest = (result.data as UpdateState | null | undefined) ?? null;
       await refresh();
+      if (notifyCheck && latest) {
+        if (latest.status === 'up-to-date') {
+          toast({ description: 'You have the latest version.' });
+        } else if (latest.status === 'available' && latest.availableVersion) {
+          toast({ description: `Version ${latest.availableVersion} is available.` });
+        } else if (latest.status === 'downloaded' && latest.availableVersion) {
+          toast({ description: `Version ${latest.availableVersion} is ready to install.` });
+        } else if (latest.status === 'error') {
+          toast({
+            variant: 'destructive',
+            description: latest.error ?? 'The update check failed.',
+          });
+        }
+      }
     } catch (error) {
       toast({
         variant: 'destructive',
@@ -117,7 +132,7 @@ export function UpdateControls() {
         <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             type="button"
-            onClick={() => bridge && void run(() => bridge.check())}
+            onClick={() => bridge && void run(() => bridge.check(), true)}
             disabled={busy || checking}
             className="inline-flex items-center gap-2 rounded-full border border-border/60 px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-surface/60 disabled:opacity-60"
           >

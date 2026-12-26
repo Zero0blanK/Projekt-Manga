@@ -159,9 +159,8 @@ export async function sourcesNeedingCheck(
       )
       .map((entry) => entry.sourceId),
   );
-  const extensions = sources.filter((source) => source.provider !== 'suwayomi');
   const sessions = await Promise.all(
-    extensions.map((source) =>
+    sources.map((source) =>
       getSourceBrowserSession(source.id).then(
         (session) => [source.id, session] as const,
         () => null,
@@ -174,11 +173,16 @@ export async function sourcesNeedingCheck(
   const expiring = saved
     .filter(([, session]) => clearanceRunningOut(session.cookies))
     .map(([id]) => id);
-  const installed = new Set(extensions.map((source) => source.id));
+  const installed = new Set(sources.map((source) => source.id));
+  const engineSources = new Set(
+    sources
+      .filter((source) => source.provider === 'suwayomi' || source.provider === 'anime-engine')
+      .map((source) => source.id),
+  );
   const known = new Set([...expiring, ...[...challenged].filter((id) => installed.has(id))]);
   const turnedAway: string[] = [];
   for (const [id] of saved) {
-    if (!known.has(id) && (await probe(id))) turnedAway.push(id);
+    if (!known.has(id) && !engineSources.has(id) && (await probe(id))) turnedAway.push(id);
   }
   return [...known, ...turnedAway];
 }

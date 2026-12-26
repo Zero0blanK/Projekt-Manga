@@ -12,8 +12,12 @@ export const suwayomiServerUrlSchema = z
   .url()
   .refine((value) => /^https?:\/\//i.test(value), 'Use an http or https URL')
   .refine((value) => {
-    const parsed = new URL(value);
-    return !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+    try {
+      const parsed = new URL(value);
+      return !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+    } catch {
+      return false;
+    }
   }, 'Use the server URL alone, without credentials or a query');
 
 export const suwayomiSettingsBodySchema = z
@@ -47,7 +51,10 @@ export const suwayomiExtensionParamsSchema = z.object({
 });
 
 export const suwayomiExtensionActionBodySchema = z
-  .object({ action: z.enum(['install', 'update', 'uninstall']) })
+  .object({
+    action: z.enum(['install', 'update', 'uninstall']),
+    acknowledge_unsigned: z.boolean().optional(),
+  })
   .strict();
 export type SuwayomiExtensionActionBody = z.infer<typeof suwayomiExtensionActionBodySchema>;
 

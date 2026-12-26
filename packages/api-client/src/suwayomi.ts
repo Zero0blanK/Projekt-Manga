@@ -45,10 +45,11 @@ export const getSuwayomiExtensions = (refresh = false, signal?: AbortSignal) =>
 export const changeSuwayomiExtension = (
   pkgName: string,
   action: 'install' | 'update' | 'uninstall',
+  acknowledgeUnsigned?: boolean,
 ) =>
   request<SuwayomiExtension | null>(`/suwayomi/extensions/${encodeURIComponent(pkgName)}`, {
     method: 'POST',
-    body: { action },
+    body: { action, ...(acknowledgeUnsigned ? { acknowledge_unsigned: true } : {}) },
   });
 
 /** Chooses where Suwayomi sources come from. Choosing the built-in engine starts it when

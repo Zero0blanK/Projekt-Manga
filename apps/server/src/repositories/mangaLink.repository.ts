@@ -106,7 +106,11 @@ const reorder = async (primary_id: string, link_ids: string[], user_id: string |
       select: { id: true },
     });
     const known = new Set(links.map((link) => link.id));
-    if (link_ids.length !== known.size || !link_ids.every((id) => known.has(id)))
+    if (
+      link_ids.length !== known.size ||
+      new Set(link_ids).size !== known.size ||
+      !link_ids.every((id) => known.has(id))
+    )
       throw new ValidationError('The order must list each linked source once');
     for (const [priority, id] of link_ids.entries())
       await tx.manga_link.update({ where: { id }, data: { priority } });

@@ -9,12 +9,13 @@
  * shown only when a release needs one).
  */
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync } from 'node:fs';
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPOSITORY = 'Zero0blanK/Projekt-Manga';
+const BUNDLE_EXTS = ['.exe', '.msi', '.appimage', '.deb', '.dmg'];
 const SECTIONS = [
   ['added', 'Added'],
   ['improved', 'Improved'],
@@ -32,22 +33,20 @@ function formatSize(bytes) {
 /** The release description, in the layout every release uses. */
 export function renderNotes(release, previousVersion, files) {
   const { version } = release;
-  const installer = `Projekt-Manga-Setup-${version}.exe`;
-  const appImage = `Projekt-Manga-${version}.AppImage`;
-  const installerFile = files.find((file) => file.name === installer);
-  if (!installerFile) {
+  const winExe = files.find((file) => file.name.toLowerCase().endsWith('.exe'));
+  const winMsi = files.find((file) => file.name.toLowerCase().endsWith('.msi'));
+  const primaryWin = winExe ?? winMsi;
+  if (!primaryWin) {
     const found = files.map((file) => file.name).join(', ') || '(none)';
     throw new Error(
-      `Expected Windows installer "${installer}" in release files, but found: ${found}`,
+      `Expected a Windows installer (.exe or .msi) in release files, found: ${found}`,
     );
   }
-  const hash = installerFile.sha256;
-  const linux = files.find((file) => file.name === appImage);
+  const appImage = files.find((file) => file.name.toLowerCase().endsWith('.appimage'));
+  const deb = files.find((file) => file.name.toLowerCase().endsWith('.deb'));
+  const hasLinux = Boolean(appImage || deb);
   const rows = files.map((file) => {
-    const label =
-      file.name === installer || file.name === appImage
-        ? `[\`${file.name}\`](https://github.com/${REPOSITORY}/releases/download/v${version}/${file.name})`
-        : `\`${file.name}\``;
+    const label = `[\`${file.name}\`](https://github.com/${REPOSITORY}/releases/download/v${version}/${encodeURIComponent(file.name)})`;
     return `| ${label} | ${formatSize(file.size)} | \`${file.sha256}\` |`;
   });
   const changes = SECTIONS.flatMap(([type, title]) => {
@@ -57,46 +56,46 @@ export function renderNotes(release, previousVersion, files) {
   });
   return [
     ...(release.summary ? [release.summary, ''] : []),
-    `**Released:** ${release.date} · **Version:** ${version} · **Platform:** Windows 10 and 11 (64-bit)${linux ? ', Linux (x64 AppImage)' : ''}`,
+    `**Released:** ${release.date} · **Version:** ${version} · **Platform:** Windows 10 and 11 (64-bit)${hasLinux ? ', Linux (x64 AppImage / deb)' : ''}`,
     '',
     '## Downloads',
     '',
     '| File | Size | SHA-256 |',
     '|---|---|---|',
     ...rows,
-    '| `SHA256SUMS.txt` | | all of the above |',
+    '| `SHA256SUMS.txt` | | signed checksum manifest (verified by built-in updater with `SHA256SUMS.txt.sig`) |',
     '',
-    linux
-      ? "You only need the `.exe` on Windows, or the `.AppImage` on Linux. The `.blockmap`, `latest.yml`, `latest-linux.yml`, and incremental patch files are used by the app's built-in updater."
-      : "You only need the `.exe`. The `.blockmap`, `latest.yml`, and incremental patch files are used by the app's built-in updater.",
+    hasLinux
+      ? 'Download the `.exe` (or `.msi`) on Windows, or the `.AppImage` / `.deb` on Linux.'
+      : 'Download the `.exe` (or `.msi`) installer on Windows.',
     '',
     '### Verify the download',
     '',
     'In PowerShell, from the folder you downloaded to:',
     '',
     '```powershell',
-    `Get-FileHash .\\${installer} -Algorithm SHA256`,
+    `Get-FileHash .\\${primaryWin.name} -Algorithm SHA256`,
     '```',
     '',
-    `The hash must match \`${hash}\`. If it doesn't, don't run the file; download it again from this page.`,
+    `The hash must match \`${primaryWin.sha256}\`. If it doesn't, don't run the file; download it again from this page.`,
     '',
     '## Install',
     '',
-    `1. Run \`${installer}\`. It installs over ${previousVersion} in place.`,
+    `1. Run \`${primaryWin.name}\`. It installs over ${previousVersion} in place.`,
     '2. **This build isn\'t code-signed yet,** so Windows SmartScreen may say it "prevented an unrecognized app from starting". Choose **More info → Run anyway**. Verifying the checksum above confirms the file is the one published here.',
     '',
     'Your library, settings and downloads stay in `%APPDATA%\\@projekt-manga\\desktop`.',
     '',
-    ...(linux
+    ...(appImage
       ? [
           '### Linux',
           '',
           '```sh',
-          `echo "${linux.sha256}  ${appImage}" | sha256sum -c -`,
-          `chmod +x ${appImage} && ./${appImage}`,
+          `echo "${appImage.sha256}  ${appImage.name}" | sha256sum -c -`,
+          `chmod +x "${appImage.name}" && ./"${appImage.name}"`,
           '```',
           '',
-          'The AppImage needs FUSE 2 (`libfuse2t64` on Ubuntu 24.04, `fuse2` on Arch, `fuse-libs` on Fedora); without it, start it with `--appimage-extract-and-run`. Translating on the GPU also needs the Vulkan loader (`libvulkan1` or `vulkan-loader`). Your library, settings and downloads stay in `~/.config/@projekt-manga/desktop`.',
+          'The AppImage needs FUSE 2 (`libfuse2t64` on Ubuntu 24.04, `fuse2` on Arch, `fuse-libs` on Fedora); without it, start it with `--appimage-extract-and-run`. Your library, settings and downloads stay in `~/.config/@projekt-manga/desktop`.',
           '',
         ]
       : []),
@@ -129,22 +128,11 @@ async function main() {
     await readFile(path.join(root, 'apps/web/src/data/changelog.json'), 'utf8'),
   );
   const [release, previous] = changelog.releases;
-  const installer = `Projekt-Manga-Setup-${release.version}.exe`;
+  const entries = (await readdir(releaseDir))
+    .filter((name) => BUNDLE_EXTS.some((ext) => name.toLowerCase().endsWith(ext)))
+    .sort((a, b) => a.localeCompare(b));
   const files = [];
-  const names = [installer, `${installer}.blockmap`, 'latest.yml'];
-  // Fetched from the draft release by the Windows job, after the Linux job uploaded it.
-  const appImage = `Projekt-Manga-${release.version}.AppImage`;
-  if (existsSync(path.join(releaseDir, appImage))) names.push(appImage, 'latest-linux.yml');
-  const patchManifestPath = path.join(releaseDir, 'patch-manifest.json');
-  try {
-    const patchManifest = JSON.parse(await readFile(patchManifestPath, 'utf8'));
-    if (typeof patchManifest.asset === 'string' && patchManifest.asset) {
-      names.push(patchManifest.asset, 'patch-manifest.json');
-    }
-  } catch {
-    // Patch bundle is optional when generating notes for installer-only builds.
-  }
-  for (const name of names) {
+  for (const name of entries) {
     const filePath = path.join(releaseDir, name);
     files.push({ name, size: (await stat(filePath)).size, sha256: await sha256(filePath) });
   }

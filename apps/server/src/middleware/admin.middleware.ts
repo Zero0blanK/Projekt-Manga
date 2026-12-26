@@ -16,11 +16,23 @@ function tokenMatches(supplied: string | undefined, expected: string): boolean {
  * call even when `trust proxy` is enabled (Express's `req.ip` ignores `X-Real-IP` and RFC
  * 7239 `Forwarded`, and `TRUST_PROXY=true` trusts arbitrary `X-Forwarded-For` headers), so
  * proxied admins must always authenticate with `X-Admin-Token`. */
-function isDirectLoopback(req: Request): boolean {
+export function isDirectLoopback(req: Request): boolean {
   if (!LOOPBACK.test(req.ip ?? '')) return false;
   if (req.socket?.remoteAddress && !LOOPBACK.test(req.socket.remoteAddress)) return false;
   const h = req.headers ?? {};
-  if (h['x-forwarded-for'] || h['forwarded'] || h['x-real-ip']) return false;
+  if (
+    h['x-forwarded-for'] ||
+    h['forwarded'] ||
+    h['x-real-ip'] ||
+    h['cf-connecting-ip'] ||
+    h['true-client-ip'] ||
+    h['x-client-ip'] ||
+    h['x-forwarded-host'] ||
+    h['x-forwarded-proto'] ||
+    h['via']
+  ) {
+    return false;
+  }
   return true;
 }
 

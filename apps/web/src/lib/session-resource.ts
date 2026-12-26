@@ -26,6 +26,7 @@ import { clearProgressOutbox } from './progress-outbox';
 import { clearOfflineDataCaches } from './service-worker';
 
 const EMPTY_USER: PublicUser | null = null;
+let lastObservedUserId: string | null | undefined;
 
 /**
  * The signed-in user, or null when nobody is. Reads through the same query cache as
@@ -45,11 +46,25 @@ export function useCurrentUser() {
       queryKey: queryKeys.session,
       queryFn: async ({ signal }) => (await getCurrentUser(signal)).user,
       // "Who am I" is cheap and load-bearing for whether account-only UI renders at all;
-      // an unnecessary refetch is far less costly than showing a stale signed-out state.
-      staleTime: 30_000,
+      // refetch on focus so signing in or out in Web/Desktop syncs live across shared storage.
+      staleTime: 10_000,
+      refetchOnWindowFocus: true,
     },
     queryClient,
   );
+
+  // If the active user changes externally (e.g. signed in or out from Web while Desktop is open),
+  // refresh library/categories once at module scope so multiple hook consumers don't duplicate refetches.
+  useEffect(() => {
+    if (!hydrated || isPending) return;
+    const nextId = data?.id ?? null;
+    if (lastObservedUserId !== undefined && lastObservedUserId !== nextId) {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.categories });
+    }
+    lastObservedUserId = nextId;
+  }, [hydrated, isPending, data?.id]);
 
   return {
     user: hydrated ? (data ?? EMPTY_USER) : EMPTY_USER,
@@ -58,20 +73,23 @@ export function useCurrentUser() {
   };
 }
 
-function setSessionUser(user: PublicUser | null) {
+function setSessionUser(user: PublicUser | null, options?: { refetchLibrary?: boolean }) {
   cancelLibraryUpdate();
+  lastObservedUserId = user?.id ?? null;
   // Another account now: wipe every cached query (categories, per-manga details, trackers,
   // translation settings, library, history, downloads) and offline copies so nothing bleeds
   // across accounts.
   void forgetSavedLibraries();
   void clearOfflineDataCaches();
   clearProgressOutbox();
-  queryClient.removeQueries();
+  queryClient.clear();
   queryClient.setQueryData(queryKeys.session, user);
   queryClient.setQueryData(queryKeys.mangaLibrary, []);
   queryClient.setQueryData(queryKeys.libraryState, []);
-  void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
-  void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
+  if (options?.refetchLibrary !== false) {
+    void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
+  }
 }
 
 async function seedDesktopAccount(): Promise<void> {
@@ -114,14 +132,18 @@ function desktopAuthBridge(): DesktopAuthBridge | null {
 export const sessionActions = {
   async register(payload: RegisterPayload) {
     const { user } = await apiRegister(payload);
-    setSessionUser(user);
+    setSessionUser(user, { refetchLibrary: false });
     await activateDesktopAccount(user);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
     return user;
   },
   async login(payload: LoginPayload) {
     const { user } = await apiLogin(payload);
-    setSessionUser(user);
+    setSessionUser(user, { refetchLibrary: false });
     await activateDesktopAccount(user);
+    void queryClient.invalidateQueries({ queryKey: queryKeys.mangaLibrary });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.libraryState });
     return user;
   },
   async logout() {

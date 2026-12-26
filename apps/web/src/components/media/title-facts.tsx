@@ -27,8 +27,10 @@ export function TitleFacts({
   counts?: boolean;
   className?: string;
 }) {
+  const kind = kindOf(manga);
   const meta = metaOf(manga);
-  const total = metadata?.episodes || metadata?.chapters || unitCount;
+  const total =
+    kind === 'anime' ? metadata?.episodes || unitCount : metadata?.chapters || unitCount;
   const status = normalizeStatus(manga.status) ?? normalizeStatus(metadata?.status);
   const next = metadata?.nextAiringEpisode;
   const countdown = next ? formatNextAiringCountdown(next.airingAt, Date.now()) : null;
@@ -36,9 +38,9 @@ export function TitleFacts({
     ['Format', formatTitleFormat(metadata?.format, metadata?.countryOfOrigin)],
     // The source's status, else AniList's; no row when neither is one we can name, since
     // the pill renders nothing for those.
-    ['Status', status ? <StatusPill key="status" status={status} kind={kindOf(manga)} /> : null],
+    ['Status', status ? <StatusPill key="status" status={status} kind={kind} /> : null],
     [meta.units, counts && total ? String(total) : null],
-    ['Volumes', metadata?.volumes ? String(metadata.volumes) : null],
+    ['Volumes', kind === 'manga' && metadata?.volumes ? String(metadata.volumes) : null],
     ['Rating', counts && metadata?.averageScore ? `${metadata.averageScore} / 100` : null],
     ['Duration', metadata?.duration ? `${metadata.duration} min` : null],
     ['Season', formatSeasonYear(metadata?.season, metadata?.seasonYear ?? metadata?.startYear)],

@@ -20,6 +20,7 @@ vi.mock('@projekt-manga/api-client', async (importOriginal) => {
 
 vi.mock('@/lib/query-client', () => ({
   queryClient: {
+    clear: vi.fn(),
     setQueryData: mocks.setQueryData,
     removeQueries: vi.fn(),
     invalidateQueries: mocks.invalidateQueries,

@@ -34,15 +34,7 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
-      # Electron's postinstall downloads its binary from GitHub's release servers. A night
-      # failed on one 504 there ("Electron failed to install correctly"), so the download
-      # is cached between runs and the install is retried before the night is called failed.
-      - name: Cache Electron download
-        uses: actions/cache@v6
-        with:
-          path: ~\AppData\Local\electron\Cache
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-          restore-keys: electron-${{ runner.os }}-
+      - uses: dtolnay/rust-toolchain@stable
 
       - name: Install dependencies
         shell: bash
@@ -54,31 +46,11 @@ jobs:
           done
           exit 1
 
-      - name: Generate Prisma client
-        run: npm run db:generate --workspace=@projekt-manga/server
-        env:
-          DATABASE_URL: file:./data/ci-generate.db
+      - name: Build Tauri desktop & sandbox
+        run: npm run build --workspace=@projekt-manga/desktop
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@v6
-        with:
-          # Where Playwright keeps browsers on Windows. The Linux path that was here never
-          # matched, so Chromium was downloaded again every night.
-          path: ~\AppData\Local\ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Chromium for Playwright
-        run: npx --workspace=@projekt-manga/extensions playwright install chromium
-
-      - name: Smoke — desktop
-        run: npm run smoke -- desktop
-
-      - name: Smoke — restore across a restart
-        run: npm run smoke:restore-restart
-        env:
-          # It builds the server first, and prisma.config.ts resolves DATABASE_URL even just
-          # to generate the client. The smoke gives its own server a throwaway database.
-          DATABASE_URL: file:./data/ci-generate.db
+      - name: Smoke — Tauri desktop & restore across restart
+        run: npm run smoke:desktop
 
       # A scheduled run has nobody watching it, so a failure opens one issue and adds to it
       # on later nights instead of passing unnoticed.

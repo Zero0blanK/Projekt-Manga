@@ -1,0 +1,29 @@
+[package]
+name = "projekt-manga-tauri"
+version = "2.0.0"
+edition = "2021"
+license = "MIT"
+description = "Ultra-low-RAM Tauri 2 desktop shell for ProjektManga with embedded Rust backend."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+futures-util = "0.3"
+pm-server = { path = "../../../crates/pm-server" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
+url = "2"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation"] }

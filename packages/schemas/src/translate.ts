@@ -172,8 +172,12 @@ export const translateSettingsBodySchema = z
       .url()
       .refine((value) => /^https?:\/\//i.test(value), 'Use an http or https URL')
       .refine((value) => {
-        const parsed = new URL(value);
-        return !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+        try {
+          const parsed = new URL(value);
+          return !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+        } catch {
+          return false;
+        }
       }, 'Use the service URL alone, without credentials or a query')
       .optional(),
     api_key: z

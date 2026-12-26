@@ -11,6 +11,8 @@ export default tseslint.config(
   {
     ignores: [
       '**/dist/**',
+      '**/dist-spa/**',
+      'target/**',
       '**/build/**',
       '**/.next/**',
       '**/out/**',
@@ -46,13 +48,7 @@ export default tseslint.config(
     },
   },
   {
-    files: [
-      'apps/server/**/*.ts',
-      'apps/extensions/**/*.ts',
-      'apps/desktop/src/main/**/*.ts',
-      'apps/desktop/src/preload/**/*.ts',
-      'packages/**/*.ts',
-    ],
+    files: ['apps/server/**/*.ts', 'apps/extensions/**/*.ts', 'packages/**/*.ts'],
     languageOptions: {
       globals: globals.node,
     },

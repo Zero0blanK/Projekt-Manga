@@ -3,10 +3,18 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { metaOf } from '@/lib/content-kinds';
+import { kindOf, metaOf } from '@/lib/content-kinds';
 import { toast } from '@/hooks/use-toast';
 import { toastWithUndo } from '@/lib/undo-toast';
-import { SHELF_OPTIONS, type ShelfStatus } from '@/lib/app-store';
+import { actions, useAppState, type ShelfStatus } from '@/lib/app-store';
+import { categoriesForKind, categoryMembersForKind } from '@/lib/category-names';
+import {
+  SHELF_LABEL_OVERRIDES_SETTING,
+  parseShelfLabelOverrides,
+  shelfDisplayLabel,
+  visibleShelvesForKind,
+} from '@/lib/category-preferences';
+import { fileAddedTitle } from '@/lib/discover-actions';
 import {
   applyLibraryAction,
   libraryActions,
@@ -22,7 +30,6 @@ import {
   initiateDownload,
   cancelDownload,
   type MangaChapterRecord,
-  type DownloadSummary,
 } from '@projekt-manga/api-client';
 import {
   DropdownMenu,
@@ -97,21 +104,33 @@ function ContinueReadingLink({ manga }: { manga: Manga }) {
 }
 
 /**
- * Shelf picker for a title that's already in the library. Library membership and shelf
- * are independent: everything here is already under "All", and a shelf is an optional
- * extra label — hence "No shelf" as a real, selectable state rather than an implied one.
+ * Category picker for a title that's already in the library. Relies on the user's
+ * visible built-in shelves and custom categories for this title's kind.
  */
 function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void }) {
   const router = useRouter();
   const { shelf } = useLibraryState();
-  const meta = metaOf(manga);
+  const kind = kindOf(manga);
+  const settings = useAppState((s) => s.settings);
+  const customCategories = useAppState((s) => categoriesForKind(s, kind));
+  const categoryMembers = useAppState((s) => categoryMembersForKind(s, kind));
+  const visibleShelves = useMemo(() => visibleShelvesForKind(kind, settings), [kind, settings]);
+  const shelfOverrides = useMemo(
+    () => parseShelfLabelOverrides(settings[SHELF_LABEL_OVERRIDES_SETTING]),
+    [settings],
+  );
   const shelfStatus = shelf[manga.id];
+  const inCategories = customCategories.filter((c) =>
+    (categoryMembers[c] ?? []).includes(manga.id),
+  );
+  const currentLabel = shelfStatus
+    ? shelfDisplayLabel(kind, shelfStatus, shelfOverrides)
+    : (inCategories[0] ?? 'In Library');
+  const hasCategory = Boolean(shelfStatus) || inCategories.length > 0;
   const [removing, setRemoving] = useState(false);
 
-  /** Library membership and shelf are separate, so this lives at the bottom of the shelf
-   * menu rather than as a button of its own: it's the counterpart to "Add to Library",
-   * and the row itself survives (in_library=false) so downloads and reading progress
-   * attached to it aren't destroyed. */
+  /** Counterpart to "Add to Library": the row itself survives (in_library=false) so
+   * downloads and reading progress attached to it aren't destroyed. */
   const removeFromLibrary = () => {
     if (removing) return;
     setRemoving(true);
@@ -128,54 +147,59 @@ function ShelfMenu({ manga, onRemoved }: { manga: Manga; onRemoved?: () => void 
       .finally(() => setRemoving(false));
   };
 
-  const setShelf = (status: ShelfStatus) => {
+  const setShelf = (status: ShelfStatus, label: string) => {
     applyLibraryAction(
       libraryActions.setShelf(manga.id, status),
       "Couldn't move this title — it's been restored.",
     );
-    const label = meta.shelfLabels[status];
     toast({ description: `${manga.title} moved to ${label}` });
-  };
-
-  const clearShelf = () => {
-    applyLibraryAction(
-      libraryActions.removeShelf(manga.id),
-      "Couldn't clear this shelf — it's been restored.",
-    );
-    toast({ description: `${manga.title} removed from its shelf — still in your library` });
   };
 
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger
-        aria-label="Set shelf"
+        aria-label="Library category"
         className={`flex h-10 items-center gap-2 rounded-full border px-4 text-sm transition ${
-          shelfStatus
+          hasCategory
             ? 'border-primary/50 bg-primary/10 text-primary'
             : 'border-border/60 bg-surface/60 text-foreground hover:bg-surface'
         }`}
       >
         <BookPlus className="h-4 w-4" />
-        {shelfStatus ? (meta.shelfLabels[shelfStatus] ?? 'In Library') : 'No shelf'}
+        {currentLabel}
         <ChevronDown className="h-3.5 w-3.5 opacity-50" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start">
-        {SHELF_OPTIONS.map((o) => (
+        {visibleShelves.map((o) => (
           <DropdownMenuItem
             key={o.value}
-            onSelect={() => setShelf(o.value)}
-            className={o.value === shelfStatus ? 'text-primary' : ''}
+            onSelect={() => setShelf(o.value, o.label)}
+            className={`flex items-center justify-between gap-2 ${
+              o.value === shelfStatus ? 'text-primary' : ''
+            }`}
           >
-            {meta.shelfLabels[o.value]}
+            {o.label}
+            {o.value === shelfStatus && <Check className="h-3.5 w-3.5 text-primary" />}
           </DropdownMenuItem>
         ))}
-        {shelfStatus && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={clearShelf}>Clear shelf</DropdownMenuItem>
-          </>
-        )}
-        <DropdownMenuSeparator />
+        {visibleShelves.length > 0 && customCategories.length > 0 && <DropdownMenuSeparator />}
+        {customCategories.map((category) => {
+          const active = inCategories.includes(category);
+          return (
+            <DropdownMenuItem
+              key={category}
+              onSelect={(e) => {
+                e.preventDefault();
+                actions.toggleCategoryMember(category, manga.id, kind);
+              }}
+              className="flex items-center justify-between gap-2"
+            >
+              {category}
+              {active && <Check className="h-3.5 w-3.5 text-primary" />}
+            </DropdownMenuItem>
+          );
+        })}
+        {(visibleShelves.length > 0 || customCategories.length > 0) && <DropdownMenuSeparator />}
         <DropdownMenuItem
           onSelect={removeFromLibrary}
           disabled={removing}
@@ -397,19 +421,28 @@ function ShareButton({ manga }: { manga: Manga }) {
   );
 }
 
-/** Adds a source-backed row to the library in place. Shown instead of the shelf picker
+/** Adds a source-backed row to the library in place. Shown instead of the category picker
  * for titles reached from Discover, which exist as rows but aren't library members. */
 function AddToLibraryButton({ manga, onAdded }: { manga: Manga; onAdded?: () => void }) {
   const router = useRouter();
+  const { shelf } = useLibraryState();
+  const kind = kindOf(manga);
+  const categoryMembers = useAppState((s) => categoryMembersForKind(s, kind));
   const [adding, setAdding] = useState(false);
 
   const add = () => {
     if (adding) return;
     setAdding(true);
+    const alreadyCategorized =
+      Boolean(shelf[manga.id]) ||
+      Object.values(categoryMembers).some((ids) => ids.includes(manga.id));
     setTitleInLibrary(manga.id, true)
-      .then(() => {
+      .then(async () => {
+        if (!alreadyCategorized) {
+          await fileAddedTitle(manga.id, kind).catch(() => {});
+        }
         toast({ description: `Added ${manga.title} to your library` });
-        // Re-renders this page with in_library true, swapping in the shelf picker —
+        // Re-renders this page with in_library true, swapping in the category picker —
         // unless the caller updates in place, which avoids re-fetching the whole route.
         if (onAdded) onAdded();
         else router.refresh();

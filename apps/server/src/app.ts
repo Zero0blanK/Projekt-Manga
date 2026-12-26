@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import { resolveTrustProxy } from './configs/env.js';
@@ -25,6 +27,7 @@ import translateRoutes from './routes/translate.route.js';
 import suwayomiRoutes from './routes/suwayomi.route.js';
 import animeEngineRoutes from './routes/animeEngine.route.js';
 import torrentRoutes from './routes/torrent.route.js';
+import uiSettingsRoutes from './routes/uiSettings.route.js';
 import libraryEventsRoutes, { announceLibraryWrites } from './routes/libraryEvents.route.js';
 import errorHandler from './middleware/error.middleware.js';
 import { NotFoundError } from './utils/customErrors.js';
@@ -119,11 +122,37 @@ app.use('/api/translate', translateRoutes);
 app.use('/api/suwayomi', suwayomiRoutes);
 app.use('/api/anime-engine', animeEngineRoutes);
 app.use('/api/torrents', torrentRoutes);
+app.use('/api/ui-settings', uiSettingsRoutes);
 app.use('/api/library-events', libraryEventsRoutes);
 
 // Without this an unknown path falls through to Express's HTML 404, which the JSON client
 // can't read.
 app.use('/api', (_req, _res, next) => next(new NotFoundError('API route not found')));
+
+// Optional desktop static SPA bundle: serves `apps/web/dist-spa` directly from the API origin
+// so desktop builds don't need a separate `next-web-server` Node.js process (-170 MB RAM).
+const staticWebDir = process.env.PROJEKT_MANGA_WEB_DIR?.trim();
+if (staticWebDir) {
+  const indexHtml = path.join(staticWebDir, 'index.html');
+  if (fs.existsSync(indexHtml)) {
+    app.use(
+      express.static(staticWebDir, {
+        index: 'index.html',
+        setHeaders(res, filePath) {
+          if (filePath.endsWith('index.html') || filePath.endsWith('sw.js')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+    app.get(/^\/(?!api(?:\/|$)).*/, (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+      res.sendFile(indexHtml);
+    });
+  }
+}
 
 app.use(errorHandler);
 

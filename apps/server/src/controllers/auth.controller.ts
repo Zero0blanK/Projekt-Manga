@@ -1,8 +1,14 @@
 import { Request, Response, NextFunction } from 'express';
 import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
-import authService, { SESSION_COOKIE_NAME } from '../services/auth.service.js';
+import authService, { hashSessionToken, SESSION_COOKIE_NAME } from '../services/auth.service.js';
 import { clearSessionCookie, writeSessionCookie } from '../utils/sessionCookie.js';
-import { isHostRequest } from '../middleware/admin.middleware.js';
+import { isDirectLoopback, isHostRequest } from '../middleware/admin.middleware.js';
+import {
+  clearActiveLocalSessionId,
+  isSharedLocalSessionEnabled,
+  readActiveLocalSessionId,
+  writeActiveLocalSessionId,
+} from '../utils/localSharedSession.js';
 import type {
   RegisterBody,
   LoginBody,
@@ -35,6 +41,9 @@ const register = async (req: Request, res: Response, next: NextFunction) => {
       req.headers['user-agent'],
     );
     setSessionCookie(res, token);
+    if (isSharedLocalSessionEnabled() && isDirectLoopback(req)) {
+      writeActiveLocalSessionId(hashSessionToken(token));
+    }
     return HTTPSuccessResponse(res, 201, 'Account created', { user });
   } catch (error) {
     return next(error);
@@ -46,6 +55,9 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
     const body = req.validated as LoginBody;
     const { user, token } = await authService.login(body, req.headers['user-agent']);
     setSessionCookie(res, token);
+    if (isSharedLocalSessionEnabled() && isDirectLoopback(req)) {
+      writeActiveLocalSessionId(hashSessionToken(token));
+    }
     return HTTPSuccessResponse(res, 200, 'Logged in', { user });
   } catch (error) {
     return next(error);
@@ -55,7 +67,15 @@ const login = async (req: Request, res: Response, next: NextFunction) => {
 const logout = async (req: Request, res: Response, next: NextFunction) => {
   try {
     // The raw cookie, not req.sessionId — see authService.logout on why.
-    await authService.logout(req.cookies?.[SESSION_COOKIE_NAME] as string | undefined);
+    const cookieToken = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    await authService.logout(cookieToken);
+    if (isSharedLocalSessionEnabled() && isDirectLoopback(req)) {
+      const sharedSessionId = readActiveLocalSessionId();
+      if (sharedSessionId) {
+        await authService.logoutById(sharedSessionId);
+      }
+      clearActiveLocalSessionId();
+    }
     clearSessionCookie(res);
     return HTTPSuccessResponse(res, 200, 'Logged out', null);
   } catch (error) {
@@ -79,6 +99,9 @@ const deleteAccount = async (req: Request, res: Response, next: NextFunction) =>
     // requireAuth guarantees req.user is set on this route.
     const { password } = req.validated as DeleteAccountBody;
     await authService.deleteAccount(req.user!.id, password);
+    if (isSharedLocalSessionEnabled() && isDirectLoopback(req)) {
+      clearActiveLocalSessionId();
+    }
     clearSessionCookie(res);
     return HTTPSuccessResponse(res, 200, 'Account deleted', null);
   } catch (error) {
@@ -125,6 +148,9 @@ const changePassword = async (req: Request, res: Response, next: NextFunction) =
       req.headers['user-agent'],
     );
     setSessionCookie(res, token);
+    if (isSharedLocalSessionEnabled() && isDirectLoopback(req)) {
+      writeActiveLocalSessionId(hashSessionToken(token));
+    }
     return HTTPSuccessResponse(res, 200, 'Password changed', { revoked });
   } catch (error) {
     return next(error);

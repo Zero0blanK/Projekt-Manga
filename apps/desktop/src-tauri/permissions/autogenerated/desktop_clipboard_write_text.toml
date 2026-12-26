@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-desktop-clipboard-write-text"
+description = "Enables the desktop_clipboard_write_text command without any pre-configured scope."
+commands.allow = ["desktop_clipboard_write_text"]
+
+[[permission]]
+identifier = "deny-desktop-clipboard-write-text"
+description = "Denies the desktop_clipboard_write_text command without any pre-configured scope."
+commands.deny = ["desktop_clipboard_write_text"]

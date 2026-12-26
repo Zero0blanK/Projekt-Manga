@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { Cover } from '@/components/cover';
+import { AnimeBackdrop } from '@/components/media';
 import { DETAIL_FRAME_X } from '@/components/manga-detail/detail-frame';
 import { PanelsTitleSkeleton, TitlePageSkeleton } from '@/components/layout-skeletons';
 import { sourcePreviewSeed } from '@/lib/source-preview-seed';
@@ -54,20 +55,24 @@ export function SourcePreviewShell() {
     );
   }
   return (
-    <PanelsTitleSkeleton
-      title={seed.title}
-      status={<LoadingStatus />}
-      cover={
-        <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl bg-muted">
-          <Cover
-            sourceId={sourceId}
-            src={seed.thumbnailUrl}
-            alt={seed.title}
-            rounded="rounded-xl"
-            className="absolute inset-0 h-full w-full"
-          />
-        </div>
-      }
-    />
+    <div className="relative">
+      <AnimeBackdrop coverUrl={seed.thumbnailUrl} sourceId={sourceId} />
+      <PanelsTitleSkeleton
+        title={seed.title}
+        status={<LoadingStatus />}
+        cover={
+          <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-border/50 bg-muted shadow-md dark:shadow-lg">
+            <Cover
+              sourceId={sourceId}
+              src={seed.thumbnailUrl}
+              alt={seed.title}
+              rounded="rounded-xl"
+              className="h-full w-full"
+              priority
+            />
+          </div>
+        }
+      />
+    </div>
   );
 }

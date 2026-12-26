@@ -71,7 +71,8 @@ describe('InstalledSourceCard redesigned hierarchy & anime attribution', () => {
     );
 
     expect(screen.getByRole('heading', { level: 3, name: 'HiAnime' })).toBeInTheDocument();
-    expect(screen.getByText('@yuzono · English')).toBeInTheDocument();
+    expect(screen.getByText('@yuzono')).toBeInTheDocument();
+    expect(screen.getByText('English')).toBeInTheDocument();
     expect(screen.queryByText(/Extension engine/i)).toBeNull();
     expect(screen.queryByText(/Version unavailable/i)).toBeNull();
 
@@ -96,8 +97,46 @@ describe('InstalledSourceCard redesigned hierarchy & anime attribution', () => {
   });
 });
 
-describe('EnginesPanel unified card', () => {
-  it('renders both Manga and Anime engines in one tablist with live statuses and switches panels', async () => {
+describe('EnginesPanel unified ProMa-Engines card', () => {
+  it('renders ProMa-Engines as one primary card and collapses External Suwayomi when off', async () => {
+    api.getSuwayomiSettings.mockResolvedValue({ mode: 'off', enabled: false, url: null });
+    api.getAnimeEngine.mockResolvedValue({
+      state: 'running',
+      supported: true,
+      external: false,
+      version: '0.4.0',
+      runtime: 'rust-proma-engines',
+      download: null,
+      error: null,
+      lastLines: [],
+      diskBytes: 2048,
+      startWithServer: true,
+      repository: 'Zero0blanK/ProMa-Engines',
+      licenses: [],
+    });
+
+    const user = userEvent.setup();
+    render(<EnginesPanel />);
+
+    expect(screen.getByRole('region', { name: 'ProMa-Engines' })).toBeInTheDocument();
+    expect(screen.getByTestId('anime-engine-body')).toBeInTheDocument();
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    expect(screen.getByText('Rust host')).toBeInTheDocument();
+    expect(await screen.findByText('Off')).toBeInTheDocument();
+    expect(api.getExtensionEngine).not.toHaveBeenCalled();
+
+    // External Suwayomi server is collapsed by default when mode is 'off'
+    const suwayomiToggle = screen.getByRole('button', { name: /External Suwayomi server/ });
+    expect(suwayomiToggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByTestId('manga-engine-body')).toBeNull();
+
+    // Expanding it reveals the optional Suwayomi controls
+    await user.click(suwayomiToggle);
+    expect(suwayomiToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('manga-engine-body')).toBeInTheDocument();
+  });
+
+  it('auto-expands the Suwayomi section when built-in or external Suwayomi is active', async () => {
     api.getSuwayomiSettings.mockResolvedValue({ mode: 'built-in', enabled: true, url: null });
     api.getExtensionEngine.mockResolvedValue({
       state: 'running',
@@ -124,43 +163,26 @@ describe('EnginesPanel unified card', () => {
       state: 'stopped',
       supported: true,
       external: false,
-      version: '0.2.0',
+      version: '0.4.0',
       download: null,
       error: null,
       lastLines: [],
       diskBytes: 2048,
       startWithServer: false,
-      repository: 'org/anime-engine',
+      repository: 'Zero0blanK/ProMa-Engines',
       licenses: [],
     });
 
-    const user = userEvent.setup();
     render(<EnginesPanel />);
 
-    const tablist = screen.getByRole('tablist', { name: 'Extension engines' });
-    expect(tablist).toBeInTheDocument();
-
-    const mangaTab = screen.getByRole('tab', { name: /Manga engine/ });
-    const animeTab = screen.getByRole('tab', { name: /Anime engine/ });
-
-    expect(mangaTab).toHaveAttribute('aria-selected', 'true');
-    expect(animeTab).toHaveAttribute('aria-selected', 'false');
-    expect(screen.queryByText(/Keiyoushi|Mihon|Aniyomi/i)).toBeNull();
-    expect(screen.getByTestId('manga-engine-body')).toBeInTheDocument();
-    expect(screen.queryByTestId('anime-engine-body')).toBeNull();
-
-    // Live status badges update once queries resolve
-    expect(await screen.findByText('Running')).toBeInTheDocument();
     expect(await screen.findByText('Stopped')).toBeInTheDocument();
-
-    await user.click(animeTab);
-    expect(animeTab).toHaveAttribute('aria-selected', 'true');
-    expect(mangaTab).toHaveAttribute('aria-selected', 'false');
-    expect(screen.getByTestId('anime-engine-body')).toBeInTheDocument();
-    expect(screen.queryByTestId('manga-engine-body')).toBeNull();
+    expect(await screen.findByText('Running')).toBeInTheDocument();
+    const suwayomiToggle = screen.getByRole('button', { name: /External Suwayomi server/ });
+    expect(suwayomiToggle).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('manga-engine-body')).toBeInTheDocument();
   });
 
-  it('shows Off and External statuses accurately', async () => {
+  it('shows External status when ProMa-Engines is configured externally', async () => {
     api.getSuwayomiSettings.mockResolvedValue({ mode: 'off', enabled: false, url: null });
     api.getAnimeEngine.mockResolvedValue({
       state: 'running',
@@ -172,23 +194,23 @@ describe('EnginesPanel unified card', () => {
       lastLines: [],
       diskBytes: 0,
       startWithServer: null,
-      repository: 'org/anime-engine',
+      repository: 'Zero0blanK/ProMa-Engines',
       licenses: [],
     });
 
     render(<EnginesPanel />);
 
-    expect(await screen.findByText('Off')).toBeInTheDocument();
     expect(await screen.findByText('External')).toBeInTheDocument();
+    expect(await screen.findByText('Off')).toBeInTheDocument();
     expect(api.getExtensionEngine).not.toHaveBeenCalled();
   });
 });
 
 describe('SettingsSearch engine entries', () => {
-  it('maps "Anime engine" to the extensions section', async () => {
+  it('maps "ProMa-Engines" and "Anime engine" to the extensions section', async () => {
     const user = userEvent.setup();
     const onSelect = vi.fn();
-    render(<SettingsSearch query="Anime engine" onSelect={onSelect} />);
+    render(<SettingsSearch query="ProMa-Engines" onSelect={onSelect} />);
     const buttons = screen.getAllByRole('button');
     expect(buttons.length).toBeGreaterThan(0);
     await user.click(buttons[0]);

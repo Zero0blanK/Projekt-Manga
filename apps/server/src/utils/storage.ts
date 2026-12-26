@@ -1,8 +1,9 @@
 import fs from 'fs/promises';
 import path from 'path';
+import { resolveSharedDataDir } from '../configs/env.js';
 import { THUMBNAIL_WIDTHS } from './thumbnailResize.js';
 
-const thumbnailsPath = path.resolve(process.cwd(), 'data', 'thumbnails');
+const thumbnailsPath = () => path.join(resolveSharedDataDir(), 'thumbnails');
 const legacyThumbnailsPath = path.resolve(process.cwd(), 'public', 'extension', 'thumbnails');
 const PRIVATE_PREFIX = '/cache-assets/';
 const LEGACY_PREFIX = '/extension/thumbnails/';
@@ -15,20 +16,21 @@ const fileFor = (key: string, root: string): string => {
 };
 
 export const ensureThumbnailsDir = async () => {
-  await fs.mkdir(thumbnailsPath, { recursive: true });
-  return thumbnailsPath;
+  const dir = thumbnailsPath();
+  await fs.mkdir(dir, { recursive: true });
+  return dir;
 };
 
 export const uploadBuffer = async (buf: Buffer, key: string): Promise<string> => {
-  await ensureThumbnailsDir();
-  const filePath = fileFor(key, thumbnailsPath);
+  const dir = await ensureThumbnailsDir();
+  const filePath = fileFor(key, dir);
   await fs.writeFile(filePath, buf, { flag: 'wx' });
   return `${PRIVATE_PREFIX}${key}`;
 };
 
 export const resolveCachedThumbnail = (url: string): string => {
   if (url.startsWith(PRIVATE_PREFIX)) {
-    return fileFor(url.slice(PRIVATE_PREFIX.length), thumbnailsPath);
+    return fileFor(url.slice(PRIVATE_PREFIX.length), thumbnailsPath());
   }
   if (url.startsWith(LEGACY_PREFIX)) {
     return fileFor(url.slice(LEGACY_PREFIX.length), legacyThumbnailsPath);
@@ -49,9 +51,10 @@ export const removeCachedThumbnail = async (url: string): Promise<void> => {
 
 /** Only private generated assets are eligible; the legacy public folder is untouched. */
 export const pruneOrphanedThumbnails = async (referencedUrls: Set<string>): Promise<number> => {
+  const dir = thumbnailsPath();
   let entries;
   try {
-    entries = await fs.readdir(thumbnailsPath, { withFileTypes: true });
+    entries = await fs.readdir(dir, { withFileTypes: true });
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
     throw error;
@@ -63,7 +66,7 @@ export const pruneOrphanedThumbnails = async (referencedUrls: Set<string>): Prom
     const name = /^([a-zA-Z0-9_-]+\.(?:jpg|png|gif|webp|avif))(?:\.w\d+\.webp)?$/.exec(entry.name);
     if (!entry.isFile() || !name) continue;
     if (referencedUrls.has(`${PRIVATE_PREFIX}${name[1]}`)) continue;
-    const file = path.join(thumbnailsPath, entry.name);
+    const file = path.join(dir, entry.name);
     const stat = await fs.stat(file).catch((error: NodeJS.ErrnoException) => {
       if (error.code === 'ENOENT') return null;
       throw error;

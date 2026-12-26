@@ -31,6 +31,7 @@ import { useMigrationPreferences } from '@/lib/migration-state';
 import { SourceOrderList } from '@/components/settings/source-order-list';
 import { InstallMissingSource } from '@/components/settings/install-missing-source';
 import { saveExternalImportExtras } from '@/lib/external-backup/extras';
+import { formatSourceLabel } from '@/lib/source-label';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -305,8 +306,7 @@ export function ExternalImport({
       total + ((customOrders.get(source.id) ?? defaultOrder).length ? source.titles : 0),
     0,
   );
-  const sourceName = (installed: InstalledSource[], id: string) =>
-    installed.find((source) => source.id === id)?.name ?? id;
+  const sourceName = (installed: InstalledSource[], id: string) => formatSourceLabel(id, installed);
 
   /**
    * After a source is installed from this dialog: matches the backup's sources again, and

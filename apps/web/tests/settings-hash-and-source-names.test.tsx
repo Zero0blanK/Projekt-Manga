@@ -32,10 +32,14 @@ vi.mock('@/components/settings/library-panel', () => ({ LibraryPanel: () => null
 import { SettingsPageClient } from '@/app/settings/client';
 import { ReaderPanel } from '@/components/settings/reader-panel';
 
-const highlighted = () =>
-  within(screen.getByRole('navigation', { name: 'Settings sections' })).getByRole('button', {
-    current: 'page',
-  });
+function expectHighlighted(label: string) {
+  const nav = screen.getByRole('navigation', { name: 'Settings sections' });
+  for (const layout of Array.from(nav.children)) {
+    expect(
+      within(layout as HTMLElement).getByRole('button', { current: 'page' }),
+    ).toHaveTextContent(label);
+  }
+}
 
 afterEach(() => {
   window.history.replaceState(null, '', '/');
@@ -47,14 +51,14 @@ describe('Settings deep links', () => {
     window.history.replaceState(null, '', '/settings#about');
     render(<SettingsPageClient />);
 
-    await waitFor(() => expect(highlighted()).toHaveTextContent('About'));
+    await waitFor(() => expectHighlighted('About'));
     expect(screen.getByRole('heading', { name: 'About panel' })).toBeInTheDocument();
   });
 
   it('opens the section a tracker sign-in comes back to', async () => {
     window.history.replaceState(null, '', '/settings#sync?tracker_connected=anilist');
     render(<SettingsPageClient />);
-    await waitFor(() => expect(highlighted()).toHaveTextContent('Sync & Trackers'));
+    await waitFor(() => expectHighlighted('Sync & Trackers'));
   });
 
   it('follows an in-app link to another section on the same page', async () => {
@@ -64,14 +68,14 @@ describe('Settings deep links', () => {
     (window as Window & { navigation?: EventTarget }).navigation = navigation;
     window.history.replaceState(null, '', '/settings');
     render(<SettingsPageClient />);
-    expect(highlighted()).toHaveTextContent('Profile');
+    expectHighlighted('Profile');
 
     await act(async () => {
       window.history.pushState(null, '', '/settings#about');
       navigation.dispatchEvent(new Event('currententrychange'));
     });
 
-    expect(highlighted()).toHaveTextContent('About');
+    expectHighlighted('About');
     expect(screen.getByRole('heading', { name: 'About panel' })).toBeInTheDocument();
   });
 });
@@ -80,8 +84,11 @@ describe('Per-source reading direction', () => {
   it('lists sources by their installed name, keeping the id for an unknown one', async () => {
     render(<ReaderPanel />);
 
-    // Nothing chosen yet, so the menu shows the first source — by name.
-    await userEvent.click(screen.getByRole('button', { name: /Asura Scans/ }));
+    // Nothing chosen yet, so the menu shows the first source — by name — and its direction picker is immediately available.
+    expect(screen.getByRole('button', { name: /Direction for Asura Scans/i })).toBeInTheDocument();
+    await userEvent.click(
+      screen.getByRole('button', { name: /Per-source direction.*Asura Scans/i }),
+    );
 
     const options = screen
       .getAllByRole('menuitemradio')

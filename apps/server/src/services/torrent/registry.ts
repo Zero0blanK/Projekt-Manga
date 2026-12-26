@@ -18,6 +18,7 @@ import {
   type TorrentSettings,
   type TorrentStatus,
 } from '@projekt-manga/types';
+import { resolveSharedDataDir } from '../../configs/env.js';
 import { NotFoundError } from '../../utils/customErrors.js';
 import { decryptToken, encryptToken } from '../../utils/tokenCrypto.js';
 import { createTorrentSource, TORRENT_SOURCE_PREFIX } from './source.js';
@@ -62,9 +63,7 @@ function storageDir(): string {
   if (process.env.NODE_ENV === 'test') {
     return path.join(os.tmpdir(), `projekt-manga-torrent-test-${process.pid}`);
   }
-  const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
-  const rawPath = databaseUrl.startsWith('file:') ? databaseUrl.slice('file:'.length) : databaseUrl;
-  return path.dirname(path.resolve(rawPath));
+  return resolveSharedDataDir();
 }
 
 function settingsFile(): string {

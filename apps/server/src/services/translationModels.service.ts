@@ -11,6 +11,7 @@ import {
   type TranslationAccelerator,
   type TranslationModelId,
 } from '@projekt-manga/schemas';
+import { resolveSharedDataDir } from '../configs/env.js';
 import { AppError } from '../utils/customErrors.js';
 import { unpack } from './suwayomi/engine/unpack.js';
 
@@ -276,7 +277,7 @@ export function modelSize(model: TranslationModel): number {
 
 export function modelsDir(): string {
   return path.resolve(
-    process.env.TRANSLATION_MODELS_DIR || path.join(process.cwd(), 'data', 'translation-models'),
+    process.env.TRANSLATION_MODELS_DIR || path.join(resolveSharedDataDir(), 'translation-models'),
   );
 }
 
@@ -329,9 +330,14 @@ export async function readConfig(): Promise<LocalConfig> {
 export async function writeConfig(patch: Partial<LocalConfig>): Promise<LocalConfig> {
   const next = { ...(await readConfig()), ...patch };
   await fs.mkdir(modelsDir(), { recursive: true });
-  const temporary = `${configPath()}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, JSON.stringify(next, null, 2));
-  await fs.rename(temporary, configPath());
+  const temporary = `${configPath()}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(next, null, 2));
+    await fs.rename(temporary, configPath());
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
   config = next;
   return next;
 }

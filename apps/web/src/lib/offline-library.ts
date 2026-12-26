@@ -2,6 +2,7 @@
 
 import type { QueryClient } from '@tanstack/react-query';
 import { hasLocalDataBridge, type LibraryState, type PublicUser } from '@projekt-manga/api-client';
+import { desktopBridge } from './desktop-bridge';
 import type { Manga } from './manga-data';
 import { queryKeys } from './query-client';
 import { clearOfflineDataCaches } from './service-worker';
@@ -37,7 +38,7 @@ interface Snapshot {
 }
 
 function available(): boolean {
-  return typeof indexedDB !== 'undefined' && !hasLocalDataBridge();
+  return typeof indexedDB !== 'undefined' && !hasLocalDataBridge() && desktopBridge() === null;
 }
 
 function openDb(): Promise<IDBDatabase> {
@@ -56,9 +57,18 @@ async function withStore<T>(
   const db = await openDb();
   try {
     return await new Promise<T>((resolve, reject) => {
-      const request = run(db.transaction(STORE, mode).objectStore(STORE));
-      request.onsuccess = () => resolve(request.result);
+      const tx = db.transaction(STORE, mode);
+      const request = run(tx.objectStore(STORE));
+      let result: T;
+      let hasResult = false;
+      request.onsuccess = () => {
+        result = request.result;
+        hasResult = true;
+      };
       request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve(hasResult ? result : request.result);
+      tx.onerror = () => reject(tx.error ?? request.error);
+      tx.onabort = () => reject(tx.error ?? new Error('IndexedDB transaction aborted'));
     });
   } finally {
     db.close();
@@ -161,10 +171,15 @@ export function checkSavedLibraryOwner(client: QueryClient, user: PublicUser | n
   const wasShowing = showingSaved;
   void forgetSavedLibraries();
   void clearOfflineDataCaches();
-  try {
-    window.localStorage.removeItem(PROGRESS_OUTBOX_KEY);
-  } catch {
-    // Storage unavailable.
+  // Keep owner-scoped offline progress outbox on session expiry (`user === null`) so
+  // 401-retained writes can flush once the user re-authenticates; only wipe when switching
+  // to a different signed-in account.
+  if (user !== null) {
+    try {
+      window.localStorage.removeItem(PROGRESS_OUTBOX_KEY);
+    } catch {
+      // Storage unavailable.
+    }
   }
   if (wasShowing) {
     client.setQueryData(queryKeys.mangaLibrary, []);

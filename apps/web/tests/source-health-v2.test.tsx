@@ -124,6 +124,20 @@ describe('Honest source health evidence', () => {
     expect(screen.queryByText(/Succeeded/)).toBeNull();
   });
 
+  it('opens cleanly even when a server session response omits the cookies array', async () => {
+    mocks.getSourceBrowserSession.mockResolvedValue({
+      sourceId: 'source',
+      exists: true,
+      hasSession: true,
+      saved: true,
+      capturedAt: new Date().toISOString(),
+    });
+    renderPanel();
+    const dialog = await openDialog();
+    expect(dialog).toBeVisible();
+    expect(await screen.findByText('Fixture source')).toBeInTheDocument();
+  });
+
   it('shows recorded errors and cooldowns without declaring a source successful', () => {
     render(
       <SourceHealthSummary

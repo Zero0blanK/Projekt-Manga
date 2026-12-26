@@ -337,7 +337,8 @@ const getDownloadedMediaFile = async (req: Request, res: Response, next: NextFun
       return res.status(200).send(rewritten);
     }
 
-    if (audioCompat && lowerName.endsWith('.ts')) {
+    const MAX_COMPAT_TS_BYTES = 64 * 1024 * 1024;
+    if (audioCompat && lowerName.endsWith('.ts') && file.size <= MAX_COMPAT_TS_BYTES) {
       const abortController = new AbortController();
       const onClose = () => {
         if (!res.writableFinished) abortController.abort();

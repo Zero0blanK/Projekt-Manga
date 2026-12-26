@@ -10,9 +10,10 @@ This is an npm-workspaces monorepo:
 ```text
 apps/web              Next.js 16 App Router + React 19 — also the desktop app's UI
 apps/server           Express + Prisma + SQLite API
-apps/desktop          Electron main process, preload, local cache and installer
-apps/extensions       The sandbox that runs installed sources, plus shared scraping
-                      and anti-detection infrastructure
+apps/desktop          Tauri shell, desktop profile upgrade, and installer
+apps/extensions       Source runner and shared scraping infrastructure for the hosted API
+crates/pm-server      Embedded Rust API and SQLite persistence
+crates/pm-sandbox     Native desktop source sandbox
 packages/types        Shared TypeScript types, no runtime deps
 packages/schemas      Zod validation schemas (built on packages/types)
 packages/api-client   The only place the web app calls the API from
@@ -38,6 +39,7 @@ repository and each one runs in its own sandboxed process — see
   `assertNodeSupportsNetworkPermission` in `apps/extensions/sandbox/spawnSandboxedSource.ts`).
   `.nvmrc` pins it.
 - npm 10+ (workspaces support).
+- Stable Rust and the platform's Tauri build prerequisites for desktop development.
 - No database server. The API uses SQLite — one file, created by the first migration.
 
 ## Setup
@@ -73,11 +75,10 @@ npm run dev:server   # API on :4000
 npm run dev:web      # web app on :3000, in a second terminal
 ```
 
-Or start the API, the web app and the Electron shell together (Electron waits for the web
-server before launching):
+The Tauri desktop app builds its frontend and launches its own embedded Rust API:
 
 ```bash
-npm run dev:desktop:all
+npm run dev:desktop
 ```
 
 Then open the app, go to **Discover → Extensions** and add a source repository.
@@ -109,7 +110,7 @@ npm run typecheck --workspace=<each workspace you touched>
 npm run test --workspace=ProjektManga                 # apps/web
 npm run test --workspace=@projekt-manga/server        # apps/server (Prisma is mocked)
 npm run test --workspace=@projekt-manga/extensions    # sandbox and scraping infrastructure
-npm run test --workspace=@projekt-manga/desktop       # Electron main process
+npm run test --workspace=@projekt-manga/desktop       # Rust API, sandbox and Tauri shell
 npm run build:web                                     # if apps/web changed
 npm run lint
 npm run format:check

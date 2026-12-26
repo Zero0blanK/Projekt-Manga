@@ -303,6 +303,7 @@ export function AnimePreviewClient({
   return (
     <MangaDetailLayout
       manga={previewManga}
+      placeholderCoverUrl={seed?.thumbnailUrl}
       backHref="/discover?kind=anime"
       backLabel="Discover"
       actions={

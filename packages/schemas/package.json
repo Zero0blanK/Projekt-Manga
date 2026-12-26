@@ -21,6 +21,7 @@
     "build": "tsc",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "format": "prettier --write . --ignore-path ../../.prettierignore"
   }
 }

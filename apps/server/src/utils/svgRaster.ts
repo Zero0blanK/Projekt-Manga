@@ -42,7 +42,15 @@ let sharp: Promise<Sharp | null> | undefined;
 /** The SVG as a PNG, or null when it can't be drawn (no sharp, or not a valid SVG). */
 export async function rasterizeSvg(svg: Buffer): Promise<Buffer | null> {
   sharp ??= import('sharp').then(
-    (module) => module.default as unknown as Sharp,
+    (module) => {
+      const lib = module.default as unknown as Sharp & {
+        cache?: (options: boolean) => void;
+        concurrency?: (threads: number) => void;
+      };
+      lib.cache?.(false);
+      lib.concurrency?.(1);
+      return lib;
+    },
     () => null,
   );
   const library = await sharp;

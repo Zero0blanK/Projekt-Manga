@@ -23,6 +23,8 @@
     "lint": "eslint .",
     "pretypecheck": "npm run build --workspace=@projekt-manga/types && npm run build --workspace=@projekt-manga/schemas",
     "typecheck": "tsc --noEmit",
+    "pretest": "npm run build --workspace=@projekt-manga/types && npm run build --workspace=@projekt-manga/schemas",
+    "test": "vitest run",
     "format": "prettier --write . --ignore-path ../../.prettierignore"
   }
 }

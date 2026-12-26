@@ -12,6 +12,7 @@ import type { MangaDetails, Mangas } from '@projekt-manga/types';
 import type { Manga } from '@/lib/manga-data';
 import type { FoundTitle } from '@/lib/title-match';
 import { metaOf } from '@/lib/content-kinds';
+import { formatSourceLabel } from '@/lib/source-label';
 import { Cover } from '@/components/cover';
 import { Button } from '@/components/ui/button';
 import {
@@ -68,7 +69,7 @@ export function MatchDialog({
     state: 'loading' | 'error' | 'ready';
     value: MangaDetails | null;
   } | null>(null);
-  const nameOf = (id: string) => sources.find((source) => source.id === id)?.name ?? id;
+  const nameOf = (id: string) => formatSourceLabel(id, sources);
 
   const search = (source = sourceId) => {
     if (!source || !query.trim()) return;

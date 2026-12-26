@@ -21,25 +21,40 @@ import { queryKeys } from '@/lib/query-client';
 /** Just enough IndexedDB for one object store: get, put and clear. */
 function installFakeIndexedDb() {
   const rows = new Map<string, unknown>();
-  const request = <T>(run: () => T) => {
-    const req: { result?: T; error?: unknown; onsuccess?: () => void; onerror?: () => void } = {};
-    queueMicrotask(() => {
-      req.result = run();
-      req.onsuccess?.();
-    });
-    return req;
+  const db = {
+    transaction: () => {
+      const tx: {
+        objectStore: () => unknown;
+        oncomplete?: () => void;
+        onerror?: () => void;
+        onabort?: () => void;
+      } = {
+        objectStore: () => store,
+      };
+      const request = <T>(run: () => T) => {
+        const req: { result?: T; error?: unknown; onsuccess?: () => void; onerror?: () => void } =
+          {};
+        queueMicrotask(() => {
+          req.result = run();
+          req.onsuccess?.();
+          tx.oncomplete?.();
+        });
+        return req;
+      };
+      const store = {
+        get: (key: string) => request(() => rows.get(key)),
+        put: (value: unknown, key: string) => request(() => void rows.set(key, value)),
+        clear: () => request(() => rows.clear()),
+      };
+      return tx;
+    },
+    close: () => {},
   };
-  const store = {
-    get: (key: string) => request(() => rows.get(key)),
-    put: (value: unknown, key: string) => request(() => void rows.set(key, value)),
-    clear: () => request(() => rows.clear()),
-  };
-  const db = { transaction: () => ({ objectStore: () => store }), close: () => {} };
   vi.stubGlobal('indexedDB', {
     open: () => {
       const req: { result?: unknown; onsuccess?: () => void; onupgradeneeded?: () => void } = {};
       queueMicrotask(() => {
-        req.result = { ...db, createObjectStore: () => store };
+        req.result = { ...db, createObjectStore: () => ({}) };
         req.onsuccess?.();
       });
       return req;

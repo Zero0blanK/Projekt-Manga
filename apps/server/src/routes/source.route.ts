@@ -4,7 +4,7 @@ import { rateLimitBody } from '../utils/responseHandlers.js';
 import sourceController from '../controllers/source.controller.js';
 import animeMetadataController from '../controllers/animeMetadata.controller.js';
 import { validateQuery, validateBody } from '../middleware/validate.middleware.js';
-import { requireAdmin } from '../middleware/admin.middleware.js';
+import { requireAdmin, requireWriteIdentity } from '../middleware/admin.middleware.js';
 import {
   sourceMangaQuerySchema,
   sourceSearchQuerySchema,
@@ -121,7 +121,12 @@ const librarySweepRateLimit = rateLimit({
   message: rateLimitBody('Library updates were checked very recently — please wait a few minutes.'),
 });
 
-router.post('/library/check-updates', librarySweepRateLimit, sourceController.checkLibraryUpdates);
+router.post(
+  '/library/check-updates',
+  requireWriteIdentity,
+  librarySweepRateLimit,
+  sourceController.checkLibraryUpdates,
+);
 router.get('/library/check-updates', sourceController.getLibraryUpdateStatus);
 router.get('/:source_id/capabilities', sourceController.getCapabilities);
 router.get(
@@ -169,6 +174,7 @@ const urlKeysRateLimit = rateLimit({
 });
 router.post(
   '/:source_id/keys-from-urls',
+  requireWriteIdentity,
   urlKeysRateLimit,
   validateBody(sourceUrlKeysBodySchema),
   sourceController.keysFromUrls,

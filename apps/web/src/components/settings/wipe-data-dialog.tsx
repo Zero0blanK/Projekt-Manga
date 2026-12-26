@@ -112,7 +112,13 @@ export function WipeDataDialog() {
           queryClient.setQueryData(queryKeys.mangaLibrary, []);
           queryClient.setQueryData(queryKeys.libraryState, []);
         }
-        toast({ description: failures === 0 ? 'Wipe finished.' : 'Wipe request finished.' });
+        toast({
+          variant: failures === 0 ? 'default' : 'destructive',
+          description:
+            failures === 0
+              ? 'Wipe finished.'
+              : `Wipe finished with ${failures} failure${failures === 1 ? '' : 's'}. Some data may remain.`,
+        });
       })
       .catch(() => {
         toast({ description: 'Wipe could not finish. Some data may have been removed.' });

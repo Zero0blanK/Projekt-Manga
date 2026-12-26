@@ -85,8 +85,16 @@ describe('Extension catalogue language sections', () => {
     expect(
       within(screen.getByRole('region', { name: 'English sources' })).getAllByRole('listitem'),
     ).toHaveLength(2);
-    expect(screen.getByText(/Brazilian Portuguese · v1\.0\.0/)).toBeInTheDocument();
-    expect(screen.getByText(/Japanese · v1\.0\.0/)).toBeInTheDocument();
+    const portugueseCard = within(
+      screen.getByRole('region', { name: 'Portuguese sources' }),
+    ).getByRole('listitem');
+    expect(within(portugueseCard).getByText('Brazilian Portuguese')).toBeInTheDocument();
+    expect(within(portugueseCard).getByText('v1.0.0')).toBeInTheDocument();
+    const japaneseCard = within(screen.getByRole('region', { name: 'Japanese sources' })).getByRole(
+      'listitem',
+    );
+    expect(within(japaneseCard).getByText('Japanese')).toBeInTheDocument();
+    expect(within(japaneseCard).getByText('v1.0.0')).toBeInTheDocument();
   });
 
   it('shows one language, or one repository, from the page filters', () => {
@@ -136,7 +144,9 @@ describe('Extension catalogue language sections', () => {
       }),
     ).toBeDisabled();
     fireEvent.click(within(updates).getByRole('button', { name: /^Update / }));
-    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith('installed'));
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith('installed', expect.any(Function)),
+    );
     fireEvent.click(
       within(within(available).getByText('US source').closest('li')!).getByRole('button', {
         name: 'Install US source',

@@ -47,7 +47,18 @@ export function OpenFolderButton({
 
     const bridge = desktop();
     if (bridge?.openPath) {
-      bridge.openPath(path).catch(() => toast({ description: "Couldn't open the folder." }));
+      bridge
+        .openPath(path)
+        .then((result) => {
+          const env = result as { success?: boolean; message?: string } | null | undefined;
+          if (env && env.success === false) {
+            toast({
+              variant: 'destructive',
+              description: env.message || "Couldn't open the folder.",
+            });
+          }
+        })
+        .catch(() => toast({ variant: 'destructive', description: "Couldn't open the folder." }));
       return;
     }
 

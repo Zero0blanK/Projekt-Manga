@@ -47,6 +47,11 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      - name: Install Linux Tauri system deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
       - run: npm ci
 
       # `npm ci` does NOT produce a usable Prisma client: @prisma/client 7.9.1 ships no
@@ -118,7 +123,12 @@ jobs:
       - name: Test — web
         run: npm run test --workspace=ProjektManga
 
-      - name: Test — desktop
+      - name: Install Linux Tauri system deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Test — desktop (Rust + Tauri)
         run: npm run test --workspace=@projekt-manga/desktop
 
       - name: Test source adapters against shared output schemas
@@ -165,25 +175,19 @@ jobs:
 
       - run: npm ci
 
-      # Scoped to what ships, and to what is worth failing a build over.
-      #
-      # `--omit=dev` because the dev tree's advisories are in the toolchain (vitest's
-      # tinypool, electron-builder's tar) and reachable only by something that already
-      # controls the build — gating on them would mean a red pipeline waiting on major
-      # upgrades of the test runner and the packager, and a gate that is permanently red
-      # stops being read. What runs in front of users is the server's and the desktop
-      # shell's runtime dependencies, and that tree is clean as of this job being added,
-      # so this starts green and any future red is genuinely new.
-      #
-      # Advisories appear without anything in this repo changing, so this is a separate
-      # job: a newly published CVE should not make the typecheck or build job look broken.
+      # Gate on high/critical in production and critical across the full tree.
       - name: Audit production dependencies
         run: npm audit --omit=dev --audit-level=high
 
-      # Non-blocking visibility on the dev tree, so a toolchain advisory is at least
-      # recorded in the run rather than invisible until someone runs `npm audit` by hand.
-      - name: Audit the full tree (informational)
-        run: npm audit || true
+      - name: Audit full JS dependency tree (critical)
+        run: npm audit --audit-level=critical
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Audit Rust dependencies
+        uses: rustsec/audit-check@v2
+        with:
+          token: ${{ github.token }}
 
   build:
     name: Build
@@ -243,10 +247,12 @@ jobs:
         env:
           DATABASE_URL: file:./data/ci-generate.db
 
-      # Actually compiles the Electron main/preload output. The previous workflow labelled
-      # this step "Build — desktop" but ran `typecheck`, so `tsc`'s emit path — the thing
-      # `npm run package` depends on — was never exercised in CI at all.
-      - name: Build — desktop
+      - name: Install Linux Tauri system deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libgtk-3-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build — desktop (Rust + Tauri)
         run: npm run build --workspace=@projekt-manga/desktop
 
   integration:
@@ -366,10 +372,6 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-        with:
-          # The release tags, so the packaged-app check can build databases at each released
-          # schema (scripts/make-migration-fixtures.mjs).
-          fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
@@ -383,53 +385,16 @@ jobs:
         env:
           DATABASE_URL: file:./data/ci-generate.db
 
+      - uses: dtolnay/rust-toolchain@stable
+
       - name: Test — server
         run: npm run test --workspace=@projekt-manga/server
 
-      - name: Test — desktop
+      - name: Test — desktop (Rust + Tauri)
         run: npm run test --workspace=@projekt-manga/desktop
 
-      - name: Build — desktop
+      - name: Build — desktop (static SPA + Rust + Tauri)
         run: npm run build --workspace=@projekt-manga/desktop
 
-      # Packaging has failures nothing above can see: staging, NSIS warnings, files dropped from
-      # the app. This job is already a required check, so they stop a merge, not a release.
-      # Skipped under the Release workflow, whose next job builds the same installer.
-      - name: Build — Windows installer
-        if: github.workflow != 'Release'
-        run: npm run package --workspace=@projekt-manga/desktop -- --publish never
-        env:
-          DATABASE_URL: file:./data/ci-generate.db
-
-      - name: Install Chromium for Playwright
-        if: github.workflow != 'Release'
-        run: npx --workspace=@projekt-manga/extensions playwright install chromium
-
-      # The same smokes as nightly-smoke.yml. Run only at night, a page change that broke one
-      # was merged and failed four nights in a row; here it stops the pull request.
-      - name: Smoke — desktop
-        if: github.workflow != 'Release'
-        run: npm run smoke -- desktop
-
-      - name: Smoke — restore across a restart
-        if: github.workflow != 'Release'
-        run: npm run smoke:restore-restart
-        env:
-          DATABASE_URL: file:./data/ci-generate.db
-
-      # Offline: the packaged API on a throwaway database, a fake source in the packaged
-      # sandbox, the packaged web server's pages and static files, text recognition on the
-      # OCR files it serves, and databases from every release migrated (and a failed
-      # migration restored) by the packaged API. Catches files the trimmed installer no
-      # longer carries.
-      - name: Check — packaged app
-        if: github.workflow != 'Release'
-        working-directory: apps/desktop
-        shell: bash
-        run: |
-          node scripts/make-migration-fixtures.mjs "$RUNNER_TEMP/migration-fixtures"
-          node scripts/check-packaged.mjs --measure --migrations "$RUNNER_TEMP/migration-fixtures"
-
-      - name: Build — release notes
-        if: github.workflow != 'Release'
-        run: node scripts/release-notes.mjs apps/desktop/release
+      - name: Smoke — desktop (fresh DB + restore across restart)
+        run: npm run smoke:desktop

@@ -22,6 +22,7 @@ import { useInstalledExtensions } from '@/lib/extensions-store';
 import { installedExtensionFor } from '@projekt-manga/types';
 import { isAdultSource, useContentPrivacy } from '@/components/discover/content-privacy';
 import { kindOf, metaOf, titleHref } from '@/lib/content-kinds';
+import { formatSourceLabel } from '@/lib/source-label';
 import { scheduleSourceSearch } from '@/lib/source-search-queue';
 import {
   useMigrationPreferences,
@@ -446,7 +447,7 @@ export function SourceMigration({ manga }: { manga: Manga }) {
       {stage !== 'review' && (
         <MigrationTitleSummary
           manga={manga}
-          sourceName={sources.find((entry) => entry.id === manga.source)?.name ?? manga.source}
+          sourceName={formatSourceLabel(manga.source, sources, { loading: sourcesLoading })}
         />
       )}
       <nav aria-label="Migration steps" className="mb-8">
@@ -543,10 +544,10 @@ export function SourceMigration({ manga }: { manga: Manga }) {
       {stage === 'review' && selected && (
         <MigrationReviewStage
           manga={manga}
-          originalSource={sources.find((entry) => entry.id === manga.source)?.name ?? manga.source}
-          replacementSource={
-            sources.find((entry) => entry.id === selected.source)?.name ?? selected.source
-          }
+          originalSource={formatSourceLabel(manga.source, sources, { loading: sourcesLoading })}
+          replacementSource={formatSourceLabel(selected.source, sources, {
+            loading: sourcesLoading,
+          })}
           selected={selected}
           details={details}
           originalCount={originalCount}

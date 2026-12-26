@@ -99,11 +99,15 @@ export const setSavedTranslationVisibility = (body: SavedTranslationVisibilityBo
 export const countSavedTranslations = () => request<{ count: number }>('/translate/saved/count');
 
 /** Clears one page, a chapter, or (neither) every saved translation of this reader. */
-export const clearSavedTranslations = (query: { scope?: string; page?: string } = {}) =>
-  request<{ removed: number }>(
-    `/translate/saved${Object.keys(query).length ? `?${new URLSearchParams(query).toString()}` : ''}`,
-    { method: 'DELETE' },
-  );
+export const clearSavedTranslations = (query: { scope?: string; page?: string } = {}) => {
+  const params = new URLSearchParams();
+  if (query.scope !== undefined) params.set('scope', query.scope);
+  if (query.page !== undefined) params.set('page', query.page);
+  const qs = params.toString();
+  return request<{ removed: number }>(`/translate/saved${qs ? `?${qs}` : ''}`, {
+    method: 'DELETE',
+  });
+};
 
 /** The Japanese in one page's speech bubbles, read by the server's manga-ocr. */
 export const readBubbleTexts = (body: TranslateReadBody, signal?: AbortSignal) =>

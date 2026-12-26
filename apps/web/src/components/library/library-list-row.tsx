@@ -1,9 +1,16 @@
 'use client';
 
+import { useMemo } from 'react';
 import Link from 'next/link';
 import { toast } from '@/hooks/use-toast';
-import { actions, useAppState, type ShelfStatus } from '@/lib/app-store';
+import { actions, useAppState } from '@/lib/app-store';
 import { categoriesForKind, categoryMembersForKind } from '@/lib/category-names';
+import {
+  SHELF_LABEL_OVERRIDES_SETTING,
+  parseShelfLabelOverrides,
+  shelfDisplayLabel,
+  visibleShelvesForKind,
+} from '@/lib/category-preferences';
 import { kindOf, metaOf, titleHref } from '@/lib/content-kinds';
 import { applyLibraryAction, libraryActions, useLibraryState } from '@/lib/library-store';
 import { authorLine, formatRelative, type Manga } from '@/lib/manga-data';
@@ -13,7 +20,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { filters, shelfOf as resolveShelf } from '@/components/library/constants';
+import { shelfOf as resolveShelf } from '@/components/library/constants';
 import { Cover } from '@/components/cover';
 import { Play, ChevronDown, Tag, Check } from 'lucide-react';
 import { useHoldToSelect } from '@/hooks/use-hold-to-select';
@@ -53,8 +60,14 @@ export function LibraryListRow({
   const hold = useHoldToSelect({ onSelect: () => onSelect?.(), disabled: !onSelect });
   const { shelf: shelfMap } = useLibraryState();
   const shelf = resolveShelf(manga, shelfMap);
+  const settings = useAppState((s) => s.settings);
   const customCategories = useAppState((s) => categoriesForKind(s, kind));
   const categoryMembers = useAppState((s) => categoryMembersForKind(s, kind));
+  const visibleShelves = useMemo(() => visibleShelvesForKind(kind, settings), [kind, settings]);
+  const shelfOverrides = useMemo(
+    () => parseShelfLabelOverrides(settings[SHELF_LABEL_OVERRIDES_SETTING]),
+    [settings],
+  );
   const inCategories = customCategories.filter((c) =>
     (categoryMembers[c] ?? []).includes(manga.id),
   );
@@ -165,50 +178,39 @@ export function LibraryListRow({
 
       {/* Shelf and categories */}
       <div className="hidden min-w-0 shrink-0 items-center gap-1.5 sm:flex">
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger
-            aria-label="Shelf"
-            className="flex h-7 min-w-28 items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-background px-2 py-1 text-[11px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary xl:min-w-0 xl:flex-1"
-          >
-            <span className="truncate">
-              {shelf ? filters.find((f) => f.value === shelf)?.label : 'No shelf'}
-            </span>
-            <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            {filters.slice(1).map((f) => (
-              <DropdownMenuItem
-                key={f.value}
-                onSelect={() => {
-                  void applyLibraryAction(
-                    libraryActions.setShelf(manga.id, f.value as ShelfStatus),
-                    "Couldn't move this title — it's been restored.",
-                  ).then((ok) => {
-                    if (ok) toast({ description: `${manga.title} moved to ${f.label}` });
-                  });
-                }}
-                className={`text-xs ${f.value === shelf ? 'text-primary' : ''}`}
-              >
-                {f.label}
-              </DropdownMenuItem>
-            ))}
-            {shelf && (
-              <DropdownMenuItem
-                onSelect={() => {
-                  void applyLibraryAction(
-                    libraryActions.removeShelf(manga.id),
-                    "Couldn't clear this shelf — it's been restored.",
-                  ).then((ok) => {
-                    if (ok) toast({ description: `${manga.title} removed from ${shelf}` });
-                  });
-                }}
-                className="text-xs text-muted-foreground"
-              >
-                Clear shelf
-              </DropdownMenuItem>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {visibleShelves.length > 0 && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger
+              aria-label="Shelf"
+              className="flex h-7 min-w-28 items-center justify-between gap-1.5 rounded-lg border border-border/60 bg-background px-2 py-1 text-[11px] text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-primary xl:min-w-0 xl:flex-1"
+            >
+              <span className="truncate">
+                {shelf
+                  ? shelfDisplayLabel(kind, shelf, shelfOverrides)
+                  : (inCategories[0] ?? 'In Library')}
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {visibleShelves.map((f) => (
+                <DropdownMenuItem
+                  key={f.value}
+                  onSelect={() => {
+                    void applyLibraryAction(
+                      libraryActions.setShelf(manga.id, f.value),
+                      "Couldn't move this title — it's been restored.",
+                    ).then((ok) => {
+                      if (ok) toast({ description: `${manga.title} moved to ${f.label}` });
+                    });
+                  }}
+                  className={`text-xs ${f.value === shelf ? 'text-primary' : ''}`}
+                >
+                  {f.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         {customCategories.length > 0 && (
           <DropdownMenu modal={false}>
             <DropdownMenuTrigger

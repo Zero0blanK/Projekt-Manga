@@ -67,7 +67,10 @@ describe('wipe checklist', () => {
     );
     await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
     expect(screen.queryByText('Wipe results')).not.toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith({ description: 'Wipe finished.' });
+    expect(toast).toHaveBeenCalledWith({
+      description: 'Wipe finished.',
+      variant: 'default',
+    });
   });
 
   it('locks individual choices when wipe all is selected', async () => {
@@ -107,7 +110,7 @@ describe('wipe checklist', () => {
     expect(invalidateQueries).toHaveBeenCalledOnce();
   });
 
-  it('closes with a neutral completion toast when an item reports failure', async () => {
+  it('closes with a destructive completion toast when an item reports failure', async () => {
     wipeSelectedData.mockResolvedValueOnce({
       library: { removed: 1, skipped: 0, failed: 1, readFailed: false },
       history: { removed: 0, skipped: 0, failed: 0, readFailed: false },
@@ -122,11 +125,14 @@ describe('wipe checklist', () => {
     await user.click(screen.getByRole('button', { name: 'Wipe selected data' }));
 
     await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
-    expect(toast).toHaveBeenCalledWith({ description: 'Wipe request finished.' });
+    expect(toast).toHaveBeenCalledWith({
+      description: 'Wipe finished with 1 failure. Some data may remain.',
+      variant: 'destructive',
+    });
     expect(screen.queryByText('Wipe results')).not.toBeInTheDocument();
   });
 
-  it('closes and shows a completion toast when reading history cannot be verified', async () => {
+  it('closes and shows a destructive completion toast when reading history cannot be verified', async () => {
     wipeSelectedData.mockResolvedValueOnce({
       library: { removed: 0, skipped: 0, failed: 0, readFailed: false },
       history: { removed: 0, skipped: 0, failed: 0, readFailed: true },
@@ -142,7 +148,10 @@ describe('wipe checklist', () => {
 
     await waitFor(() => expect(screen.queryByText('Choose what to wipe')).not.toBeInTheDocument());
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(toast).toHaveBeenCalledWith({ description: 'Wipe request finished.' });
+    expect(toast).toHaveBeenCalledWith({
+      description: 'Wipe finished with 1 failure. Some data may remain.',
+      variant: 'destructive',
+    });
   });
 
   it('closes immediately after confirmation while the wipe runs', async () => {
@@ -166,7 +175,12 @@ describe('wipe checklist', () => {
       history: { removed: 0, skipped: 0, failed: 0, readFailed: false },
       downloads: { removed: 0, skipped: 0, failed: 0, readFailed: false },
     });
-    await waitFor(() => expect(toast).toHaveBeenCalledWith({ description: 'Wipe finished.' }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith({
+        description: 'Wipe finished.',
+        variant: 'default',
+      }),
+    );
   });
 
   it('keeps the dialog closed and reports an unexpected wipe error in a toast', async () => {

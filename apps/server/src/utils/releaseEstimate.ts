@@ -42,7 +42,7 @@ export function estimateRelease(
   const firstSeen = new Map<number, number>();
   for (const { chapter_number, date } of chapters) {
     const time = date?.getTime();
-    if (time === undefined || !Number.isFinite(time)) continue;
+    if (time === undefined || !Number.isFinite(time) || time <= 0 || time > now + DAY_MS) continue;
     const previous = firstSeen.get(chapter_number);
     if (previous === undefined || time < previous) firstSeen.set(chapter_number, time);
   }
@@ -58,7 +58,10 @@ export function estimateRelease(
   if (median > MAX_INTERVAL_DAYS) return null;
   const interval = Math.max(MIN_INTERVAL_DAYS, median);
 
-  const last = Math.max(...firstSeen.values());
+  let last = -Infinity;
+  for (const t of firstSeen.values()) {
+    if (t > last) last = t;
+  }
   const next = last + interval * DAY_MS;
   if (now - next > Math.max(STALLED_INTERVALS * interval, STALLED_MIN_DAYS) * DAY_MS) return null;
   return {

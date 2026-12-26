@@ -1,15 +1,18 @@
 'use client';
 
+import { withUnsignedConsent } from './extension-install-consent';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ApiError,
   changeSuwayomiExtension,
+  getAnimeEngine,
   getSuwayomiExtensions,
   getSuwayomiSettings,
   type SuwayomiExtension,
 } from '@projekt-manga/api-client';
 import { queryClient as client, queryKeys } from '@/lib/query-client';
+import { useSourceCatalog } from '@/lib/extensions-store';
 import { sourceLanguageGroup } from '@/lib/source-language';
 import { repositoryAuthor } from '@/lib/repository-url';
 import type { DiscoverFilters } from '@/lib/discover-filters';
@@ -54,9 +57,29 @@ export function useSuwayomiExtensions(active = true) {
     },
     client,
   );
+  const proma = useQuery(
+    {
+      queryKey: queryKeys.animeEngine,
+      queryFn: ({ signal }) => getAnimeEngine(signal),
+      enabled: active,
+      retry: false,
+    },
+    client,
+  );
+  const { repositories } = useSourceCatalog();
+  const hasMihonRepo = repositories.some((repo) => repo.format === 'mihon');
   const builtIn = settings.data?.mode === 'built-in';
+  const promaReady = Boolean(
+    proma.data &&
+    (proma.data.external ||
+      (proma.data.state !== 'not-installed' && proma.data.state !== 'downloading')),
+  );
   const enabled =
-    active && (builtIn || (settings.data?.mode !== 'off' && settings.data?.enabled === true));
+    active &&
+    (hasMihonRepo ||
+      promaReady ||
+      (settings.isSuccess &&
+        (builtIn || (settings.data?.mode !== 'off' && settings.data?.enabled === true))));
   const list = useQuery(
     {
       queryKey: EXTENSIONS_KEY,
@@ -66,7 +89,7 @@ export function useSuwayomiExtensions(active = true) {
     },
     client,
   );
-  return { enabled, builtIn, list };
+  return { enabled, builtIn: builtIn || promaReady, list };
 }
 
 /** Whether an engine extension passes Discover's name, language, rating and adult filters. */
@@ -104,10 +127,17 @@ export function useEngineExtensionActions() {
   const change = async (
     extension: SuwayomiExtension,
     action: 'install' | 'update' | 'uninstall',
+    confirmUnsigned?: () => boolean | Promise<boolean>,
   ) => {
     setBusy((current) => new Set(current).add(extension.pkg_name));
     try {
-      const next = await changeSuwayomiExtension(extension.pkg_name, action);
+      const next = await withUnsignedConsent(
+        (acknowledge) =>
+          acknowledge
+            ? changeSuwayomiExtension(extension.pkg_name, action, true)
+            : changeSuwayomiExtension(extension.pkg_name, action),
+        action === 'uninstall' ? undefined : confirmUnsigned,
+      );
       client.setQueryData<SuwayomiExtension[]>(EXTENSIONS_KEY, (current) =>
         current?.map((item) =>
           item.pkg_name === extension.pkg_name

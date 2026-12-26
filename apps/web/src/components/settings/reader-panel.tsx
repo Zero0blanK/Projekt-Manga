@@ -3,6 +3,7 @@
 import { Panel, Field, Select, OptionSelect } from '@/components/settings/field-controls';
 import { useSetting } from '@/lib/app-store';
 import { useMangaLibrary, useSources } from '@/lib/library-store';
+import { formatSourceLabel } from '@/lib/source-label';
 import { ReaderPresets } from '@/components/reader/reader-personal-tools';
 import { TranslationService } from '@/components/settings/translation-service';
 import {
@@ -23,11 +24,13 @@ export function ReaderPanel() {
   // Stored by id (the setting key is per id), shown by the installed source's name —
   // "MangaGeko", not "mangageko". The id stands in until the source list loads, or for
   // a source that is no longer installed.
-  const { sources: installed } = useSources();
-  const sourceName = (id: string) => installed.find((source) => source.id === id)?.name ?? id;
+  const { sources: installed, loading: sourcesLoading } = useSources();
+  const sourceName = (id: string) => formatSourceLabel(id, installed, { loading: sourcesLoading });
   const sources = [...new Set(manga.map((entry) => entry.source))]
     .map((id) => ({ value: id, label: sourceName(id) }))
     .sort((a, b) => a.label.localeCompare(b.label));
+  const activeDirectionSource =
+    sources.find((s) => s.value === directionSource)?.value ?? sources[0]?.value ?? '';
 
   return (
     <div className="space-y-6">
@@ -45,10 +48,10 @@ export function ReaderPanel() {
                 defaultValue={sources[0].value}
               />
             </Field>
-            {directionSource && (
-              <Field label={`Direction for ${sourceName(directionSource)}`}>
+            {activeDirectionSource && (
+              <Field label={`Direction for ${sourceName(activeDirectionSource)}`}>
                 <Select
-                  settingKey={`readerDirection:${directionSource}`}
+                  settingKey={`readerDirection:${activeDirectionSource}`}
                   options={['Use default', 'Right to left', 'Left to right', 'Vertical (webtoon)']}
                   defaultValue="Use default"
                 />

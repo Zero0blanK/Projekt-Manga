@@ -9,8 +9,13 @@ export const sourceUserAgentSchema = z
   .regex(/^[\x20-\x7e]+$/, 'User-Agent must be printable ASCII');
 
 function isPrivateOrLocalHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  const host = hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    return true;
+  }
   if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
     const [a, b] = host.split('.').map(Number);
     return (
@@ -31,7 +36,11 @@ function isPrivateOrLocalHost(hostname: string): boolean {
       host.startsWith('fc') ||
       host.startsWith('fd') ||
       /^fe[89ab]/i.test(host) ||
-      host.startsWith('::ffff:')
+      host.startsWith('ff') ||
+      host.startsWith('64:ff9b:') ||
+      host.startsWith('::ffff:') ||
+      /^::\d{1,3}(?:\.\d{1,3}){3}$/.test(host) ||
+      /^::[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(host)
     );
   }
   return false;

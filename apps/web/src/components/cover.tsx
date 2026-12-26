@@ -1,10 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { coverAtWidth, coverWidthFor } from '@/lib/cover-url';
 import { useCoverBlur } from '@/components/discover/cover-privacy-provider';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 const retryDelays = [1_500, 4_000, 9_000, 20_000];
 
@@ -73,52 +75,12 @@ function sizedForBox(src: string, cssWidth: number): string {
   return coverAtWidth(src, coverWidthFor(cssWidth, ratio));
 }
 
-type Progress = number;
-
-const UNSIZED_HALF_BYTES = 48 * 1024;
-const unsizedProgress = (received: number) => 0.9 * (received / (received + UNSIZED_HALF_BYTES));
-
-const RING_RADIUS = 16;
-const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
-
-function CoverProgress({ progress }: { progress: Progress }) {
-  return (
-    <div
-      role="progressbar"
-      aria-label="Loading cover"
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.round(progress * 100)}
-      className="absolute inset-0 grid place-items-center animate-in fade-in fill-mode-both delay-150 duration-300"
-    >
-      <svg
-        viewBox="0 0 40 40"
-        className="size-1/3 max-h-10 max-w-10 -rotate-90 text-primary"
-        aria-hidden
-      >
-        <circle
-          cx="20"
-          cy="20"
-          r={RING_RADIUS}
-          fill="none"
-          strokeWidth="4"
-          className="stroke-foreground/10"
-        />
-        <circle
-          cx="20"
-          cy="20"
-          r={RING_RADIUS}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="4"
-          strokeLinecap="round"
-          strokeDasharray={RING_CIRCUMFERENCE}
-          strokeDashoffset={RING_CIRCUMFERENCE * (1 - Math.max(progress, 0.02))}
-          className="transition-[stroke-dashoffset] duration-200 ease-out"
-        />
-      </svg>
-    </div>
-  );
+function isLocalCachedThumbnail(url: string): boolean {
+  try {
+    return new URL(url, 'http://localhost').pathname.includes('/api/cache/thumbnail/');
+  } catch {
+    return false;
+  }
 }
 
 function retryStagger(src: string): number {
@@ -127,9 +89,10 @@ function retryStagger(src: string): number {
   return hash % 900;
 }
 
-/** Streaming cover image with progress ring, retry backoff, and NSFW blur support. */
+/** Mihon-style cover image with direct streaming decode, smooth crossfade, retry backoff, and NSFW blur. */
 export function Cover({
   src,
+  placeholderSrc,
   alt = '',
   className,
   rounded = 'rounded-md',
@@ -138,6 +101,8 @@ export function Cover({
   mangaId,
 }: {
   src?: string | null;
+  /** Already-painted cover URL (e.g. browse card thumbnail) kept visible underneath while `src` loads. */
+  placeholderSrc?: string | null;
   alt?: string;
   className?: string;
   rounded?: string;
@@ -154,10 +119,15 @@ export function Cover({
   const recoveryUsed = useRef(false);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const [near, setNear] = useState(priority);
-  const [progress, setProgress] = useState<Progress>(0);
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [instant, setInstant] = useState(false);
+  // Keeps the last successfully painted URL visible underneath when the same title's `src` upgrades in place.
+  const titleKey = `${sourceId ?? ''}:${mangaId ?? ''}`;
+  const [retainedUrl, setRetainedUrl] = useState<string | null>(null);
+  const [suppressRevealForSrc, setSuppressRevealForSrc] = useState(false);
+  const lastPaintedUrl = useRef<string | null>(null);
+  const lastPaintedTitle = useRef<string | null>(null);
 
   const retry = useCallback(
     (delay: number, resetAttempts = false) => {
@@ -179,7 +149,7 @@ export function Cover({
     [src],
   );
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (retryTimer.current) clearTimeout(retryTimer.current);
     retryTimer.current = null;
     attempts.current = 0;
@@ -187,12 +157,22 @@ export function Cover({
     recoveryUsed.current = false;
     setFailed(false);
     setLoaded(false);
+    const sameTitle = Boolean(src) && lastPaintedTitle.current === titleKey;
+    if (!sameTitle) {
+      lastPaintedUrl.current = null;
+      lastPaintedTitle.current = null;
+    }
+    const nextRetained = sameTitle ? lastPaintedUrl.current : null;
+    setRetainedUrl(nextRetained);
+    setSuppressRevealForSrc(
+      Boolean(nextRetained) || Boolean(placeholderSrc && placeholderSrc !== src),
+    );
     setImageSrc({ base: src, value: src });
     return () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
       retryTimer.current = null;
     };
-  }, [src]);
+  }, [src, placeholderSrc, titleKey]);
 
   useEffect(() => {
     if (!src) return;
@@ -211,40 +191,6 @@ export function Cover({
       if (listeners.size === 0) recoveryListeners.delete(group);
     };
   }, [src, retry]);
-
-  const handleLoad = () => {
-    if (!src) return;
-    if (retryTimer.current) clearTimeout(retryTimer.current);
-    retryTimer.current = null;
-    const recovered = hadError.current;
-    hadError.current = false;
-    recoveryUsed.current = false;
-    attempts.current = 0;
-    setLoaded(true);
-    // Only the plain address is cached as is; a retry's carries a one-off query.
-    if (current === src) rememberCover(src);
-    if (recovered) {
-      const group = recoveryGroup(src);
-      if (group) for (const listener of recoveryListeners.get(group) ?? []) listener();
-    }
-  };
-
-  const handleError = () => {
-    if (!src) return;
-    hadError.current = true;
-    setLoaded(false);
-    forgetCover(src);
-    if (attempts.current >= retryDelays.length) {
-      setFailed(true);
-    } else if (!retryTimer.current) {
-      retry(retryDelays[attempts.current] + retryStagger(src));
-    }
-  };
-  // Keep latest handleError in a ref so the streaming fetch effect doesn't restart on render.
-  const latestHandleError = useRef(handleError);
-  useEffect(() => {
-    latestHandleError.current = handleError;
-  });
 
   const current = src ? (imageSrc.base === src ? (imageSrc.value ?? src) : src) : null;
 
@@ -271,54 +217,69 @@ export function Cover({
   const downloadUrl =
     current && near && !failed ? sizedForBox(current, box.current?.clientWidth || 200) : null;
 
-  // Stream via fetch + blob URL so we can report download progress for the loading ring.
+  const handleLoad = () => {
+    if (!src) return;
+    if (retryTimer.current) clearTimeout(retryTimer.current);
+    retryTimer.current = null;
+    const recovered = hadError.current;
+    hadError.current = false;
+    recoveryUsed.current = false;
+    attempts.current = 0;
+    setLoaded(true);
+    if (downloadUrl) {
+      lastPaintedUrl.current = downloadUrl;
+      lastPaintedTitle.current = titleKey;
+    }
+    setRetainedUrl(null);
+    // Only the plain address is cached as is; a retry's carries a one-off query.
+    if (current === src) rememberCover(src);
+    if (recovered) {
+      const group = recoveryGroup(src);
+      if (group) for (const listener of recoveryListeners.get(group) ?? []) listener();
+    }
+  };
+
+  const handleError = () => {
+    if (!src) return;
+    hadError.current = true;
+    setLoaded(false);
+    forgetCover(src);
+    if (attempts.current >= retryDelays.length) {
+      lastPaintedUrl.current = null;
+      lastPaintedTitle.current = null;
+      setRetainedUrl(null);
+      setFailed(true);
+    } else if (!retryTimer.current) {
+      retry(retryDelays[attempts.current] + retryStagger(src));
+    }
+  };
+
   const plainSrc = current === src ? src : null;
-  useEffect(() => {
-    if (!downloadUrl) return;
-    if (plainSrc && seen().has(plainSrc)) {
-      setInstant(true);
-      setObjectUrl(downloadUrl);
+  const fallbackCoverUrl =
+    !loaded && !failed
+      ? (retainedUrl ?? (placeholderSrc && placeholderSrc !== src ? placeholderSrc : null))
+      : null;
+
+  // Latch whether this cover was already known before it loads so `rememberCover(src)` in
+  // `onLoad` does not flip `instant` to true mid-render and cancel the crossfade transition.
+  useIsomorphicLayoutEffect(() => {
+    if (!downloadUrl) {
+      setInstant(false);
       return;
     }
-    setInstant(false);
-    const controller = new AbortController();
-    let created: string | null = null;
-    setProgress(0);
-    setObjectUrl(null);
-    void (async () => {
-      try {
-        const response = await fetch(downloadUrl, {
-          signal: controller.signal,
-          credentials: 'include',
-        });
-        if (!response.ok || !response.body) throw new Error(`Cover answered ${response.status}`);
-        const total = Number(response.headers.get('content-length')) || 0;
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          received += value.byteLength;
-          setProgress(total ? Math.min(1, received / total) : unsizedProgress(received));
-        }
-        if (controller.signal.aborted) return;
-        setProgress(1);
-        const type = response.headers.get('content-type') ?? undefined;
-        created = URL.createObjectURL(new Blob(chunks as BlobPart[], { type }));
-        setObjectUrl(created);
-      } catch {
-        if (!controller.signal.aborted) latestHandleError.current();
-      }
-    })();
-    return () => {
-      controller.abort();
-      if (created) URL.revokeObjectURL(created);
-    };
+    const alreadyKnown = Boolean(
+      (plainSrc && seen().has(plainSrc)) || isLocalCachedThumbnail(downloadUrl),
+    );
+    setInstant(alreadyKnown);
+    const node = imgRef.current;
+    if (node && node.complete && node.naturalWidth > 0) {
+      setInstant(true);
+      setLoaded(true);
+    }
   }, [downloadUrl, plainSrc]);
 
   const showPlaceholder = !src || failed;
+  const suppressReveal = instant || suppressRevealForSrc || Boolean(fallbackCoverUrl);
 
   return (
     <div ref={box} className={cn('relative overflow-hidden bg-muted', rounded, className)}>
@@ -328,24 +289,35 @@ export function Cover({
         </div>
       ) : (
         <>
-          {!loaded && !instant && <CoverProgress progress={progress} />}
-          {objectUrl && (
-            // eslint-disable-next-line @next/next/no-img-element -- the bytes downloaded above
+          {fallbackCoverUrl && (
+            // eslint-disable-next-line @next/next/no-img-element -- keeps seeded/previous cover painted while higher-res src loads
             <img
-              src={objectUrl}
+              src={fallbackCoverUrl}
+              alt=""
+              aria-hidden="true"
+              className={cn('absolute inset-0 h-full w-full object-cover', blur && 'blur-xl')}
+            />
+          )}
+          {downloadUrl && (
+            // eslint-disable-next-line @next/next/no-img-element -- streams directly from the image proxy or local thumbnail cache
+            <img
+              ref={imgRef}
+              src={downloadUrl}
               data-src={current ?? undefined}
               alt={blur ? `Adult cover hidden: ${alt}` : alt}
+              loading={priority ? 'eager' : 'lazy'}
+              fetchPriority={priority ? 'high' : undefined}
               decoding="async"
               onLoad={handleLoad}
               onError={handleError}
               className={cn(
                 'absolute inset-0 h-full w-full object-cover',
                 blur && 'blur-xl',
-                instant
+                suppressReveal
                   ? !loaded && 'opacity-0'
                   : loaded
-                    ? 'opacity-100 transition-opacity duration-200 cover-paint-reveal'
-                    : 'opacity-0 [clip-path:inset(0_0_100%_0)] motion-reduce:[clip-path:none]',
+                    ? 'opacity-100 transition-opacity duration-200 ease-out motion-reduce:transition-none'
+                    : 'opacity-0',
               )}
             />
           )}

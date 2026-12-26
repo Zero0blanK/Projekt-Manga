@@ -1,10 +1,17 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { AnimeSource, SourceSummary } from '@projekt-manga/types';
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
 import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
 import { fetchApkIndex } from '../extensionRepository.service.js';
-import { ANIME_ENGINE_PREFIX, animeEngineConnection, animeEngineRequest } from './client.js';
+import {
+  ANIME_ENGINE_PREFIX,
+  animeEngineConnection,
+  animeEngineRequest,
+  ensureAnimeEngineConnection,
+} from './client.js';
 import { createAnimeEngineSource, type AnimeEngineSourceInfo } from './source.js';
-import { onAnimeEngineChange } from './managed.js';
+import { animeEngineCacheFile, isAnimeEngineStandby, onAnimeEngineChange } from './managed.js';
 
 /** An installed extension as the engine lists it (apps/anime-engine Api.kt ExtensionDto). */
 export interface AnimeEngineExtension {
@@ -75,15 +82,47 @@ async function getAnimePackageMeta(): Promise<Map<string, AnimePackageMeta>> {
   return map;
 }
 
-/** The engine's installed extensions; empty when no engine is set up or it is down. */
-export async function getAnimeEngineExtensions(): Promise<AnimeEngineExtension[]> {
-  if (!animeEngineConnection()) return [];
+async function readStandbyExtensions(): Promise<AnimeEngineExtension[]> {
+  try {
+    const raw = await fs.readFile(animeEngineCacheFile(), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AnimeEngineExtension[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStandbyExtensions(extensions: AnimeEngineExtension[]): void {
+  if (process.env.PROMA_ENGINES_URL?.trim() || process.env.ANIME_ENGINE_URL?.trim()) return;
+  const filePath = animeEngineCacheFile();
+  const temp = `${filePath}.${process.pid}.tmp`;
+  void fs
+    .mkdir(path.dirname(filePath), { recursive: true })
+    .then(() => fs.writeFile(temp, JSON.stringify(extensions, null, 2), 'utf8'))
+    .then(() => fs.rename(temp, filePath))
+    .catch(() => undefined);
+}
+
+/** The engine's installed extensions; reads standby cache while stopped/sleeping unless `wake` is set. */
+export async function getAnimeEngineExtensions(
+  options: { wake?: boolean } = {},
+): Promise<AnimeEngineExtension[]> {
+  if (!animeEngineConnection()) {
+    if (options.wake) {
+      if (!(await ensureAnimeEngineConnection())) return [];
+    } else {
+      const cached = await readStandbyExtensions();
+      if (cached.length > 0 || isAnimeEngineStandby()) return cached;
+      return [];
+    }
+  }
   if (listing && Date.now() - listing.at < LIST_TTL_MS) return listing.extensions;
   try {
     const extensions = await animeEngineRequest<AnimeEngineExtension[]>('/extensions', {
       timeoutMs: 10_000,
     });
     listing = { at: Date.now(), extensions };
+    writeStandbyExtensions(extensions);
   } catch {
     // Down: no anime sources listed, but a stored title still resolves below and reports why.
     listing = { at: Date.now(), extensions: listing?.extensions ?? [] };
@@ -106,6 +145,7 @@ export async function getAnimeEngineSources(): Promise<AnimeSource[]> {
 
 export async function getAnimeEngineSource(id: string): Promise<AnimeSource | undefined> {
   const engineId = id.slice(ANIME_ENGINE_PREFIX.length);
+  // Resolve from standby cache without waking the JVM; actual source methods wake on demand via animeEngineRequest().
   const info = infos(await getAnimeEngineExtensions()).find((source) => source.id === engineId);
   return info ? sourceFor(info) : sources.get(id);
 }

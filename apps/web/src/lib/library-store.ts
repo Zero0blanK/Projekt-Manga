@@ -31,6 +31,7 @@ import type {
   SourceCapabilities,
 } from '@projekt-manga/types';
 import { sourceKindOf } from './content-kinds';
+import { formatSourceLabel } from './source-label';
 import { fromMangaListItem, type Manga } from './manga-data';
 import type { ShelfStatus } from './app-store';
 import { queryClient, queryKeys } from './query-client';
@@ -110,8 +111,7 @@ export function useSources(kind?: ContentKind) {
 
 function sourceDisplayLabel(sourceId: string): string {
   const cached = queryClient.getQueryData<SourceSummary[]>(queryKeys.sources);
-  const name = cached?.find((source) => source.id === sourceId)?.name?.trim();
-  return name || sourceId;
+  return formatSourceLabel(sourceId, cached);
 }
 
 export function reportSourceFailure(error: unknown, sourceLabel: string): void {
@@ -156,10 +156,9 @@ export function useSourceBrowse(
 
   // Tag after queryFn so cached rows don't go stale if sources load after the catalog.
   const items: TaggedMangas[] = useMemo(() => {
-    const names = new Map(sources.map((s) => [s.id, s.name]));
     return mergeSourceResults([], data ?? []).map((m) => ({
       ...m,
-      sourceName: names.get(m.source) ?? m.source,
+      sourceName: formatSourceLabel(m.source, sources),
     }));
   }, [data, sources]);
 

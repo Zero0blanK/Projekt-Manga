@@ -17,7 +17,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const requireFromExtensions = createRequire(path.join(root, 'apps/extensions/package.json'));
 const requireFromWeb = createRequire(path.join(root, 'apps/web/package.json'));
 const { chromium } = requireFromExtensions('playwright');
-const electronExecutable = requireFromExtensions('electron');
+const resolveElectronExecutable = () => requireFromExtensions('electron');
 const nextCli = requireFromWeb.resolve('next/dist/bin/next');
 const mode = process.argv.slice(2).find((arg) => !arg.startsWith('--')) ?? 'all';
 if (!['browser', 'desktop', 'all'].includes(mode)) {
@@ -1116,6 +1116,7 @@ try {
         await page.getByText('Smoke Manga 1').first().waitFor();
         await smokeTwoCard().waitFor();
         await page.goto(`${webUrl}/settings#extensions`);
+        await page.getByRole('tab', { name: 'Browsing & Health' }).click();
         await hideSwitch().waitFor();
         assert.equal(await hideSwitch().getAttribute('aria-checked'), 'false');
         await hideSwitch().click();
@@ -1125,6 +1126,7 @@ try {
         await page.getByText('Smoke Manga 3').first().waitFor();
         assert.equal(await smokeTwoCard().count(), 0, 'A library title must be hidden');
         await page.goto(`${webUrl}/settings#extensions`);
+        await page.getByRole('tab', { name: 'Browsing & Health' }).click();
         await hideSwitch().click();
         assert.equal(await hideSwitch().getAttribute('aria-checked'), 'false');
         await page.goto(browseUrl);
@@ -1793,7 +1795,7 @@ try {
     const debugPort = await freePort();
     const launchDesktop = async () => {
       desktopProcess = spawn(
-        electronExecutable,
+        resolveElectronExecutable(),
         [
           '--disable-gpu',
           // Windows pauses rendering for a window it thinks is covered, which stalls every

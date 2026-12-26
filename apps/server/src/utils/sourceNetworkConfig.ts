@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
@@ -7,6 +8,7 @@ import {
   sourceUserAgentSchema,
   type UpdateSourceNetworkConfigBody,
 } from '@projekt-manga/schemas';
+import { resolveSharedDataDir } from '../configs/env.js';
 import type { SourceNetworkConfig } from '@projekt-manga/types';
 
 /**
@@ -25,11 +27,7 @@ let cached: SourceNetworkConfig | null = null;
 
 function configFile(): string {
   if (overrideFile) return overrideFile;
-  const databaseUrl = process.env.DATABASE_URL?.trim() || 'file:./data/projektmanga.db';
-  return path.join(
-    path.dirname(path.resolve(databaseUrl.slice('file:'.length))),
-    'source-network.json',
-  );
+  return path.join(resolveSharedDataDir(), 'source-network.json');
 }
 
 const fromEnv = (raw: string | undefined, schema: z.ZodType<string>) => {
@@ -96,9 +94,14 @@ export async function updateSourceNetworkConfig(
   const file = configFile();
   await fsp.mkdir(path.dirname(file), { recursive: true });
   // Written whole and renamed into place, so a crash never leaves a half-written file.
-  const temporary = `${file}.${process.pid}.tmp`;
-  await fsp.writeFile(temporary, JSON.stringify(overrides, null, 2), { mode: 0o600 });
-  await fsp.rename(temporary, file);
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fsp.writeFile(temporary, JSON.stringify(overrides, null, 2), { mode: 0o600 });
+    await fsp.rename(temporary, file);
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
   cached = resolve(overrides);
   return cached;
 }
