@@ -1,6 +1,6 @@
 [package]
 name = "projekt-manga-tauri"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2021"
 license = "MIT"
 description = "Ultra-low-RAM Tauri 2 desktop shell for ProjektManga with embedded Rust backend."
