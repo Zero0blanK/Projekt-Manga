@@ -121,7 +121,12 @@ const librarySweepRateLimit = rateLimit({
   message: rateLimitBody('Library updates were checked very recently — please wait a few minutes.'),
 });
 
-router.post('/library/check-updates', librarySweepRateLimit, sourceController.checkLibraryUpdates);
+router.post(
+  '/library/check-updates',
+  requireWriteIdentity,
+  librarySweepRateLimit,
+  sourceController.checkLibraryUpdates,
+);
 router.get('/library/check-updates', sourceController.getLibraryUpdateStatus);
 router.get('/:source_id/capabilities', sourceController.getCapabilities);
 router.get(

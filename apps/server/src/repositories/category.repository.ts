@@ -13,7 +13,7 @@ export type CategoryOwner = string | null;
  * key and break sync, which resolves categories by name so devices converge.
  */
 export const canonicalCategoryKey = (category_name: string): string =>
-  category_name.trim().toLowerCase().replace(/\s+/g, '-');
+  category_name.normalize('NFC').trim().toLowerCase().replace(/\s+/g, '-');
 
 const getCategory = async (owner: CategoryOwner, kind?: ContentKind) => {
   return await prisma.category.findMany({

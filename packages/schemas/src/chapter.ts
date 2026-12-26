@@ -1,20 +1,19 @@
 import { z } from 'zod';
 
 /** Partial chapter metadata; `id` is the source's chapter key, not a stored row id. */
-export const chapterMetaSchema = z
-  .object({
-    id: z.string().max(512).optional(),
-    name: z.string().max(500).optional(),
-    url: z.string().max(2048).optional(),
-    chapter_number: z.number().finite().optional(),
-    scanlator: z.string().max(255).optional(),
-    last_page_read: z.number().int().nonnegative().optional(),
-    page_count: z.number().int().nonnegative().optional(),
-    release_date: z.string().max(100).optional(),
-    source: z.string().max(255).optional(),
-  })
-  // Passthrough preserves extra fields (e.g. pages, language) for ensureChapterExists.
-  .passthrough();
+export const chapterMetaSchema = z.object({
+  id: z.string().max(512).optional(),
+  name: z.string().max(500).optional(),
+  url: z.string().max(2048).optional(),
+  chapter_number: z.number().finite().optional(),
+  scanlator: z.string().max(255).optional(),
+  last_page_read: z.number().int().nonnegative().optional(),
+  page_count: z.number().int().nonnegative().optional(),
+  release_date: z.string().max(100).optional(),
+  source: z.string().max(255).optional(),
+  pages: z.array(z.string().max(2048)).max(2000).optional(),
+  language: z.string().max(32).optional(),
+});
 export type ChapterMetaBody = z.infer<typeof chapterMetaSchema>;
 
 /** Episode playback position in whole seconds (max 24h), paired with chapter metadata. */

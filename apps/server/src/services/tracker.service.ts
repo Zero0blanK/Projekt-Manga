@@ -79,17 +79,20 @@ function issueState(
 
 function consumeState(state: string, user_id: string, tracker: TrackerServiceEnum): string | null {
   const entry = pendingStates.get(state);
-  pendingStates.delete(state);
-  if (
-    !entry ||
-    entry.expires_at < Date.now() ||
-    entry.user_id !== user_id ||
-    entry.tracker !== tracker
-  ) {
+  if (!entry) return null;
+  if (entry.expires_at < Date.now()) {
+    pendingStates.delete(state);
     return null;
   }
+  if (entry.user_id !== user_id || entry.tracker !== tracker) {
+    return null;
+  }
+  pendingStates.delete(state);
   return entry.code_verifier;
 }
+
+const disconnectGenerations = new Map<string, number>();
+const disconnectKey = (user_id: string, tracker: TrackerServiceEnum) => `${user_id}:${tracker}`;
 
 function getConfiguredAdapter(tracker: TrackerServiceEnum): TrackerAdapter {
   const adapter = getTrackerAdapter(tracker);
@@ -153,7 +156,11 @@ const handleCallback = async (
   if (!adapter.exchangeCode) {
     throw new ValidationError(`${adapter.label} connects with credentials, not a redirect`);
   }
+  const genBefore = disconnectGenerations.get(disconnectKey(user_id, tracker)) ?? 0;
   const tokens = await adapter.exchangeCode(code, code_verifier);
+  if ((disconnectGenerations.get(disconnectKey(user_id, tracker)) ?? 0) !== genBefore) {
+    throw new UnauthorizedError('Tracker was disconnected while signing in');
+  }
 
   return await saveAccount(user_id, tracker, tokens);
 };
@@ -169,6 +176,8 @@ const getConnectedTrackers = async (user_id: string) => {
 };
 
 const disconnect = async (user_id: string, tracker: TrackerServiceEnum) => {
+  const key = disconnectKey(user_id, tracker);
+  disconnectGenerations.set(key, (disconnectGenerations.get(key) ?? 0) + 1);
   await trackerAccountRepository.deleteByUserAndTracker(user_id, tracker);
   await trackerLinkRepository.deleteAllForUserAndTracker(user_id, tracker);
 };

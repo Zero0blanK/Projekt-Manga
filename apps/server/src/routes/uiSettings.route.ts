@@ -67,12 +67,14 @@ export function sanitizeUiSettingsPayload(raw: unknown): UiSettingsSnapshot | nu
       }
     }
   }
+  const now = Date.now();
+  const maxUpdatedAt = now + 5 * 60 * 1000;
   const out: UiSettingsSnapshot = {
     settings: { ...settings },
     updatedAt:
       typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) && obj.updatedAt > 0
-        ? Math.trunc(obj.updatedAt)
-        : Date.now(),
+        ? Math.min(Math.trunc(obj.updatedAt), maxUpdatedAt)
+        : now,
   };
   if (typeof obj.view === 'string' && VALID_VIEWS.has(obj.view)) {
     out.view = obj.view as UiSettingsSnapshot['view'];

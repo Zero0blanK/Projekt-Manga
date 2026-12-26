@@ -790,10 +790,10 @@ export function spawnSandboxedSource(
       }
     } else {
       childUsesStdioJson = false;
-      const bundleDir = path.dirname(options.bundlePath);
       const execArgv = [
         '--permission',
-        `--allow-fs-read=${bundleDir}/*`,
+        `--allow-fs-read=${options.bundlePath}`,
+        `--allow-fs-read=${RUNNER_PATH}`,
         `--max-old-space-size=${maxOldSpaceMb}`,
         // Omit --allow-net so all outbound requests go through the parent fetch proxy.
       ];
