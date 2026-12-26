@@ -112,7 +112,7 @@ export function MangaDetailLayout({
           <div className="min-w-0 space-y-6 max-md:contents">
             <section className="overflow-hidden rounded-2xl border border-border/50 bg-card/60 max-md:order-2">
               <div className="p-5 sm:p-6">
-                <h1 className="text-display text-2xl leading-[1.05] text-foreground sm:text-4xl">
+                <h1 className="text-display break-words [overflow-wrap:anywhere] text-2xl leading-[1.05] text-foreground sm:text-4xl">
                   {manga.title}
                 </h1>
                 {altTitle && (

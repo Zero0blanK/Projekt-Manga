@@ -121,12 +121,22 @@ export function useUiSettingsSync(): void {
       void pullSharedUiSettings();
     };
 
+    const onOnline = () => {
+      void pullSharedUiSettings();
+    };
+
     window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onFocusOrVisible);
 
     return () => {
       controller.abort();
+      if (saveTimer !== null) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
       window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
       setSettingsBackend(null);
     };

@@ -36,12 +36,14 @@ function read(): PendingWrite[] {
   }
 }
 
-function write(entries: PendingWrite[]): void {
+function write(entries: PendingWrite[]): boolean {
   try {
     if (entries.length === 0) window.localStorage.removeItem(STORAGE_KEY);
     else window.localStorage.setItem(STORAGE_KEY, JSON.stringify(entries));
+    return true;
   } catch {
-    // Storage full or blocked: the write fails as it did before, and says so.
+    // Storage full or blocked: return false so sendOrKeep surfaces the error.
+    return false;
   }
 }
 

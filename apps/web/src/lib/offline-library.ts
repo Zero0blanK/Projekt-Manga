@@ -171,10 +171,15 @@ export function checkSavedLibraryOwner(client: QueryClient, user: PublicUser | n
   const wasShowing = showingSaved;
   void forgetSavedLibraries();
   void clearOfflineDataCaches();
-  try {
-    window.localStorage.removeItem(PROGRESS_OUTBOX_KEY);
-  } catch {
-    // Storage unavailable.
+  // Keep owner-scoped offline progress outbox on session expiry (`user === null`) so
+  // 401-retained writes can flush once the user re-authenticates; only wipe when switching
+  // to a different signed-in account.
+  if (user !== null) {
+    try {
+      window.localStorage.removeItem(PROGRESS_OUTBOX_KEY);
+    } catch {
+      // Storage unavailable.
+    }
   }
   if (wasShowing) {
     client.setQueryData(queryKeys.mangaLibrary, []);

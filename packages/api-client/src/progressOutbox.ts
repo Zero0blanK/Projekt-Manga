@@ -20,7 +20,7 @@ export interface PendingWrite {
 
 export interface ProgressOutboxStore {
   read(): PendingWrite[];
-  write(entries: PendingWrite[]): void;
+  write(entries: PendingWrite[]): boolean | void;
   /** Current account id (`"anonymous"` when signed out), or null if unknown. */
   owner(): string | null;
 }
@@ -94,10 +94,10 @@ async function withKeyLock<T>(key: string, work: () => Promise<T>): Promise<T> {
   }
 }
 
-function save(entry: Omit<PendingWrite, 'owner' | 'at'>): boolean {
-  if (!store) return false;
-  const owner = store.owner();
-  if (owner === null) return false;
+function save(entry: Omit<PendingWrite, 'owner' | 'at'>, expectedOwner: string | null): boolean {
+  if (!store || expectedOwner === null) return false;
+  if (store.owner() !== expectedOwner) return false;
+  const owner = expectedOwner;
   const entries = store.read();
   const prior = entries.find((e) => e.key === entry.key && e.owner === owner);
   const body = { ...entry.body };
@@ -106,7 +106,8 @@ function save(entry: Omit<PendingWrite, 'owner' | 'at'>): boolean {
   }
   const next = entries.filter((e) => !(e.key === entry.key && e.owner === owner));
   next.push({ ...entry, body, owner, at: nextTimestamp() });
-  store.write(next);
+  const written = store.write(next);
+  if (written === false) return false;
   changed();
   return true;
 }
@@ -145,7 +146,7 @@ export async function sendOrKeep<T>(
       superseded(entry.key, owner, sentAt);
       return result;
     } catch (error) {
-      if (isUnreachable(error) && save(entry)) return queued;
+      if (isUnreachable(error) && save(entry, owner)) return queued;
       throw error;
     }
   });

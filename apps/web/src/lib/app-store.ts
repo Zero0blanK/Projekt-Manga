@@ -145,10 +145,28 @@ function sanitizeStoredState(parsed: unknown): Partial<AppState> {
   const out: Partial<AppState> = {};
 
   if (typeof raw.settings === 'object' && raw.settings !== null && !Array.isArray(raw.settings)) {
-    out.settings = raw.settings as AppState['settings'];
+    const cleanSettings: Record<string, SettingValue> = {};
+    for (const [k, v] of Object.entries(raw.settings as Record<string, unknown>)) {
+      if (
+        typeof v === 'string' ||
+        typeof v === 'boolean' ||
+        (typeof v === 'number' && Number.isFinite(v))
+      ) {
+        cleanSettings[k] = v;
+      }
+    }
+    out.settings = cleanSettings as AppState['settings'];
   }
   if (raw.view === 'grid' || raw.view === 'compact' || raw.view === 'list') out.view = raw.view;
-  if (typeof raw.sort === 'string') out.sort = raw.sort as AppState['sort'];
+  if (
+    raw.sort === 'latest' ||
+    raw.sort === 'title' ||
+    raw.sort === 'rating' ||
+    raw.sort === 'progress' ||
+    raw.sort === 'lastRead'
+  ) {
+    out.sort = raw.sort;
+  }
   if (raw.sortDir === 'asc' || raw.sortDir === 'desc') out.sortDir = raw.sortDir;
   const pending = readLocalCategories(raw.pendingCategoryImport) ?? readLocalCategories(raw);
   if (pending) out.pendingCategoryImport = pending;

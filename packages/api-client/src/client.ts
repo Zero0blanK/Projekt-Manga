@@ -134,14 +134,15 @@ export async function fetchAllPages<T>(
   progress: PageProgress<T> = {},
 ): Promise<T[]> {
   const all: T[] = [];
-  let limit = Math.min(progress.firstPageSize ?? LIST_PAGE_SIZE, LIST_PAGE_SIZE);
-  for (;;) {
+  let limit = Math.max(1, Math.min(progress.firstPageSize ?? LIST_PAGE_SIZE, LIST_PAGE_SIZE));
+  for (let pages = 0; pages < 1000; pages++) {
     const page = await fetchPage({ limit, offset: all.length });
     all.push(...page);
-    if (page.length < limit) return all;
+    if (page.length === 0 || page.length < limit) return all;
     progress.onPage?.(all.slice());
     limit = LIST_PAGE_SIZE;
   }
+  return all;
 }
 
 export interface PageProgress<T> {
