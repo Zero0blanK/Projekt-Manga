@@ -177,9 +177,11 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag \
               --title "Projekt Manga ${GITHUB_REF_NAME#v}" --notes ""
           mkdir -p release-stage
-          gh release download "$GITHUB_REF_NAME" --dir release-stage --clobber || true
-          cp target/release/bundle/nsis/*.exe release-stage/
-          cp target/release/bundle/msi/*.msi release-stage/
+          gh release download "$GITHUB_REF_NAME" --dir release-stage --pattern '*.AppImage' --pattern '*.deb' --clobber || true
+          for f in target/release/bundle/nsis/*.exe target/release/bundle/msi/*.msi; do
+            base="$(basename "$f" | tr ' ' '.')"
+            cp "$f" "release-stage/$base"
+          done
           node scripts/release-notes.mjs release-stage release-stage
           node -e '
             const fs = require("node:fs");
@@ -189,8 +191,8 @@ jobs:
             fs.writeFileSync("release-stage/SHA256SUMS.txt.sig", sig.toString("base64") + "\n");
           '
           gh release upload "$GITHUB_REF_NAME" \
-            target/release/bundle/nsis/*.exe \
-            target/release/bundle/msi/*.msi \
+            release-stage/*.exe \
+            release-stage/*.msi \
             release-stage/SHA256SUMS.txt \
             release-stage/SHA256SUMS.txt.sig \
             --clobber
