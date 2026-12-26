@@ -11,7 +11,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 futures-util = "0.3"
 pm-server = { path = "../../../crates/pm-server" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
