@@ -2,6 +2,78 @@
   "$comment": "Release notes for Settings > Changelog. Newest first — the first entry's version and date are also what the About panel reports. IMPORTANT: the first entry's version must match `version` in apps/desktop/package.json, which is what app.getVersion() returns and what the updater compares against a GitHub release; if the two drift, the About panel reports one version while the update check reasons about another (tests/changelog.test.ts guards this). Each entry: version (semver), date (YYYY-MM-DD), and changes grouped by type. Types: added | improved | changed | fixed | removed. Add the next entry above this one when a version is actually published — not while it is still being built.",
   "releases": [
     {
+      "version": "2.1.0",
+      "date": "2026-12-26",
+      "summary": "A ground-up move from Electron and Node to a native Tauri 2 and Rust desktop app with an embedded QuickJS extension sandbox—dramatically cutting memory usage and installer size—paired with full feature parity, Mihon-style progressive image loading, redesigned Discover source browsing and filters, automatic Cloudflare clearance, and a comprehensive security and reliability hardening pass.",
+      "upgrade": "2.1.0 migrates your existing 2.0.0 library, accounts, settings, local archives, and downloads automatically on first launch while leaving a safety backup of your previous profile.",
+      "changes": [
+        {
+          "type": "added",
+          "text": "Native Tauri 2 desktop shell powered by an embedded Rust server and QuickJS extension sandbox, delivering much lower RAM usage, faster startup, and smaller Windows (NSIS/MSI) and Linux (AppImage/deb) installers"
+        },
+        {
+          "type": "added",
+          "text": "Source filter panels when browsing manga and anime extensions, including nested filter groups and in-container directional sort toggles"
+        },
+        {
+          "type": "added",
+          "text": "Automatic Cloudflare clearance reuse and background WebView renewal for protected extension sources"
+        },
+        {
+          "type": "added",
+          "text": "In-app confirmation modal when installing or updating extensions from unsigned repositories, replacing native browser alerts"
+        },
+        {
+          "type": "added",
+          "text": "Native desktop file associations for .cbz archives, drag-and-drop archive import, OS single-instance lock, and automatic Windows screen-lock/suspend app locking"
+        },
+        {
+          "type": "improved",
+          "text": "Mihon-style progressive page loading with a circular progress ring in the reader and smooth cover crossfades"
+        },
+        {
+          "type": "improved",
+          "text": "Redesigned Discover source cards with visible repository authors, loaded external repository icons, and standby caching so installed sources stay visible even while an extension engine is idle"
+        },
+        {
+          "type": "improved",
+          "text": "Redesigned startup splash intro and tighter default corner styling in Settings › Appearance"
+        },
+        {
+          "type": "improved",
+          "text": "Full Rust backend parity across all eight trackers (including Komga/Kavita, OAuth refresh, two-way sync, and auto-push), anime HLS compat audio and offline encrypted HLS downloads, local EPUB spine and folder ComicInfo.xml archives, local translation on Linux x64/ARM64, and torrent-as-source streaming"
+        },
+        {
+          "type": "improved",
+          "text": "Security and reliability hardening across desktop, server, and web: verified SHA-256 installer checks before launch, stricter App Lock enforcement across all windows and menus, atomic restore/sync transactions, tighter SSRF and proxy-header validation, owner-scoped offline progress outbox retries, and upgraded JS/Rust dependencies with zero known vulnerabilities"
+        },
+        {
+          "type": "changed",
+          "text": "Run in background and Close to tray are enabled by default in desktop settings, and the default download storage limit is set to 10 GB instead of 0"
+        },
+        {
+          "type": "fixed",
+          "text": "Marking a chapter unread with a minimal payload no longer resets its chapter number to 0 or clears its source URL"
+        },
+        {
+          "type": "fixed",
+          "text": "Switching from an anime Continue watching card back to a manga Continue reading card with an unavailable cover no longer shows the anime's cover"
+        },
+        {
+          "type": "fixed",
+          "text": "Settings actions for opening the diagnostic report, opening the data folder, viewing source health, and auto-starting the extension engine now work reliably"
+        },
+        {
+          "type": "fixed",
+          "text": "Suwayomi engine startup exit code 8 (LocalSourceSetupFailure) and external repository icon loading"
+        },
+        {
+          "type": "fixed",
+          "text": "Partial wipe failures now report the failure count clearly in a destructive toast instead of a neutral success message"
+        }
+      ]
+    },
+    {
       "version": "2.0.0",
       "date": "2026-12-17",
       "summary": "Anime support with a built-in player and engine, a reader settings panel, page translations that stay saved, a Linux app, smaller signed updates, Aya's new look, and a comprehensive security, performance, and accessibility hardening pass.",
