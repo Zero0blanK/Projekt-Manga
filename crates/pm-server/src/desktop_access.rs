@@ -106,6 +106,14 @@ pub(crate) async fn require_desktop_access(
             .is_some_and(|(tracker, action)| !tracker.is_empty() && action == "callback")
     });
     if method == Method::GET && oauth_callback {
+        if access.app_locked.load(Ordering::Acquire) {
+            return err_json(
+                StatusCode::LOCKED,
+                "Projekt Manga is locked. Unlock the app to continue.",
+                Some("APP_LOCKED"),
+                None,
+            );
+        }
         // The callback verifies and consumes a provider-bound, expiring OAuth state.
         return next.run(request).await;
     }
@@ -245,7 +253,15 @@ mod tests {
         let health = client.get(format!("{base}/api/health")).send().await.unwrap();
         assert_eq!(health.status(), StatusCode::OK);
 
-        // 6. OAuth callback allowed without cookie
+        // 6. OAuth callback blocked while locked, allowed without cookie once unlocked
+        let cb_locked = client
+            .get(format!("{base}/api/trackers/anilist/callback"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cb_locked.status(), StatusCode::LOCKED);
+
+        locked.store(false, Ordering::Release);
         let cb = client
             .get(format!("{base}/api/trackers/anilist/callback"))
             .send()
@@ -254,7 +270,6 @@ mod tests {
         assert_eq!(cb.status(), StatusCode::OK);
 
         // 7. Login attempts rate-limited after 20 requests
-        locked.store(false, Ordering::Release);
         for i in 0..=AUTH_ATTEMPTS {
             let res = client
                 .post(format!("{base}/api/auth/login"))

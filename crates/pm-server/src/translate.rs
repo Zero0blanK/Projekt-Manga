@@ -302,8 +302,8 @@ pub async fn translate_texts(
             if let Some(ref key) = api_key {
                 batch_payload["api_key"] = json!(key);
             }
-            if let Ok(resp) = client.post(&endpoint).json(&batch_payload).send().await {
-                if resp.status().is_success() {
+            match client.post(&endpoint).json(&batch_payload).send().await {
+                Ok(resp) if resp.status().is_success() => {
                     if let Ok(data) = resp.json::<Value>().await {
                         if let Some(arr) = data.get("translatedText").and_then(|v| v.as_array()) {
                             let out: Vec<String> = arr
@@ -316,9 +316,22 @@ pub async fn translate_texts(
                         }
                     }
                 }
+                Ok(resp) if matches!(resp.status().as_u16(), 400 | 422) => {
+                    // Older LibreTranslate without batch array support: fall back to per-line.
+                }
+                Ok(resp) => {
+                    return Err(format!("LibreTranslate returned HTTP {}", resp.status().as_u16()));
+                }
+                Err(e) => {
+                    return Err(format!("LibreTranslate request failed: {e}"));
+                }
             }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
             let mut out = Vec::with_capacity(texts.len());
             for text in &texts {
+                if std::time::Instant::now() >= deadline {
+                    return Err("LibreTranslate request timed out".to_string());
+                }
                 let mut payload = json!({
                     "q": text,
                     "source": source_lang.to_ascii_lowercase(),

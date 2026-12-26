@@ -142,7 +142,10 @@ pub fn validate_engine_url(raw: &str) -> Result<url::Url, String> {
         Some(url::Host::Ipv4(ip)) if ip.is_link_local() => {
             return Err("Link-local/metadata IP addresses are not allowed".to_string());
         }
-        Some(url::Host::Ipv6(ip)) if (ip.segments()[0] & 0xffc0) == 0xfe80 => {
+        Some(url::Host::Ipv6(ip))
+            if (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local()) =>
+        {
             return Err("Link-local IPv6 addresses are not allowed".to_string());
         }
         None => return Err("TorrServer URL missing host".to_string()),
@@ -163,7 +166,10 @@ fn validate_indexer_url(raw: &str) -> Result<String, String> {
         Some(url::Host::Ipv4(ip)) if ip.is_link_local() => {
             return Err("Link-local/metadata IP addresses are not allowed".to_string());
         }
-        Some(url::Host::Ipv6(ip)) if (ip.segments()[0] & 0xffc0) == 0xfe80 => {
+        Some(url::Host::Ipv6(ip))
+            if (ip.segments()[0] & 0xffc0) == 0xfe80
+                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_link_local()) =>
+        {
             return Err("Link-local IPv6 addresses are not allowed".to_string());
         }
         None => return Err("Indexer URL missing host".to_string()),
@@ -692,7 +698,7 @@ pub async fn browse_torrent_indexer(
         crate::ssrf::validate_public_http_url(url.as_str()).await?;
         http
     };
-    let resp = client
+    let mut resp = client
         .get(url)
         .send()
         .await
@@ -700,7 +706,19 @@ pub async fn browse_torrent_indexer(
     if !resp.status().is_success() {
         return Err(format!("Indexer returned HTTP {}", resp.status().as_u16()));
     }
-    let xml = resp.text().await.map_err(|e| format!("Indexer read failed: {e}"))?;
+    const MAX_RSS_BYTES: usize = 10 * 1024 * 1024;
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("Indexer read failed: {e}"))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_RSS_BYTES {
+            return Err("Indexer response exceeds 10 MiB limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let xml = String::from_utf8_lossy(&buf).into_owned();
     let mut items = Vec::new();
     let mut rest = xml.as_str();
     while let Some(start) = rest.find("<item>") {

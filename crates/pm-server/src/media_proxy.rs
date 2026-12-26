@@ -159,9 +159,18 @@ pub async fn recover_demuxed_hls_audio(
                 req = req.header(k.as_str(), v.as_str());
             }
         }
-        if let Ok(resp) = req.send().await {
+        if let Ok(mut resp) = req.send().await {
             if resp.status().is_success() {
-                if let Ok(text) = resp.text().await {
+                const MAX_HLS_PLAYLIST_BYTES: usize = 2 * 1024 * 1024;
+                let mut buf = Vec::new();
+                while let Ok(Some(chunk)) = resp.chunk().await {
+                    if buf.len().saturating_add(chunk.len()) > MAX_HLS_PLAYLIST_BYTES {
+                        buf.clear();
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk);
+                }
+                if let Ok(text) = String::from_utf8(buf) {
                     if text.contains("#EXT-X-MEDIA") && text.contains("TYPE=AUDIO") {
                         let tracks = parse_hls_master_audio_tracks(&text, &cand);
                         if !tracks.is_empty() {
@@ -195,21 +204,29 @@ pub async fn transcode_compat_audio(bytes: &[u8], is_mp4: bool) -> Option<Vec<u8
     }
     cmd.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::null())
+        .kill_on_drop(true);
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     let mut child = cmd.spawn().ok()?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(bytes).await;
-        drop(stdin);
-    }
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+    let stdin_opt = child.stdin.take();
+    let input_bytes = bytes.to_vec();
+    let work = async move {
+        let write_fut = async move {
+            if let Some(mut stdin) = stdin_opt {
+                let _ = stdin.write_all(&input_bytes).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        let (_, output_res) = tokio::join!(write_fut, child.wait_with_output());
+        output_res.ok()
+    };
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), work)
         .await
-        .ok()?
-        .ok()?;
+        .ok()??;
     if output.status.success() && !output.stdout.is_empty() {
         Some(output.stdout)
     } else {

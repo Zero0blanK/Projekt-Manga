@@ -40,7 +40,10 @@ fn is_disallowed_v6(ip: Ipv6Addr) -> bool {
     let segs = ip.segments();
     (segs[0] & 0xe000) != 0x2000
         || segs[0] == 0x2002 // 6to4 can encode an IPv4 destination
-        || segs[..2] == [0x2001, 0x0db8]
+        || segs[..2] == [0x2001, 0x0000] // Teredo tunneling
+        || segs[..2] == [0x2001, 0x0002] // Benchmarking
+        || segs[..2] == [0x2001, 0x0db8] // Documentation
+        || (segs[0] == 0x2001 && ((segs[1] & 0xfff0) == 0x0010 || (segs[1] & 0xfff0) == 0x0020)) // ORCHID
 }
 
 fn allowed_hostname(host: &str) -> bool {

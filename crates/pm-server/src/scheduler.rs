@@ -56,7 +56,7 @@ pub fn run_backup_tick(db_path: &Path, data_dir: &Path) {
                     .is_some_and(|n| n.ends_with(".json") && n != "config.json")
             })
             .filter_map(|e| e.metadata().ok()?.modified().ok())
-            .map(|t| SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0))
+            .filter_map(|t| SystemTime::now().duration_since(t).ok().map(|d| d.as_secs()))
             .min();
 
         let due = match newest_age_secs {

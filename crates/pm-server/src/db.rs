@@ -488,6 +488,11 @@ pub fn add_or_upsert_manga(conn: &Connection, payload: &Value) -> rusqlite::Resu
         .unwrap_or("")
         .trim()
         .to_string();
+    if source.is_empty() || slug.is_empty() || source.contains('\0') || slug.contains('\0') {
+        return Err(rusqlite::Error::InvalidParameterName(
+            "source and slug must be non-empty strings without NUL bytes".into(),
+        ));
+    }
     let title = payload
         .get("title")
         .and_then(|v| v.as_str())
@@ -721,19 +726,17 @@ pub fn delete_manga_for_user(
     )?;
     let _ = conn.execute("DELETE FROM manga_library WHERE manga_id = ?1", params![manga_id]);
     let _ = conn.execute("DELETE FROM manga_categories WHERE manga_id = ?1", params![manga_id]);
-    let referenced: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM user_library WHERE manga_id = ?1)
-                 OR EXISTS(SELECT 1 FROM user_manga_state WHERE manga_id = ?1)
-                 OR EXISTS(SELECT 1 FROM tracker_links WHERE manga_id = ?1)
-                 OR EXISTS(SELECT 1 FROM histories WHERE manga_id = ?1 AND user_id IS NOT NULL)
-                 OR EXISTS(SELECT 1 FROM downloads WHERE manga_id = ?1)",
-            params![manga_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(true);
-    if !referenced {
-        return conn.execute("DELETE FROM mangas WHERE id = ?1", params![manga_id]);
+    let deleted = conn.execute(
+        "DELETE FROM mangas WHERE id = ?1
+         AND NOT EXISTS(SELECT 1 FROM user_library WHERE manga_id = ?1)
+         AND NOT EXISTS(SELECT 1 FROM user_manga_state WHERE manga_id = ?1)
+         AND NOT EXISTS(SELECT 1 FROM tracker_links WHERE manga_id = ?1)
+         AND NOT EXISTS(SELECT 1 FROM histories WHERE manga_id = ?1 AND user_id IS NOT NULL)
+         AND NOT EXISTS(SELECT 1 FROM downloads WHERE manga_id = ?1)",
+        params![manga_id],
+    )?;
+    if deleted > 0 {
+        return Ok(deleted);
     }
     Ok(changed)
 }
@@ -1361,6 +1364,10 @@ pub fn update_chapter_state_for_user(
     let ch_id = upsert_chapter_from_value(conn, manga_id, source, manga_slug, &stub)?;
     let now = now_iso();
 
+    let last_page_read = last_page_read.map(|p| p.max(0));
+    let position_sec = position_sec.map(|p| p.max(0));
+    let duration_sec = duration_sec.filter(|&d| d > 0);
+
     let computed_read = is_read.or_else(|| {
         if let (Some(pos), Some(dur)) = (position_sec, duration_sec) {
             if dur > 0 && (pos as f64) / (dur as f64) >= 0.9 {
@@ -1372,7 +1379,7 @@ pub fn update_chapter_state_for_user(
 
     if let Some(dur) = duration_sec {
         let _ = conn.execute(
-            "UPDATE chapters SET duration_sec = ?1, updated_at = ?2 WHERE id = ?3",
+            "UPDATE chapters SET duration_sec = ?1, updated_at = ?2 WHERE id = ?3 AND (duration_sec IS NULL OR duration_sec <= 0)",
             params![dur, &now, &ch_id],
         );
     }

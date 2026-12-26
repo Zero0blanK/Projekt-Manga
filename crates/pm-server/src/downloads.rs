@@ -204,8 +204,16 @@ impl DownloadManager {
         let db_path = self.db_path.clone();
         let did = dl_id.to_string();
         let info = tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<(String, String, String, String)>> {
-            let conn = db::open_db(&db_path)?;
-            let row = conn
+            let mut conn = db::open_db(&db_path)?;
+            let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let changed = tx.execute(
+                "UPDATE downloads SET status = 'PENDING' WHERE id = ?1 AND status IN ('PAUSED', 'FAILED')",
+                params![&did],
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            let row = tx
                 .query_row(
                     "SELECT d.source_id, d.chapter_id, COALESCE(c.source_chapter_key, d.chapter_id), COALESCE(c.manga_slug, d.manga_id)
                      FROM downloads d
@@ -215,12 +223,7 @@ impl DownloadManager {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?;
-            if row.is_some() {
-                conn.execute(
-                    "UPDATE downloads SET status = 'PENDING' WHERE id = ?1",
-                    params![&did],
-                )?;
-            }
+            tx.commit()?;
             Ok(row)
         })
         .await
@@ -337,7 +340,8 @@ impl DownloadManager {
         let source_id_c = source_id.clone();
 
         let created = tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<(String, String, String, String)>> {
-            let conn = db::open_db(&db_path)?;
+            let mut raw_conn = db::open_db(&db_path)?;
+            let conn = raw_conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             // Resolve manga_id and manga_slug (either passed directly or looked up / upserted by source+slug).
             let (manga_id_c, manga_slug) = if let Some(mid) = manga_id_opt {
                 let slug: String = conn
@@ -407,6 +411,16 @@ impl DownloadManager {
                         "Invalid manga_id or chapter_id for download path".into(),
                     ));
                 }
+                let already_active: bool = conn
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM downloads WHERE chapter_id = ?1 AND status IN ('PENDING', 'IN_PROGRESS'))",
+                        params![&ch_id],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(false);
+                if already_active {
+                    continue;
+                }
                 let dl_id = db::new_id();
                 let target_dir = root_dir.join(&manga_id_c).join(&ch_id);
                 let target_str = target_dir.to_string_lossy().into_owned();
@@ -418,6 +432,7 @@ impl DownloadManager {
                 )?;
                 out.push((dl_id, ch_id, ch_key.to_string(), manga_slug.clone()));
             }
+            conn.commit()?;
             Ok(out)
         })
         .await

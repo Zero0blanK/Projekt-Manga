@@ -97,7 +97,12 @@ async fn auth_update_profile(
     let name = body
         .get("display_name")
         .and_then(|v| v.as_str())
-        .map(ToString::to_string);
+        .map(|s| s.trim().to_string());
+    if let Some(ref n) = name {
+        if n.encode_utf16().count() > 255 || n.chars().any(|c| c.is_control() || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')) {
+            return err_json(StatusCode::BAD_REQUEST, "Display name must be at most 255 characters and contain no control characters", None, None);
+        }
+    }
     let db_path = state.config.db_path.clone();
     match tokio::task::spawn_blocking(move || auth::update_profile(&db_path, &uid, name.as_deref())).await {
         Ok(Ok(user)) => ok_json(json!({ "user": user })).into_response(),
@@ -185,16 +190,22 @@ async fn auth_register_device(
     let Some(uid) = current_user_id(&state, &headers) else {
         return err_json(StatusCode::UNAUTHORIZED, "Sign in required", None, None);
     };
-    let label = body
+    let label: String = body
         .get("label")
         .and_then(|v| v.as_str())
         .unwrap_or("Desktop")
-        .to_string();
-    let platform = body
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(128)
+        .collect();
+    let platform: String = body
         .get("platform")
         .and_then(|v| v.as_str())
         .unwrap_or("desktop")
-        .to_string();
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(64)
+        .collect();
     let db_path = state.config.db_path.clone();
     match tokio::task::spawn_blocking(move || auth::register_device(&db_path, &uid, &label, &platform)).await {
         Ok(Ok(dev)) => (StatusCode::CREATED, ok_json(dev)).into_response(),
@@ -970,16 +981,8 @@ async fn torrent_stream(
         if !torrents::verify_stream_token(&hash, file_index, tok) {
             return err_json(StatusCode::FORBIDDEN, "Invalid or expired torrent stream token", None, None);
         }
-    } else {
-        let has_desktop_auth = req_headers.contains_key(crate::DESKTOP_HEADER)
-            || req_headers
-                .get(header::COOKIE)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|ck| ck.contains(crate::DESKTOP_COOKIE));
-        let has_user_session = current_user_id(&state, &req_headers).is_some();
-        if !has_desktop_auth && !has_user_session {
-            return err_json(StatusCode::FORBIDDEN, "Signed torrent stream token required", None, None);
-        }
+    } else if current_user_id(&state, &req_headers).is_none() {
+        return err_json(StatusCode::FORBIDDEN, "Signed torrent stream token required", None, None);
     }
     let Ok(base_url) = torrents::validate_engine_url(&s.engine_url) else {
         return err_json(StatusCode::BAD_REQUEST, "Invalid TorrServer URL", None, None);
@@ -1038,10 +1041,16 @@ async fn suw_get_settings(State(state): State<AppState>) -> Json<Value> {
     ok_json(state.engines.public_suwayomi_settings())
 }
 
-async fn suw_put_settings(State(state): State<AppState>, Json(body): Json<Value>) -> Json<Value> {
+async fn suw_put_settings(State(state): State<AppState>, Json(body): Json<Value>) -> Response {
     let mut s = state.engines.load_suwayomi_settings();
     if let Some(u) = body.get("url").and_then(|v| v.as_str()) {
-        s.url = u.trim().to_string();
+        let trimmed = u.trim();
+        if !trimmed.is_empty() {
+            if let Err(msg) = torrents::validate_engine_url(trimmed) {
+                return err_json(StatusCode::BAD_REQUEST, &msg.replace("TorrServer", "Suwayomi"), None, None);
+            }
+        }
+        s.url = trimmed.to_string();
     }
     if let Some(u) = body.get("username").and_then(|v| v.as_str()) {
         s.username = if u.is_empty() { None } else { Some(u.to_string()) };
@@ -1053,7 +1062,7 @@ async fn suw_put_settings(State(state): State<AppState>, Json(body): Json<Value>
         s.mode = "external".to_string();
     }
     state.engines.save_suwayomi_settings(&s);
-    ok_json(state.engines.public_suwayomi_settings())
+    ok_json(state.engines.public_suwayomi_settings()).into_response()
 }
 
 async fn suw_del_settings(State(state): State<AppState>) -> Json<Value> {
@@ -1995,11 +2004,14 @@ fn sanitize_ui_settings_payload(body: &Value) -> Result<Value, &'static str> {
             out.insert("sortDir".to_string(), Value::String(sort_dir.to_string()));
         }
     }
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let max_ts = now_ms.saturating_add(60_000);
     let updated_at = obj
         .get("updatedAt")
         .and_then(|v| v.as_i64())
         .filter(|&ts| ts > 0)
-        .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        .map(|ts| ts.min(max_ts))
+        .unwrap_or(now_ms);
     out.insert("updatedAt".to_string(), json!(updated_at));
     Ok(Value::Object(out))
 }

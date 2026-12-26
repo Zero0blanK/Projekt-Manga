@@ -74,13 +74,15 @@ pub fn clear_active_local_session_id(db_path: &Path) {
 }
 
 pub fn extract_session_token(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::COOKIE)?.to_str().ok()?;
-    for part in raw.split(';') {
-        let trimmed = part.trim();
-        if let Some(val) = trimmed.strip_prefix("pm_session=") {
-            let v = val.trim();
-            if !v.is_empty() {
-                return Some(v.to_string());
+    for val in headers.get_all(header::COOKIE) {
+        let Ok(raw) = val.to_str() else { continue };
+        for part in raw.split(';') {
+            let trimmed = part.trim();
+            if let Some(tok) = trimmed.strip_prefix("pm_session=") {
+                let v = tok.trim();
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
             }
         }
     }
@@ -129,9 +131,11 @@ pub fn resolve_user_from_headers(db_path: &Path, headers: &HeaderMap) -> Option<
             }
             return Some(user);
         }
+        // Explicit pm_session cookie was presented but is invalid or expired: fail closed.
+        return None;
     }
     // Loopback Desktop server: fall back to the shared local session pointer written by Web
-    // (or Desktop) when both share the same data directory.
+    // (or Desktop) when no pm_session cookie was sent.
     let shared_id = read_active_local_session_id(db_path)?;
     lookup_session_user(&conn, &shared_id, &shared_id)
 }
@@ -352,7 +356,7 @@ pub fn change_password(
     if new_pw.len() > 72 {
         return Err("New password must be at most 72 bytes.".to_string());
     }
-    let conn = db::open_db(db_path).map_err(|e| format!("DB error: {e}"))?;
+    let mut conn = db::open_db(db_path).map_err(|e| format!("DB error: {e}"))?;
     let hash: String = conn
         .query_row("SELECT password_hash FROM users WHERE id = ?1", params![user_id], |r| r.get(0))
         .map_err(|_| "User not found".to_string())?;
@@ -361,16 +365,20 @@ pub fn change_password(
     }
     let new_hash = crypto::hash_password(new_pw);
     let now = db::now_iso();
-    conn.execute(
+    let tx = conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| format!("DB error: {e}"))?;
+    tx.execute(
         "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
         params![&new_hash, &now, user_id],
     )
     .map_err(|e| format!("Update password failed: {e}"))?;
     // Rotate session: revoke every existing session and issue a fresh token.
-    let revoked = conn
+    let revoked = tx
         .execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
         .unwrap_or(0);
-    let (new_token, new_session_id) = insert_session(&conn, user_id, ua)?;
+    let (new_token, new_session_id) = insert_session(&tx, user_id, ua)?;
+    tx.commit().map_err(|e| format!("DB commit error: {e}"))?;
     write_active_local_session_id(db_path, &new_session_id);
     Ok((revoked.saturating_sub(1), new_token))
 }
@@ -820,17 +828,20 @@ fn clamp_client_timestamp(raw: Option<&str>, fallback: &str) -> String {
 }
 
 pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> Result<Value, SyncPushError> {
-    let conn = db::open_db(db_path).map_err(SyncPushError::Database)?;
+    let mut raw_conn = db::open_db(db_path).map_err(SyncPushError::Database)?;
+    let conn = raw_conn
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(SyncPushError::Database)?;
     let now = db::now_iso();
 
     // 1. Reject pushes while a restore job is running for this owner.
     let active_restore: bool = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM restore_jobs WHERE owner_key = ?1 AND status IN ('pending', 'running'))",
+            "SELECT EXISTS(SELECT 1 FROM restore_jobs WHERE owner = ?1 AND state IN ('queued', 'running'))",
             params![user_id],
             |r| r.get(0),
         )
-        .unwrap_or(false);
+        .map_err(SyncPushError::Database)?;
     if active_restore {
         return Err(SyncPushError::RestoreInProgress);
     }
@@ -1080,8 +1091,8 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> Result<Value, S
                 row.get("last_read").and_then(|v| v.as_str()),
                 &read_at,
             );
-            let pages_read = row.get("pages_read").and_then(|v| v.as_i64()).unwrap_or(0);
-            let time_read = row.get("time_read").and_then(|v| v.as_i64()).unwrap_or(0);
+            let pages_read = row.get("pages_read").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
+            let time_read = row.get("time_read").and_then(|v| v.as_i64()).unwrap_or(0).max(0);
             let deleted_at = row
                 .get("deleted_at")
                 .and_then(|v| v.as_str())
@@ -1103,6 +1114,8 @@ pub fn sync_push(db_path: &Path, user_id: &str, body: &Value) -> Result<Value, S
             if res.is_ok() { hist_applied += 1; } else { hist_failed.push(id.to_string()); }
         }
     }
+
+    conn.commit().map_err(SyncPushError::Database)?;
 
     Ok(json!({
         "library": { "applied": lib_applied, "failed": lib_failed },
