@@ -182,12 +182,15 @@ jobs:
       - name: Audit full JS dependency tree (critical)
         run: npm audit --audit-level=critical
 
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Audit Rust dependencies
-        uses: rustsec/audit-check@v2
+      - uses: taiki-e/install-action@v2
         with:
-          token: ${{ github.token }}
+          tool: cargo-audit
+
+      # Run cargo-audit directly instead of rustsec/audit-check@v2, which attempts to call
+      # the Checks API (checks: write) on push to main and fails under least-privilege
+      # `contents: read` whenever informational warnings exist.
+      - name: Audit Rust dependencies
+        run: cargo-audit audit
 
   build:
     name: Build
