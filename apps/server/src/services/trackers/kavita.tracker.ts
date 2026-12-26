@@ -75,9 +75,8 @@ const JWT_CACHE_KEY_SECRET = crypto.randomBytes(32);
 
 async function getJwt(credential: ServerCredential): Promise<string> {
   const key = crypto
-    .createHmac('sha256', JWT_CACHE_KEY_SECRET)
-    .update(encodeServerCredential(credential))
-    .digest('base64url');
+    .scryptSync(encodeServerCredential(credential), JWT_CACHE_KEY_SECRET, 32)
+    .toString('base64url');
   const now = Date.now();
   const cached = jwtCache.get(key);
   if (cached && cached.expires_at > now) return cached.token;

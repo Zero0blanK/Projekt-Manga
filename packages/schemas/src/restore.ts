@@ -63,6 +63,8 @@ const restoreBackupSchema = z.object({
     .array(
       addMangaBodySchema.omit({ chapters: true }).extend({
         id: z.string().min(1).max(512),
+        /** Backups are already bounded by RESTORE_UPLOAD_LIMIT_BYTES; allow legacy descriptions. */
+        description: z.string(),
         /** Defaults to `manga` on restore when omitted by older backups. */
         kind: z.enum(CONTENT_KIND_VALUES).optional(),
         thumbnail_url: z.string().max(2048),

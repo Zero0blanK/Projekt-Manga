@@ -1116,6 +1116,7 @@ try {
         await page.getByText('Smoke Manga 1').first().waitFor();
         await smokeTwoCard().waitFor();
         await page.goto(`${webUrl}/settings#extensions`);
+        await page.getByRole('tab', { name: 'Browsing & Health' }).click();
         await hideSwitch().waitFor();
         assert.equal(await hideSwitch().getAttribute('aria-checked'), 'false');
         await hideSwitch().click();
@@ -1125,6 +1126,7 @@ try {
         await page.getByText('Smoke Manga 3').first().waitFor();
         assert.equal(await smokeTwoCard().count(), 0, 'A library title must be hidden');
         await page.goto(`${webUrl}/settings#extensions`);
+        await page.getByRole('tab', { name: 'Browsing & Health' }).click();
         await hideSwitch().click();
         assert.equal(await hideSwitch().getAttribute('aria-checked'), 'false');
         await page.goto(browseUrl);

@@ -69,9 +69,10 @@ describe('remote unauthenticated route hardening and UI settings invariants', ()
       oversizedSettings[`k${i}`] = true;
     }
 
+    const baseTs = Date.now();
     const first = await request(app)
       .put('/api/ui-settings')
-      .send({ settings: oversizedSettings, updatedAt: 2_000_000_000_000 });
+      .send({ settings: oversizedSettings, updatedAt: baseTs });
     expect(first.status).toBe(200);
     const savedKeys = Object.keys(first.body.data.settings);
     expect(savedKeys.length).toBe(256);
@@ -83,16 +84,23 @@ describe('remote unauthenticated route hardening and UI settings invariants', ()
     // Older timestamp must be rejected with 409 Conflict carrying the newer snapshot.
     const stale = await request(app)
       .put('/api/ui-settings')
-      .send({ settings: { theme: 'old' }, updatedAt: 1_999_999_999_999 });
+      .send({ settings: { theme: 'old' }, updatedAt: baseTs - 1_000 });
     expect(stale.status).toBe(409);
     expect(stale.body.code).toBe('CONFLICT');
-    expect(stale.body.data.updatedAt).toBe(2_000_000_000_000);
+    expect(stale.body.data.updatedAt).toBe(baseTs);
 
     // Newer timestamp succeeds.
     const newer = await request(app)
       .put('/api/ui-settings')
-      .send({ settings: { theme: 'fresh' }, updatedAt: 2_000_000_000_001 });
+      .send({ settings: { theme: 'fresh' }, updatedAt: baseTs + 1_000 });
     expect(newer.status).toBe(200);
     expect(newer.body.data.settings).toEqual({ theme: 'fresh' });
+
+    // Far-future timestamps are clamped near server time to prevent permanent 409 lockout.
+    const future = await request(app)
+      .put('/api/ui-settings')
+      .send({ settings: { theme: 'clamped' }, updatedAt: Number.MAX_SAFE_INTEGER });
+    expect(future.status).toBe(200);
+    expect(future.body.data.updatedAt).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000 + 1_000);
   });
 });

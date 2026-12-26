@@ -1,6 +1,7 @@
 import net from 'node:net';
 import axios from 'axios';
-import * as cheerio from 'cheerio';
+import { isTag, type Element } from 'domhandler';
+import { DomUtils, parseDocument } from 'htmlparser2';
 import type { TorrentIndexerFormat } from '@projekt-manga/types';
 import {
   assertPublicHttpUrl,
@@ -90,45 +91,54 @@ function parseIsoDate(raw: string): string {
   return Number.isFinite(ts) ? new Date(ts).toISOString() : '';
 }
 
+function findFirstDescendant(root: Element, names: readonly string[]): Element | null {
+  return DomUtils.findOne((el) => isTag(el) && names.includes(el.name), root.children, true);
+}
+
+function nodeText(el: Element | null): string {
+  return el ? DomUtils.textContent(el).trim() : '';
+}
+
 /**
  * Parses Torznab XML or standard RSS/Atom XML into normalized `TorrentFeedItem[]`.
  * Pure function with zero network calls.
  */
 export function parseTorznabXml(xml: string): TorrentFeedItem[] {
-  const $ = cheerio.load(xml, { xmlMode: true });
-  const itemNodes = $('item').length > 0 ? $('item') : $('entry');
+  const doc = parseDocument(xml, { xmlMode: true });
+  const rssItems = DomUtils.getElementsByTagName('item', doc, true);
+  const itemNodes =
+    rssItems.length > 0 ? rssItems : DomUtils.getElementsByTagName('entry', doc, true);
   const items: TorrentFeedItem[] = [];
 
-  itemNodes.each((_idx, el) => {
-    const $item = $(el);
-    const title = $item.find('title').first().text().trim();
-    if (!title) return;
+  for (const el of itemNodes) {
+    const title = nodeText(findFirstDescendant(el, ['title']));
+    if (!title) continue;
 
-    const rawLink =
-      $item.find('link').first().text().trim() ||
-      $item.find('link').first().attr('href')?.trim() ||
-      '';
-    const guid = $item.find('guid, id').first().text().trim() || undefined;
-    const pubDate = parseIsoDate($item.find('pubDate, published, updated').first().text().trim());
-    const description = $item.find('description, summary').first().text().trim() || undefined;
+    const linkEl = findFirstDescendant(el, ['link']);
+    const rawLink = nodeText(linkEl) || linkEl?.attribs?.href?.trim() || '';
+    const guid = nodeText(findFirstDescendant(el, ['guid', 'id'])) || undefined;
+    const pubDate = parseIsoDate(
+      nodeText(findFirstDescendant(el, ['pubDate', 'published', 'updated'])),
+    );
+    const description = nodeText(findFirstDescendant(el, ['description', 'summary'])) || undefined;
 
-    const $enclosure = $item.find('enclosure').first();
-    const enclosureUrl = $enclosure.attr('url')?.trim() || '';
-    const enclosureLength = parseOptionalInt($enclosure.attr('length'));
+    const enclosureEl = findFirstDescendant(el, ['enclosure']);
+    const enclosureUrl = enclosureEl?.attribs?.url?.trim() || '';
+    const enclosureLength = parseOptionalInt(enclosureEl?.attribs?.length);
 
     // Collect torznab:attr / newznab:attr name=value pairs.
     const attrs = new Map<string, string>();
-    $item.children().each((_cIdx, child) => {
-      if (child.type !== 'tag') return;
-      const tag = child.tagName.toLowerCase();
+    for (const child of el.children) {
+      if (!isTag(child)) continue;
+      const tag = child.name.toLowerCase();
       if (tag === 'torznab:attr' || tag === 'newznab:attr' || tag.endsWith(':attr')) {
-        const name = $(child).attr('name')?.trim().toLowerCase();
-        const value = $(child).attr('value')?.trim();
+        const name = child.attribs?.name?.trim().toLowerCase();
+        const value = child.attribs?.value?.trim();
         if (name && value !== undefined && !attrs.has(name)) {
           attrs.set(name, value);
         }
       }
-    });
+    }
 
     // Also inspect generic namespaced torrent/media child tags.
     let childMagnet = '';
@@ -138,11 +148,11 @@ export function parseTorznabXml(xml: string): TorrentFeedItem[] {
     let childSize: number | null = null;
     let thumbnailUrl: string | null = attrs.get('coverurl') ?? attrs.get('poster') ?? null;
 
-    $item.children().each((_cIdx, child) => {
-      if (child.type !== 'tag') return;
-      const tag = child.tagName.toLowerCase();
+    for (const child of el.children) {
+      if (!isTag(child)) continue;
+      const tag = child.name.toLowerCase();
       const localName = tag.includes(':') ? tag.slice(tag.indexOf(':') + 1) : tag;
-      const text = $(child).text().trim();
+      const text = DomUtils.textContent(child).trim();
 
       if (localName === 'magneturi' || localName === 'magneturl') {
         if (!childMagnet && text) childMagnet = text;
@@ -155,12 +165,12 @@ export function parseTorznabXml(xml: string): TorrentFeedItem[] {
       } else if (localName === 'contentlength' || localName === 'size') {
         if (childSize === null) childSize = parseOptionalInt(text);
       } else if (localName === 'thumbnail' && !thumbnailUrl) {
-        const thumbAttr = $(child).attr('url')?.trim();
+        const thumbAttr = child.attribs?.url?.trim();
         if (thumbAttr && /^https?:\/\//i.test(thumbAttr)) {
           thumbnailUrl = thumbAttr;
         }
       }
-    });
+    }
 
     const attrMagnet = attrs.get('magneturl') || childMagnet || '';
     const attrHash = attrs.get('infohash') || childInfoHash || '';
@@ -211,7 +221,7 @@ export function parseTorznabXml(xml: string): TorrentFeedItem[] {
       description,
       thumbnailUrl: thumbnailUrl && /^https?:\/\//i.test(thumbnailUrl) ? thumbnailUrl : null,
     });
-  });
+  }
 
   return items;
 }

@@ -11,7 +11,15 @@ export const chapterMetaSchema = z.object({
   page_count: z.number().int().nonnegative().optional(),
   release_date: z.string().max(100).optional(),
   source: z.string().max(255).optional(),
-  pages: z.array(z.string().max(2048)).max(2000).optional(),
+  pages: z
+    .array(
+      z.object({
+        index: z.number().int().nonnegative(),
+        image_url: z.string().max(2048),
+      }),
+    )
+    .max(2000)
+    .optional(),
   language: z.string().max(32).optional(),
 });
 export type ChapterMetaBody = z.infer<typeof chapterMetaSchema>;

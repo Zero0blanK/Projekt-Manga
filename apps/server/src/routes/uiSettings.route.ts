@@ -2,9 +2,10 @@ import crypto from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import express, { type Request, type Response, type NextFunction } from 'express';
+import rateLimit from 'express-rate-limit';
 import { resolveSharedDataDir } from '../configs/env.js';
 import { requireAdmin } from '../middleware/admin.middleware.js';
-import { HTTPSuccessResponse } from '../utils/responseHandlers.js';
+import { HTTPSuccessResponse, rateLimitBody } from '../utils/responseHandlers.js';
 import { ValidationError } from '../utils/customErrors.js';
 
 export type UiSettingValue = string | boolean | number;
@@ -89,6 +90,16 @@ export function sanitizeUiSettingsPayload(raw: unknown): UiSettingsSnapshot | nu
 }
 
 const router = express.Router();
+
+const uiSettingsRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 120,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: rateLimitBody('Too many UI settings requests — please try again shortly.'),
+});
+
+router.use(uiSettingsRateLimit);
 
 router.get('/', anonymousNeedsAdmin, async (_req: Request, res: Response, next: NextFunction) => {
   try {
