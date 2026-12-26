@@ -143,8 +143,8 @@ fn cbz_builder_creates_valid_zip_archive() {
     let cursor = std::io::Cursor::new(bytes);
     let mut archive = zip::ZipArchive::new(cursor).expect("open zip");
     assert_eq!(archive.len(), 2);
-    assert_eq!(archive.by_index(0).unwrap().name(), "001.jpg");
-    assert_eq!(archive.by_index(1).unwrap().name(), "002.png");
+    assert_eq!(archive.by_index(0).unwrap().name().unwrap(), "001.jpg");
+    assert_eq!(archive.by_index(1).unwrap().name().unwrap(), "002.png");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

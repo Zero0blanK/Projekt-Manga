@@ -654,7 +654,10 @@ fn inspect_archive_file(
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let Ok(name_cow) = entry.name() else {
+            continue;
+        };
+        let name = name_cow.into_owned();
         let lower = name.to_ascii_lowercase();
         if lower.ends_with("comicinfo.xml") && entry.size() < MAX_COMICINFO_BYTES {
             let mut xml = String::new();

@@ -694,10 +694,10 @@ mod tests {
             apply_prisma_upgrades(&conn).unwrap_or_else(|e| panic!("migration {boundary}: {e}"));
             migrations::ensure_schema(&conn)
                 .unwrap_or_else(|e| panic!("bootstrap {boundary}: {e}"));
-            let count: usize = conn
+            let count: i64 = conn
                 .query_row("SELECT count(*) FROM _prisma_migrations", [], |r| r.get(0))
                 .unwrap();
-            assert_eq!(count, PRISMA_MIGRATIONS.len());
+            assert_eq!(count as usize, PRISMA_MIGRATIONS.len());
         }
     }
 }
