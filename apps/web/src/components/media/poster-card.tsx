@@ -1,6 +1,6 @@
 'use client';
 
-import type { ComponentPropsWithoutRef, MouseEvent, ReactNode } from 'react';
+import { memo, type ComponentPropsWithoutRef, type MouseEvent, type ReactNode } from 'react';
 import Link from 'next/link';
 import { Cover } from '@/components/cover';
 import { cn } from '@/lib/utils';
@@ -18,7 +18,7 @@ export type PosterBadge = {
 const BADGE_TONE_CLASSES: Record<PosterBadgeTone, string> = {
   primary: 'bg-primary text-primary-foreground shadow-sm',
   destructive: 'bg-destructive text-destructive-foreground shadow-sm',
-  muted: 'bg-black/65 text-white backdrop-blur',
+  muted: 'bg-black/75 text-white',
   new: 'bg-emerald-600 text-white shadow-sm',
 };
 
@@ -62,7 +62,7 @@ export interface PosterCardProps {
  * The shared 2:3 poster card used across Discover and Library for every media kind.
  * Hover lifts the poster slightly, focus draws a visible primary ring, and titles clamp to 2 lines.
  */
-export function PosterCard({
+export const PosterCard = memo(function PosterCard({
   href,
   title,
   coverSrc,
@@ -90,7 +90,7 @@ export function PosterCard({
   }
 
   return (
-    <div className={cn('group relative flex flex-col', className)}>
+    <div className={cn('pm-grid-card group relative flex flex-col', className)}>
       <Link
         {...linkProps}
         href={href}
@@ -98,7 +98,7 @@ export function PosterCard({
         onContextMenu={onContextMenu}
         className="block rounded-xl focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
       >
-        <div className="@container relative overflow-hidden rounded-xl shadow-cover transition duration-200 group-hover:-translate-y-0.5 group-hover:shadow-lg">
+        <div className="@container relative overflow-hidden rounded-xl shadow-cover transition-transform duration-200 group-hover:-translate-y-0.5">
           <Cover
             src={coverSrc}
             alt={title}
@@ -159,4 +159,4 @@ export function PosterCard({
       {action}
     </div>
   );
-}
+});
