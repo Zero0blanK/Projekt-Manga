@@ -205,4 +205,17 @@ describe('appearance options on <html>', () => {
     runInitScript(options);
     expect(read()).toEqual(expected);
   });
+
+  it('supports Sidebar as a navigation position both at runtime and before first paint', () => {
+    frost({ uiStyle: 'classic', navPosition: 'Sidebar', navLabels: true });
+    expect(root.getAttribute('data-nav-position')).toBe('sidebar');
+    expect(root.getAttribute('data-nav-labels')).toBe('on');
+
+    frost({ uiStyle: 'classic', navPosition: 'Top', navLabels: false });
+    expect(root.hasAttribute('data-nav-position')).toBe(false);
+
+    runInitScript({ navPosition: 'Sidebar', navLabels: true });
+    expect(root.getAttribute('data-nav-position')).toBe('sidebar');
+    expect(root.getAttribute('data-nav-labels')).toBe('on');
+  });
 });

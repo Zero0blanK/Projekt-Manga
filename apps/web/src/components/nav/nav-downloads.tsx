@@ -30,7 +30,7 @@ export function NavDownloads() {
       <Download size={20} />
       <NavLabel short="Saved">Downloads</NavLabel>
       {queued > 0 && (
-        <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground">
+        <span className="absolute right-1 top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[9px] font-semibold tabular-nums text-primary-foreground nav-sidebar:nav-labels:static nav-sidebar:nav-labels:ml-auto">
           {queued > 99 ? '99+' : queued}
         </span>
       )}

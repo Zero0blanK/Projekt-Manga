@@ -278,8 +278,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         <main
           id="main-content"
           tabIndex={-1}
-          className={`min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28${
-            navAutoHides(pathname) ? ' sm:pointer-fine:pt-3!' : ''
+          className={`min-w-0 pt-24 nav-labels:pt-28 nav-bottom-phone:pt-6 nav-bottom-phone:pb-28 nav-sidebar:pt-6 nav-sidebar:pl-[5.25rem] nav-sidebar:nav-labels:pt-6 nav-sidebar:nav-labels:pl-60${
+            navAutoHides(pathname)
+              ? ' sm:pointer-fine:pt-3! nav-sidebar:pointer-fine:pl-3! nav-sidebar:nav-labels:pointer-fine:pl-3!'
+              : ''
           }`}
         >
           {children}
