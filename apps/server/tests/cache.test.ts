@@ -405,6 +405,36 @@ describe('caching a library cover the first time it is shown', () => {
     expect(result.updated).toBe(false);
     expect(storage.uploadBuffer).not.toHaveBeenCalled();
   });
+
+  it('recovers a dead stored cover URL by asking the source for a fresh thumbnail URL', async () => {
+    prismaMock.cache.findUnique.mockResolvedValueOnce(null);
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce({ status: 404, headers: {}, data: Readable.from([]) })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: Readable.from([png]) });
+    const getThumb = vi
+      .spyOn(sourceService, 'getMangaThumbnail')
+      .mockResolvedValueOnce('https://cdn.example/fresh-cover.png');
+    prismaMock.manga.update.mockResolvedValueOnce({} as never);
+    prismaMock.cache.upsert.mockResolvedValueOnce({});
+
+    try {
+      const result = await cacheService.syncThumbnail('manga-1', 'https://cdn.example/dead.png', {
+        sourceId: 'fixture',
+        slug: 'my-slug',
+        force: true,
+      });
+
+      expect(result.updated).toBe(true);
+      expect(result.sha256).toBe(crypto.createHash('sha256').update(png).digest('hex'));
+      expect(getThumb).toHaveBeenCalledWith('fixture', 'my-slug');
+      expect(prismaMock.manga.update).toHaveBeenCalledWith({
+        where: { id: 'manga-1' },
+        data: { thumbnail_url: 'https://cdn.example/fresh-cover.png' },
+      });
+    } finally {
+      getThumb.mockRestore();
+    }
+  });
 });
 
 describe('backfillLibraryCovers', () => {

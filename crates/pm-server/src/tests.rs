@@ -1030,6 +1030,18 @@ async fn batch_1a_migration_notifications_and_download_restore_contracts() {
     assert_eq!(res1["relinked"], 0);
     assert_eq!(res1["titles"].as_array().unwrap().len(), 1);
 
+    // Re-scanning after restore must mark the already-tracked title as `nothing-to-restore`
+    // (not a non-standard `"already"` status that would trigger the restore banner).
+    let rescanned = parity::scan_downloads_to_restore(&db_path, &dl_root, None);
+    let rescanned_anime = rescanned["titles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Anime Show")
+        .expect("rescanned anime entry");
+    assert_eq!(rescanned_anime["status"], "nothing-to-restore");
+    assert_eq!(rescanned_anime["chapters"]["alreadyInApp"], 1);
+
     // Point the DB row to a missing path and run restore again -> must relink (not duplicate).
     {
         let conn = db::open_db(&db_path).unwrap();
@@ -1410,5 +1422,59 @@ fn mark_unread_with_bare_payload_keeps_chapter_number_and_url() {
     assert_eq!(num, 12.5, "mark-unread must not reset chapter_number to 0");
     assert_eq!(url, "/c/12.5");
     assert!(!read);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn library_and_details_expose_cover_cache_hash_and_immutable_cache_control() {
+    use crate::migrations;
+    let dir = temp_dir("cover-cache-hash");
+    let db_path = dir.join("pm.db");
+    let conn = db::open_db(&db_path).unwrap();
+    migrations::ensure_schema(&conn).unwrap();
+
+    let (m, _) = db::add_or_upsert_manga(
+        &conn,
+        &json!({
+            "source": "s1",
+            "slug": "cover-hero",
+            "title": "Cover Hero",
+            "thumbnail_url": "https://cdn.example/cover.png",
+            "in_library": true
+        }),
+    )
+    .unwrap();
+    let mid = m["id"].as_str().unwrap();
+
+    // Before caching, cache is null.
+    let (items, _) = db::list_library_mangas(&conn, None, None, 20, 0).unwrap();
+    assert!(items[0]["cache"].is_null());
+
+    // After inserting a cache row, both library list and details expose `cache.sha256_url`.
+    conn.execute(
+        "INSERT INTO caches (manga_id, thumbnail_url, sha256_url, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![mid, "/cache-assets/deadbeef.png", "deadbeef1234", db::now_iso()],
+    )
+    .unwrap();
+
+    let (items, _) = db::list_library_mangas(&conn, None, None, 20, 0).unwrap();
+    assert_eq!(items[0]["cache"]["sha256_url"], "deadbeef1234");
+    let details = db::get_manga_details_by_id(&conn, mid).unwrap().unwrap();
+    assert_eq!(details["cache"]["sha256_url"], "deadbeef1234");
+
+    // Versioned requests matching the cached hash get immutable browser caching.
+    assert_eq!(
+        crate::cover_cache_control(Some("deadbeef1234"), "deadbeef1234"),
+        "private, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        crate::cover_cache_control(Some("stale"), "deadbeef1234"),
+        "private, max-age=86400"
+    );
+    assert_eq!(
+        crate::cover_cache_control(None, "deadbeef1234"),
+        "private, max-age=86400"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

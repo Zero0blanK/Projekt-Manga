@@ -614,10 +614,8 @@ pub fn scan_downloads_to_restore(
             let size_bytes: u64 = t.chapters.iter().map(|c| c.size_bytes).sum();
             let status = if ready > 0 {
                 "ready"
-            } else if t.already_in_app > 0 {
-                "already"
             } else {
-                "incomplete"
+                "nothing-to-restore"
             };
             json!({
                 "id": t.id,

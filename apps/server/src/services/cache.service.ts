@@ -3,6 +3,8 @@ import crypto from 'crypto';
 import type { Readable } from 'node:stream';
 import cacheRepository from '../repositories/cache.repository.js';
 import mangaOverrideRepository from '../repositories/mangaOverride.repository.js';
+import prisma from '../configs/prisma.config.js';
+import sourceService from './source.service.js';
 import storage from '../utils/storage.js';
 import { prewarmThumbnailSizes } from '../utils/thumbnailResize.js';
 import { createImageRequestHeaders } from '../utils/userAgent.js';
@@ -107,14 +109,43 @@ const extensionByType: Record<string, string> = {
   'image/avif': 'avif',
 };
 
+async function resolveFreshSourceThumbnail(sourceId: string, slug: string): Promise<string | null> {
+  try {
+    const thumb = await sourceService.getMangaThumbnail(sourceId, slug);
+    if (typeof thumb === 'string' && /^https?:\/\//i.test(thumb.trim())) {
+      return thumb.trim();
+    }
+  } catch {
+    // Fall back to full details below.
+  }
+  try {
+    const details = await sourceService.getMangaDetails(sourceId, slug);
+    const thumb = details?.thumbnail_url;
+    if (typeof thumb === 'string' && /^https?:\/\//i.test(thumb.trim())) {
+      return thumb.trim();
+    }
+  } catch {
+    // Source unreachable or unavailable.
+  }
+  return null;
+}
+
+type SyncThumbnailOptions = {
+  initiatedByUser?: boolean;
+  force?: boolean;
+  sourceId?: string;
+  slug?: string;
+};
+
 const syncThumbnailUnlocked = async (
   manga_id: string,
   source_url?: string | null,
-  options?: { initiatedByUser?: boolean; force?: boolean; sourceId?: string },
+  options?: SyncThumbnailOptions,
 ) => {
-  // Only an absolute http(s) source can be fetched. Rows pointing at a local cache path
-  // would otherwise be retried forever against a path that is not a URL.
-  if (!source_url || !/^https?:\/\//i.test(source_url)) {
+  const hasStoredUrl = Boolean(source_url && /^https?:\/\//i.test(source_url));
+  const canRefreshFromSource = Boolean(options?.sourceId && options?.slug);
+  // Only an absolute http(s) source can be fetched unless we can ask the source for a fresh URL.
+  if (!hasStoredUrl && !canRefreshFromSource) {
     if (options?.initiatedByUser) throw new ValidationError('A source thumbnail URL is required');
     return { updated: false };
   }
@@ -122,15 +153,52 @@ const syncThumbnailUnlocked = async (
     const existing = await cacheRepository.findByMangaId(manga_id);
 
     if (existing && !options?.force) {
-      return { updated: false };
+      return { updated: false, sha256: existing.sha256_url ?? undefined };
     }
 
-    const { image, imageType } = await downloadImage(source_url, options?.sourceId);
+    let fetched: { image: Buffer; imageType: string } | null = null;
+    let firstError: unknown = null;
+    let refreshedUrl: string | null = null;
+
+    if (hasStoredUrl && source_url) {
+      try {
+        fetched = await downloadImage(source_url, options?.sourceId);
+      } catch (error) {
+        firstError = error;
+      }
+    }
+
+    if (!fetched && canRefreshFromSource && options?.sourceId && options?.slug) {
+      const candidate = await resolveFreshSourceThumbnail(options.sourceId, options.slug);
+      if (candidate && (!hasStoredUrl || candidate !== source_url)) {
+        try {
+          fetched = await downloadImage(candidate, options.sourceId);
+          refreshedUrl = candidate;
+        } catch (error) {
+          if (!firstError) firstError = error;
+        }
+      }
+    }
+
+    if (!fetched) {
+      throw firstError ?? new ValidationError('A source thumbnail URL is required');
+    }
+
+    const { image, imageType } = fetched;
     const sha = computeSha(image);
+
+    if (refreshedUrl) {
+      await prisma.manga
+        .update({
+          where: { id: manga_id },
+          data: { thumbnail_url: refreshedUrl },
+        })
+        .catch(() => undefined);
+    }
 
     // Double-check: if cache already exists with same SHA (race condition), skip
     if (existing?.sha256_url === sha) {
-      return { updated: false };
+      return { updated: false, sha256: sha };
     }
 
     const ext = extensionByType[imageType];
@@ -154,7 +222,11 @@ const syncThumbnailUnlocked = async (
     // is shown it comes straight off disk. Never fails: a cover without them is served whole.
     await prewarmThumbnailSizes(storage.resolveCachedThumbnail(hostedUrl));
 
-    return { updated: true, hostedUrl: `/api/cache/thumbnail/${encodeURIComponent(manga_id)}` };
+    return {
+      updated: true,
+      hostedUrl: `/api/cache/thumbnail/${encodeURIComponent(manga_id)}`,
+      sha256: sha,
+    };
   } catch (error) {
     console.error('cache.service.syncThumbnail error', error);
     if (options?.initiatedByUser) {
@@ -178,7 +250,7 @@ const pruneOrphanedThumbnails = async (): Promise<number> => {
 const syncThumbnail = async (
   manga_id: string,
   source_url?: string | null,
-  options?: { initiatedByUser?: boolean; force?: boolean; sourceId?: string },
+  options?: SyncThumbnailOptions,
 ) => {
   const previous = pendingByManga.get(manga_id);
   let release!: () => void;

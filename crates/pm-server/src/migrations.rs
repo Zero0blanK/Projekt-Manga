@@ -62,6 +62,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS chapters_source_manga_slug_source_chapter_key_
     ON chapters(source, manga_slug, source_chapter_key);
 CREATE INDEX IF NOT EXISTS chapters_manga_id_chapter_number_idx ON chapters(manga_id, chapter_number);
 CREATE INDEX IF NOT EXISTS chapters_manga_id_idx ON chapters(manga_id);
+CREATE INDEX IF NOT EXISTS chapters_manga_id_read_fetched_idx ON chapters(manga_id, is_read, fetched_at);
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY NOT NULL,

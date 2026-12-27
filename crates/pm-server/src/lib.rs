@@ -328,6 +328,11 @@ async fn add_manga(
     {
         Ok(Ok((row, created))) => {
             state.announce("library");
+            if row.get("in_library").and_then(|v| v.as_bool()).unwrap_or(false) {
+                if let Some(mid) = row.get("id").and_then(|v| v.as_str()).map(ToString::to_string) {
+                    spawn_cover_cache_if_missing(state.clone(), mid);
+                }
+            }
             let status = if created { StatusCode::CREATED } else { StatusCode::OK };
             (status, ok_json(row)).into_response()
         }
@@ -348,6 +353,7 @@ async fn set_manga_in_library(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
     let db_path = state.config.db_path.clone();
+    let id_for_cache = id.clone();
     match tokio::task::spawn_blocking(move || {
         let conn = db::open_db(&db_path)?;
         db::set_manga_in_library_for_user(&conn, &id, in_library, uid.as_deref())
@@ -356,6 +362,9 @@ async fn set_manga_in_library(
     {
         Ok(Ok(Some(row))) => {
             state.announce("library");
+            if in_library {
+                spawn_cover_cache_if_missing(state.clone(), id_for_cache);
+            }
             ok_json(row).into_response()
         }
         Ok(Ok(None)) => err_json(StatusCode::NOT_FOUND, "Manga not found", None, None),
@@ -3515,6 +3524,48 @@ async fn get_title_relations(
 #[derive(Deserialize)]
 struct ThumbnailQuery {
     w: Option<u32>,
+    v: Option<String>,
+}
+
+fn cover_cache_control(requested_version: Option<&str>, served_version: &str) -> &'static str {
+    match requested_version.map(str::trim) {
+        Some(v) if !v.is_empty() && !served_version.is_empty() && v == served_version => {
+            "private, max-age=31536000, immutable"
+        }
+        _ => "private, max-age=86400",
+    }
+}
+
+fn spawn_cover_cache_if_missing(state: AppState, manga_id: String) {
+    tokio::spawn(async move {
+        let db_path = state.config.db_path.clone();
+        let thumbs_dir = state.config.thumbnails_dir.clone();
+        let mid = manga_id.clone();
+        let already_cached = tokio::task::spawn_blocking(move || -> bool {
+            let Ok(conn) = db::open_db(&db_path) else {
+                return false;
+            };
+            let rel: Option<String> = conn
+                .query_row(
+                    "SELECT thumbnail_url FROM caches WHERE manga_id = ?1",
+                    params![&mid],
+                    |r| r.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+            rel.and_then(|r| Path::new(&r).file_name().map(|n| thumbs_dir.join(n)))
+                .is_some_and(|p| p.is_file())
+        })
+        .await
+        .unwrap_or(false);
+        if already_cached {
+            return;
+        }
+        if let Ok((image, raw_url)) = fetch_thumbnail(&state, &manga_id, false).await {
+            let _ = cache_thumbnail(&state, &manga_id, &raw_url, &image).await;
+        }
+    });
 }
 
 async fn get_thumbnail(
@@ -3529,87 +3580,191 @@ async fn get_thumbnail(
     let width = q.w;
     let mid1 = manga_id.clone();
 
-    let file_path = tokio::task::spawn_blocking(move || -> Option<PathBuf> {
+    let resolved = tokio::task::spawn_blocking(move || -> Option<(PathBuf, String)> {
         let conn = db::open_db(&db_path).ok()?;
-        let rel: Option<String> = (if let Some(u) = uid.as_deref() {
+        let override_row: Option<(String, Option<String>)> = if let Some(u) = uid.as_deref() {
             conn.query_row(
-                "SELECT cover_path FROM manga_overrides WHERE manga_id = ?1 AND user_id = ?2 AND cover_path IS NOT NULL",
+                "SELECT cover_path, updated_at FROM manga_overrides WHERE manga_id = ?1 AND user_id = ?2 AND cover_path IS NOT NULL",
                 params![&mid1, u],
-                |r| r.get(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
             )
             .optional()
             .ok()
             .flatten()
         } else {
             conn.query_row(
-                "SELECT cover_path FROM manga_overrides WHERE manga_id = ?1 AND user_id IS NULL AND cover_path IS NOT NULL",
+                "SELECT cover_path, updated_at FROM manga_overrides WHERE manga_id = ?1 AND user_id IS NULL AND cover_path IS NOT NULL",
                 params![&mid1],
-                |r| r.get(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
             )
             .optional()
             .ok()
             .flatten()
-        })
-        .or_else(|| {
-                conn.query_row(
-                    "SELECT thumbnail_url FROM caches WHERE manga_id = ?1",
+        };
+        let (rel, served_version) = if let Some((path_rel, updated)) = override_row {
+            (
+                path_rel,
+                format!("custom-{}", updated.unwrap_or_default()),
+            )
+        } else {
+            let cache_row: Option<(String, Option<String>)> = conn
+                .query_row(
+                    "SELECT thumbnail_url, sha256_url FROM caches WHERE manga_id = ?1",
                     params![&mid1],
-                    |r| r.get(0),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
                 )
+                .optional()
                 .ok()
-            });
-        let rel = rel?;
+                .flatten();
+            let (path_rel, sha) = cache_row?;
+            (path_rel, sha.unwrap_or_default())
+        };
         let name = Path::new(&rel).file_name()?.to_str()?;
         let base = thumbs_dir.join(name);
         if let Some(w) = width {
             let resized = PathBuf::from(format!("{}.w{}.webp", base.display(), w));
             if resized.exists() {
-                return Some(resized);
+                return Some((resized, served_version));
             }
         }
-        if base.exists() { Some(base) } else { None }
+        if base.exists() {
+            Some((base, served_version))
+        } else {
+            None
+        }
     })
     .await
     .ok()
     .flatten();
 
-    if let Some(path) = file_path {
+    if let Some((path, served_version)) = resolved {
         if let Ok(image) = RasterImage::read_file(&path, MAX_IMAGE_BYTES).await {
-            return image.into_response("private, max-age=86400");
+            return image.into_response(cover_cache_control(q.v.as_deref(), &served_version));
         }
     }
 
-    match fetch_thumbnail(&state, &manga_id).await {
+    match fetch_thumbnail(&state, &manga_id, true).await {
         Ok((image, raw_url)) => {
-            // An unavailable cache must not hide a usable upstream cover.
-            let _ = cache_thumbnail(&state, &manga_id, &raw_url, &image).await;
-            image.into_response("private, no-store")
+            // Persist to disk so future opens (including offline) serve directly from disk.
+            let sha = cache_thumbnail(&state, &manga_id, &raw_url, &image)
+                .await
+                .unwrap_or_default();
+            image.into_response(cover_cache_control(q.v.as_deref(), &sha))
         }
         Err(response) => response,
     }
 }
 
-async fn fetch_thumbnail(state: &AppState, manga_id: &str) -> Result<(RasterImage, String), Response> {
+async fn fetch_fresh_source_thumbnail_url(
+    state: &AppState,
+    source_id: &str,
+    slug: &str,
+) -> Option<String> {
+    let candidate = if let Some(raw_id) = source_id.strip_prefix("aniyomi-") {
+        state
+            .engines
+            .anime_source_details(raw_id, slug)
+            .await
+            .ok()
+            .and_then(|v| v.get("thumbnail_url").and_then(|u| u.as_str()).map(ToString::to_string))
+    } else if let Some(raw_id) = source_id.strip_prefix("suwayomi-") {
+        state
+            .engines
+            .suwayomi_source_details(raw_id, slug)
+            .await
+            .ok()
+            .and_then(|v| v.get("thumbnail_url").and_then(|u| u.as_str()).map(ToString::to_string))
+    } else if let Ok(spec) = state.resolve_source(source_id).await {
+        let from_thumb = state
+            .sandbox
+            .call(&spec, "getMangaThumbnail", vec![json!(slug)])
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(ToString::to_string))
+            .filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+        if from_thumb.is_some() {
+            from_thumb
+        } else {
+            state
+                .sandbox
+                .call(&spec, "getMangaDetails", vec![json!(slug)])
+                .await
+                .ok()
+                .and_then(|v| v.get("thumbnail_url").and_then(|u| u.as_str()).map(ToString::to_string))
+        }
+    } else {
+        None
+    };
+    candidate
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.starts_with("http://") || s.starts_with("https://"))
+}
+
+async fn fetch_thumbnail(
+    state: &AppState,
+    manga_id: &str,
+    allow_source_refresh: bool,
+) -> Result<(RasterImage, String), Response> {
     let db_path = state.config.db_path.clone();
     let id = manga_id.to_string();
-    let (raw_url, source) = tokio::task::spawn_blocking(move || {
+    let (raw_url, source, slug) = tokio::task::spawn_blocking(move || {
         let conn = db::open_db(&db_path)?;
         conn.query_row(
-            "SELECT thumbnail_url, source FROM mangas WHERE id = ?1",
+            "SELECT thumbnail_url, source, slug FROM mangas WHERE id = ?1",
             params![id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        ).optional()
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()
     })
     .await
     .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "Cover lookup failed", None, None))?
     .map_err(|_| err_json(StatusCode::INTERNAL_SERVER_ERROR, "Cover lookup failed", None, None))?
     .ok_or_else(|| err_json(StatusCode::NOT_FOUND, "Manga not found", None, None))?;
-    let image = fetch_source_image(state, &raw_url, Some(&source), None).await?;
-    Ok((image, raw_url))
+
+    let stored_valid = raw_url.starts_with("http://") || raw_url.starts_with("https://");
+    let first_err = if stored_valid {
+        match fetch_source_image(state, &raw_url, Some(&source), None).await {
+            Ok(image) => return Ok((image, raw_url)),
+            Err(resp) => Some(resp),
+        }
+    } else {
+        None
+    };
+
+    if allow_source_refresh {
+        if let Some(fresh_url) = fetch_fresh_source_thumbnail_url(state, &source, &slug).await {
+            if !stored_valid || fresh_url != raw_url {
+                if let Ok(image) = fetch_source_image(state, &fresh_url, Some(&source), None).await {
+                    let db_path_u = state.config.db_path.clone();
+                    let mid_u = manga_id.to_string();
+                    let url_u = fresh_url.clone();
+                    let now_u = db::now_iso();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(conn) = db::open_db(&db_path_u) {
+                            let _ = conn.execute(
+                                "UPDATE mangas SET thumbnail_url = ?1, updated_at = ?2 WHERE id = ?3",
+                                params![url_u, now_u, mid_u],
+                            );
+                        }
+                    })
+                    .await;
+                    return Ok((image, fresh_url));
+                }
+            }
+        }
+    }
+
+    Err(first_err.unwrap_or_else(|| err_json(StatusCode::NOT_FOUND, "Thumbnail not found", None, None)))
 }
 
-async fn cache_thumbnail(state: &AppState, manga_id: &str, raw_url: &str, image: &RasterImage) -> Result<String, Response> {
-    let sha_hex = format!("{:x}", Sha256::digest(raw_url.as_bytes()));
+async fn cache_thumbnail(state: &AppState, manga_id: &str, _raw_url: &str, image: &RasterImage) -> Result<String, Response> {
+    let sha_hex = format!("{:x}", Sha256::digest(&image.bytes));
     let filename = format!("{sha_hex}.{}", image.kind.extension());
     let cover_dir = &state.config.thumbnails_dir;
     tokio::fs::create_dir_all(cover_dir).await
@@ -3640,12 +3795,22 @@ async fn sync_thumbnail(
     State(state): State<AppState>,
     AxumPath(manga_id): AxumPath<String>,
 ) -> Response {
-    let (image, raw_url) = match fetch_thumbnail(&state, &manga_id).await {
+    let (image, raw_url) = match fetch_thumbnail(&state, &manga_id, true).await {
         Ok(result) => result,
         Err(response) => return response,
     };
     match cache_thumbnail(&state, &manga_id, &raw_url, &image).await {
-        Ok(sha) => ok_json(json!({ "cached": true, "sha256": sha })).into_response(),
+        Ok(sha) => {
+            let encoded_id: String =
+                url::form_urlencoded::byte_serialize(manga_id.as_bytes()).collect();
+            ok_json(json!({
+                "cached": true,
+                "updated": true,
+                "sha256": sha,
+                "hostedUrl": format!("/api/cache/thumbnail/{encoded_id}"),
+            }))
+            .into_response()
+        }
         Err(response) => response,
     }
 }

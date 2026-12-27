@@ -30,7 +30,9 @@ export interface LoginPayload {
 
 export interface CacheSyncResult {
   updated: boolean;
+  cached?: boolean;
   hostedUrl?: string;
+  sha256?: string;
 }
 
 export interface CacheStatus {

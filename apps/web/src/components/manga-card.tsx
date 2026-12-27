@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { useRouter } from 'next/navigation';
 import { authorLine, type Manga } from '@/lib/manga-data';
 import { Cover } from '@/components/cover';
@@ -98,7 +99,7 @@ function CoverBadges({ counts }: { counts: CoverCounts }) {
         {counts.unread > 0 && (
           <span
             aria-hidden
-            className="whitespace-nowrap rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur"
+            className="whitespace-nowrap rounded-full bg-black/75 px-2 py-0.5 text-[10px] font-semibold text-white"
           >
             {counts.unread} unread
           </span>
@@ -135,7 +136,7 @@ function CoverBadges({ counts }: { counts: CoverCounts }) {
       {counts.total !== null && (
         <span
           aria-hidden
-          className={`${segment} bg-black/65 font-semibold text-white backdrop-blur ${others ? 'hidden @[10rem]:block' : ''}`}
+          className={`${segment} bg-black/75 font-semibold text-white ${others ? 'hidden @[10rem]:block' : ''}`}
         >
           {counts.total} {counts.unit === 'episode' ? 'ep' : 'ch'}
         </span>
@@ -181,7 +182,7 @@ function CoverCountsLine({ counts, onCover }: { counts: CoverCounts; onCover: bo
   );
 }
 
-export function MangaCover({
+export const MangaCover = memo(function MangaCover({
   manga,
   chapterBadge = true,
   statusBadge = true,
@@ -220,6 +221,7 @@ export function MangaCover({
     <div className="@container relative aspect-[2/3] w-full overflow-hidden rounded-xl shadow-cover">
       <Cover
         sourceId={manga.source}
+        mangaId={manga.id}
         src={manga.thumbnailUrl}
         alt={manga.title}
         rounded="rounded-xl"
@@ -232,7 +234,7 @@ export function MangaCover({
       {showOffline && (
         <div
           role="img"
-          className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/60 text-white backdrop-blur ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
+          className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/75 text-white ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
           title={`Has downloaded ${metaOf(manga).units.toLowerCase()}`}
           aria-label={`Has downloaded ${metaOf(manga).units.toLowerCase()}`}
         >
@@ -247,7 +249,7 @@ export function MangaCover({
           <div
             // Shown only where it fits whole: cut to "ONGOI…" it says nothing. A small cover
             // (the Continue card's) has no room for it; beside the count chips it needs more.
-            className={`min-w-0 truncate rounded-md bg-black/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-white/90 backdrop-blur ${top && !right ? 'ml-auto' : ''} ${top ? 'hidden @[12rem]:block' : 'hidden @[7rem]:block'}`}
+            className={`min-w-0 truncate rounded-md bg-black/65 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-white/95 ${top && !right ? 'ml-auto' : ''} ${top ? 'hidden @[12rem]:block' : 'hidden @[7rem]:block'}`}
           >
             {manga.status}
           </div>
@@ -261,9 +263,9 @@ export function MangaCover({
       )}
     </div>
   );
-}
+});
 
-export function MangaCard({
+export const MangaCard = memo(function MangaCard({
   manga,
   selected = false,
   selectionMode = false,
@@ -346,7 +348,7 @@ export function MangaCard({
           {showOffline && (
             <div
               role="img"
-              className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/60 text-white backdrop-blur ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
+              className={`absolute bottom-2 grid size-6 place-items-center rounded-full bg-black/75 text-white ${corner === 'bottom-right' ? 'left-2' : 'right-2'}`}
               title={`Has downloaded ${meta.units.toLowerCase()}`}
               aria-label={`Has downloaded ${meta.units.toLowerCase()}`}
             >
@@ -356,7 +358,7 @@ export function MangaCard({
           <div className="absolute inset-x-0 top-0 flex items-start gap-1.5 p-2 @[11rem]:p-3">
             {top && !right && badges}
             <div
-              className={`min-w-0 truncate rounded-md bg-black/40 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-white/90 backdrop-blur ${top && !right ? 'ml-auto' : ''} ${top ? 'hidden @[12rem]:block' : 'hidden @[7rem]:block'}`}
+              className={`min-w-0 truncate rounded-md bg-black/65 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-white/95 ${top && !right ? 'ml-auto' : ''} ${top ? 'hidden @[12rem]:block' : 'hidden @[7rem]:block'}`}
             >
               {manga.status}
             </div>
@@ -386,7 +388,7 @@ export function MangaCard({
                 {meta.resumeLabel({ unit: manga.currentChapter })}
               </span>
             ) : (
-              <div className="flex items-center gap-2 rounded-full bg-background/85 px-3 py-1.5 text-xs font-medium text-foreground backdrop-blur">
+              <div className="flex items-center gap-2 rounded-full bg-background/95 px-3 py-1.5 text-xs font-medium text-foreground shadow-sm">
                 <KindIcon className="h-3.5 w-3.5" /> {meta.verb}
               </div>
             )}
@@ -395,4 +397,4 @@ export function MangaCard({
       }
     />
   );
-}
+});

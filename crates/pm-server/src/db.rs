@@ -17,6 +17,10 @@ pub fn open_db(db_path: &Path) -> rusqlite::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
     )?;
     let _ = conn.pragma_update(None, "journal_mode", "WAL");
+    let _ = conn.pragma_update(None, "synchronous", "NORMAL");
+    let _ = conn.pragma_update(None, "temp_store", "MEMORY");
+    let _ = conn.pragma_update(None, "cache_size", -16000);
+    let _ = conn.pragma_update(None, "mmap_size", 67_108_864);
     let _ = conn.pragma_update(None, "busy_timeout", 10000);
     let _ = conn.pragma_update(None, "foreign_keys", "ON");
     Ok(conn)
@@ -154,15 +158,26 @@ pub fn list_library_mangas_for_user(
                     d.artist, d.description, d.genres, d.status, d.rating,
                     l.is_bookmarked, l.shelf_status, l.notification_read,
                     o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id,
-                    (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id) AS chapter_count,
-                    (SELECT COUNT(*) FROM chapters c LEFT JOIN user_chapter_state ucs ON ucs.chapter_id = c.id AND ucs.user_id = ?1 WHERE c.manga_id = m.id AND COALESCE(ucs.is_read, 0) = 0) AS unread_count,
-                    (SELECT MAX(c.fetched_at) FROM chapters c WHERE c.manga_id = m.id) AS last_chapter_fetched_at,
-                    o.updated_at
+                    COALESCE(cs.chapter_count, 0) AS chapter_count,
+                    COALESCE(cs.unread_count, 0) AS unread_count,
+                    cs.last_chapter_fetched_at,
+                    o.updated_at,
+                    tc.sha256_url
              FROM user_library ul
              JOIN mangas m ON m.id = ul.manga_id
              LEFT JOIN manga_details d ON d.manga_id = m.id
              LEFT JOIN user_manga_state l ON l.manga_id = m.id AND l.user_id = ?1
              LEFT JOIN manga_overrides o ON o.manga_id = m.id AND o.user_id = ?1
+             LEFT JOIN caches tc ON tc.manga_id = m.id
+             LEFT JOIN (
+                 SELECT c.manga_id,
+                        COUNT(*) AS chapter_count,
+                        SUM(CASE WHEN COALESCE(ucs.is_read, 0) = 0 THEN 1 ELSE 0 END) AS unread_count,
+                        MAX(c.fetched_at) AS last_chapter_fetched_at
+                 FROM chapters c
+                 LEFT JOIN user_chapter_state ucs ON ucs.chapter_id = c.id AND ucs.user_id = ?1
+                 GROUP BY c.manga_id
+             ) cs ON cs.manga_id = m.id
              WHERE ul.user_id = ?1 AND ul.deleted_at IS NULL
              ORDER BY {order_col} {dir}
              LIMIT ?2 OFFSET ?3"
@@ -174,14 +189,24 @@ pub fn list_library_mangas_for_user(
                     d.artist, d.description, d.genres, d.status, d.rating,
                     l.is_bookmarked, l.shelf_status, l.notification_read,
                     o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id,
-                    (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id) AS chapter_count,
-                    (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id AND c.is_read = 0) AS unread_count,
-                    (SELECT MAX(c.fetched_at) FROM chapters c WHERE c.manga_id = m.id) AS last_chapter_fetched_at,
-                    o.updated_at
+                    COALESCE(cs.chapter_count, 0) AS chapter_count,
+                    COALESCE(cs.unread_count, 0) AS unread_count,
+                    cs.last_chapter_fetched_at,
+                    o.updated_at,
+                    tc.sha256_url
              FROM mangas m
              LEFT JOIN manga_details d ON d.manga_id = m.id
              LEFT JOIN manga_library l ON l.manga_id = m.id
              LEFT JOIN manga_overrides o ON o.manga_id = m.id AND o.user_id IS NULL
+             LEFT JOIN caches tc ON tc.manga_id = m.id
+             LEFT JOIN (
+                 SELECT c.manga_id,
+                        COUNT(*) AS chapter_count,
+                        SUM(CASE WHEN c.is_read = 0 THEN 1 ELSE 0 END) AS unread_count,
+                        MAX(c.fetched_at) AS last_chapter_fetched_at
+                 FROM chapters c
+                 GROUP BY c.manga_id
+             ) cs ON cs.manga_id = m.id
              WHERE m.in_library = 1
              ORDER BY {order_col} {dir}
              LIMIT ?1 OFFSET ?2"
@@ -205,6 +230,7 @@ pub fn list_library_mangas_for_user(
         let ov_cover: Option<String> = row.get(22)?;
         let ov_anilist: Option<i64> = row.get(23)?;
         let ov_updated_at = sql_timestamp(row, 27);
+        let cache_sha: Option<String> = row.get(28).ok().flatten();
 
         let title = ov_title.clone().unwrap_or_else(|| catalog_title.clone());
         let author = ov_author.clone().unwrap_or_else(|| catalog_author.clone());
@@ -276,6 +302,7 @@ pub fn list_library_mangas_for_user(
             "chapter_count": row.get::<_, i64>(24).unwrap_or(0),
             "unread_count": row.get::<_, i64>(25).unwrap_or(0),
             "last_chapter_fetched_at": sql_timestamp(row, 26),
+            "cache": cache_sha.map(|sha| json!({ "sha256_url": sha })).unwrap_or(Value::Null),
         }))
     };
 
@@ -308,22 +335,26 @@ pub fn get_manga_details_by_id_for_user(
                 m.kind, m.created_at, m.updated_at,
                 d.artist, d.description, d.genres, d.status, d.rating,
                 l.is_bookmarked, l.shelf_status, l.notification_read,
-                o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id, o.updated_at
+                o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id, o.updated_at,
+                tc.sha256_url
          FROM mangas m
          LEFT JOIN manga_details d ON d.manga_id = m.id
          LEFT JOIN user_manga_state l ON l.manga_id = m.id AND l.user_id = ?2
          LEFT JOIN manga_overrides o ON o.manga_id = m.id AND o.user_id = ?2
+         LEFT JOIN caches tc ON tc.manga_id = m.id
          WHERE m.id = ?1"
     } else {
         "SELECT m.id, m.slug, m.title, m.author, m.source, m.thumbnail_url, m.in_library, m.kind,
                 m.created_at, m.updated_at,
                 d.artist, d.description, d.genres, d.status, d.rating,
                 l.is_bookmarked, l.shelf_status, l.notification_read,
-                o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id, o.updated_at
+                o.title, o.author, o.description, o.status, o.cover_path, o.anilist_id, o.updated_at,
+                tc.sha256_url
          FROM mangas m
          LEFT JOIN manga_details d ON d.manga_id = m.id
          LEFT JOIN manga_library l ON l.manga_id = m.id
          LEFT JOIN manga_overrides o ON o.manga_id = m.id AND o.user_id IS NULL
+         LEFT JOIN caches tc ON tc.manga_id = m.id
          WHERE m.id = ?1"
     };
 
@@ -358,6 +389,7 @@ pub fn get_manga_details_by_id_for_user(
     let ov_cover: Option<String> = row.get(22)?;
     let ov_anilist: Option<i64> = row.get(23)?;
     let ov_updated_at = sql_timestamp(row, 24);
+    let cache_sha: Option<String> = row.get(25).ok().flatten();
 
     let has_override = ov_title.is_some()
         || ov_author.is_some()
@@ -472,6 +504,7 @@ pub fn get_manga_details_by_id_for_user(
         },
         "chapters": chapters,
         "chapter": chapters,
+        "cache": cache_sha.map(|sha| json!({ "sha256_url": sha })).unwrap_or(Value::Null),
     })))
 }
 

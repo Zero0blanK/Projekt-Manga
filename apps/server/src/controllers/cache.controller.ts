@@ -24,6 +24,7 @@ const triggerSync = async (req: Request, res: Response, next: NextFunction) => {
       initiatedByUser: true,
       force: true,
       sourceId: manga.source,
+      slug: manga.slug,
     });
 
     return HTTPSuccessResponse(res, 200, 'Cache sync triggered', result);
@@ -115,7 +116,7 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
     let sourceUrl = manga.thumbnail_url;
     // Old releases stored a public-folder path in the manga row. Those files are no longer
     // shipped with the server, so recover the cover from the installed source on demand.
-    if (sourceUrl.startsWith('/extension/thumbnails/')) {
+    if (!sourceUrl || sourceUrl.startsWith('/extension/thumbnails/')) {
       sourceUrl = await sourceService.getMangaThumbnail(manga.source, manga.slug);
     }
     if (!/^https?:\/\//i.test(sourceUrl)) throw new NotFoundError('Thumbnail not found');
@@ -123,6 +124,7 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
     // from disk. Titles restored, imported or added before covers were cached have none.
     thumbnailQueue.cacheWhenShown(manga.id, sourceUrl, {
       sourceId: manga.source,
+      slug: manga.slug,
       force: cachedFileMissing,
     });
     const query = new URLSearchParams({ url: sourceUrl, source_id: manga.source });
