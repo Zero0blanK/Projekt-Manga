@@ -14,6 +14,10 @@ type PageScroller = {
   /** Where Lenis believes the page is. */
   scroll: number;
   scrollTo: (target: number, options?: { immediate?: boolean; force?: boolean }) => void;
+  /** Stop any in-flight inertia and sync Lenis to the browser's current scroll position. */
+  reset?: () => void;
+  /** Refresh Lenis's cached document dimensions/scroll limit. */
+  resize?: () => void;
 };
 
 let pageScroller: PageScroller | null = null;
@@ -21,6 +25,31 @@ let pageScroller: PageScroller | null = null;
 /** Set by the page's smooth scrolling while it runs, and cleared when it stops. */
 export function setPageScroller(scroller: PageScroller | null): void {
   pageScroller = scroller;
+}
+
+/** Stop any active smooth-scroll glide and sync Lenis to the current window scroll position. */
+export function stopPageScrollInertia(): void {
+  pageScroller?.reset?.();
+}
+
+/**
+ * Jump the page immediately (e.g. on route navigation or scroll restoration) without smooth
+ * scrolling easing back toward the previous route's scroll target on the next animation frame.
+ */
+export function resetPageScroll(top = 0): void {
+  if (pageScroller) {
+    pageScroller.reset?.();
+    pageScroller.resize?.();
+    pageScroller.scrollTo(top, { immediate: true, force: true });
+    if (typeof window !== 'undefined' && Math.abs(window.scrollY - top) > 1) {
+      window.scrollTo({ top, behavior: 'instant' });
+      pageScroller.reset?.();
+    }
+    return;
+  }
+  if (typeof window !== 'undefined') {
+    window.scrollTo({ top, behavior: 'instant' });
+  }
 }
 
 function glides(): boolean {
