@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{
-    menu::{Menu, MenuItem, PredefinedMenuItem, Submenu},
+    menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     window::{ProgressBarState, ProgressBarStatus},
     AppHandle, Emitter, Manager, State, WebviewUrl,
@@ -1810,7 +1810,9 @@ fn show_or_unlock_main(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{PredefinedMenuItem, Submenu};
     let settings_item = MenuItem::with_id(app, "menu-settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
     let quit_item = MenuItem::with_id(app, "menu-quit", "Quit Projekt Manga", true, Some("CmdOrCtrl+Q"))?;
     let file_menu = Submenu::with_items(app, "File", true, &[&settings_item, &quit_item])?;
@@ -2161,6 +2163,10 @@ fn main() {
             app_lock::spawn_os_screen_lock_listener(app.handle().clone(), Arc::clone(&lock_mgr));
 
             let tray_available = setup_tray(app.handle()).is_ok();
+            // Only attach the native File/Edit/View/Help menu bar on macOS (where it lives in the
+            // global top bar and enables Cmd+C/V/X/A in WKWebView). On Windows and Linux, omitting
+            // it keeps the window free of the native menu bar; shortcuts work via WebView + JS.
+            #[cfg(target_os = "macos")]
             let _ = setup_app_menu(app.handle());
 
             let webview_token = server_handle.webview_token.clone();
