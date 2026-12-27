@@ -151,7 +151,7 @@ interface ProMaMangaExtDto {
 
 const APK_FILENAME = /^[\w.-]+\.apk$/;
 
-function shouldUseProMaForManga(): boolean {
+export function shouldUseProMaForManga(): boolean {
   const settings = getSuwayomiSettings();
   if (settings?.mode === 'external' && settings.url) return false;
   if (readSuwayomiConnection() || isBuiltInEngineStandby()) return false;

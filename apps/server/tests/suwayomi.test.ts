@@ -13,6 +13,8 @@ vi.mock('../src/services/sandboxedSourceRegistry.service.js', () => ({
 }));
 
 import app from '../src/app.js';
+import { setAnimeEngineRootForTests } from '../src/services/animeEngine/managed.js';
+import { forgetAnimeEngineListing } from '../src/services/animeEngine/registry.js';
 import { setSuwayomiSettingsFileForTests } from '../src/services/suwayomi/settings.js';
 import { resetSuwayomiRegistryForTests } from '../src/services/suwayomi/registry.js';
 import { isSuwayomiImageUrl } from '../src/services/suwayomi/client.js';
@@ -301,7 +303,9 @@ beforeEach(async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'pm-suwayomi-'));
   file = path.join(root, 'suwayomi.json');
   setSuwayomiSettingsFileForTests(file);
+  setAnimeEngineRootForTests(path.join(root, 'anime-engine'));
   resetSuwayomiRegistryForTests();
+  forgetAnimeEngineListing();
   process.env.TOKEN_ENCRYPTION_KEY = crypto.randomBytes(32).toString('base64');
   seen.length = 0;
   imageAuth.length = 0;
@@ -309,7 +313,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   setSuwayomiSettingsFileForTests(null);
+  setAnimeEngineRootForTests(null);
   resetSuwayomiRegistryForTests();
+  forgetAnimeEngineListing();
   if (originalKey === undefined) delete process.env.TOKEN_ENCRYPTION_KEY;
   else process.env.TOKEN_ENCRYPTION_KEY = originalKey;
   delete process.env.ADMIN_TOKEN;
@@ -829,5 +835,136 @@ describe('Suwayomi helpers', () => {
         nope: 'x',
       }),
     ).toEqual([]);
+  });
+});
+
+describe('ProMa-Engines unified manga source routing', () => {
+  let promaServer: http.Server;
+  let promaUrl: string;
+  const token = '0123456789abcdef0123456789abcdef';
+
+  beforeAll(async () => {
+    promaServer = http.createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Unauthorised' }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        if (req.method === 'GET' && parsedUrl.pathname === '/manga/sources') {
+          res.end(
+            JSON.stringify([
+              {
+                id: '8888',
+                name: 'Unified Manga',
+                lang: 'en',
+                baseUrl: 'https://manga.example',
+                supportsLatest: true,
+                pkg: 'eu.kanade.tachiyomi.extension.en.unified',
+                nsfw: false,
+              },
+            ]),
+          );
+          return;
+        }
+        if (req.method === 'GET' && parsedUrl.pathname === '/manga/sources/8888/popular') {
+          res.end(
+            JSON.stringify({
+              hasNextPage: false,
+              mangas: [
+                {
+                  url: '/title/alpha',
+                  title: 'Alpha Story',
+                  thumbnailUrl: 'https://cdn.example/alpha.jpg',
+                },
+              ],
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/manga/sources/8888/details') {
+          res.end(
+            JSON.stringify({
+              url: '/title/alpha',
+              title: 'Alpha Story',
+              thumbnailUrl: 'https://cdn.example/alpha.jpg',
+              author: 'Jane Doe',
+              genre: 'Action, Fantasy',
+              status: 1,
+              description: 'ProMa manga synopsis',
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/manga/sources/8888/chapters') {
+          res.end(
+            JSON.stringify([
+              {
+                url: '/title/alpha/ch-1',
+                name: 'Chapter 1',
+                chapterNumber: 1,
+                dateUpload: 1700000000000,
+              },
+            ]),
+          );
+          return;
+        }
+        if (req.method === 'POST' && parsedUrl.pathname === '/manga/sources/8888/pages') {
+          res.end(
+            JSON.stringify([{ index: 0, url: '/p0', imageUrl: 'https://cdn.example/p0.webp' }]),
+          );
+          return;
+        }
+        res.end(JSON.stringify([]));
+      });
+    });
+    await new Promise<void>((resolve) => promaServer.listen(0, '127.0.0.1', () => resolve()));
+    promaUrl = `http://127.0.0.1:${(promaServer.address() as AddressInfo).port}`;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => promaServer.close(() => resolve()));
+  });
+
+  afterEach(() => {
+    delete process.env.PROMA_ENGINES_URL;
+    delete process.env.PROMA_ENGINES_TOKEN;
+    resetSuwayomiRegistryForTests();
+  });
+
+  it('lists and resolves manga sources from ProMa-Engines when Suwayomi is not configured', async () => {
+    process.env.PROMA_ENGINES_URL = promaUrl;
+    process.env.PROMA_ENGINES_TOKEN = token;
+    resetSuwayomiRegistryForTests();
+
+    const { getSuwayomiSourceSummaries, getSuwayomiSource } =
+      await import('../src/services/suwayomi/registry.js');
+    const summaries = await getSuwayomiSourceSummaries();
+    expect(summaries).toHaveLength(1);
+    expect(summaries[0]).toMatchObject({
+      id: 'suwayomi-8888',
+      name: 'Unified Manga',
+      lang: 'en',
+      provider: 'suwayomi',
+    });
+
+    const source = await getSuwayomiSource('suwayomi-8888');
+    expect(source).toBeDefined();
+    const page = await source!.fetchMangaPage!('popular');
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].title).toBe('Alpha Story');
+
+    const details = await source!.fetchMangaDetails(page.items[0].slug);
+    expect(details.description).toBe('ProMa manga synopsis');
+    expect(details.status).toBe('ONGOING');
+    expect(details.chapters).toHaveLength(1);
+
+    const pages = await source!.fetchChapterPages(details.chapters[0].id);
+    expect(pages.total).toBe(1);
+    expect(pages.items[0].image_url).toBe('https://cdn.example/p0.webp');
   });
 });

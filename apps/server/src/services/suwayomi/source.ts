@@ -25,6 +25,13 @@ import {
   type SuwayomiFilter,
 } from './filters.js';
 import { engineAskedForClearance } from './engine/cloudflare-bypass.js';
+import { animeEngineRequest } from '../animeEngine/client.js';
+import {
+  toAnimeFilterChanges,
+  toAnimeMangaFilters,
+  type AnimeEngineFilterDto,
+} from '../animeEngine/filters.js';
+import { decodeKey, encodeKey } from '../animeEngine/source.js';
 
 /**
  * One source on the host's Suwayomi server, as this app's `Source`.
@@ -46,6 +53,10 @@ export interface SuwayomiSourceInfo {
   baseUrl: string | null;
   /** The repository its extension came from (its index address), when the server says. */
   repo?: string | null;
+  /** Installed package name (present for unified ProMa-Engines manga sources). */
+  pkg?: string | null;
+  /** True when backed by ProMa-Engines `/manga/*` instead of Suwayomi GraphQL. */
+  viaProMa?: boolean;
 }
 
 interface SuwayomiManga {
@@ -127,6 +138,253 @@ const splitPeople = (value: string | null) =>
         .map((name) => name.trim())
         .filter(Boolean)
     : [];
+
+interface ProMaMangaDto {
+  url: string;
+  title: string;
+  thumbnailUrl?: string | null;
+  description?: string | null;
+  genre?: string | null;
+  status?: number;
+  author?: string | null;
+  artist?: string | null;
+}
+
+interface ProMaMangaPageDto {
+  mangas: ProMaMangaDto[];
+  hasNextPage: boolean;
+}
+
+interface ProMaChapterDto {
+  url: string;
+  name: string;
+  chapterNumber?: number;
+  dateUpload?: number;
+  scanlator?: string | null;
+}
+
+interface ProMaPageDto {
+  index: number;
+  url: string;
+  imageUrl?: string | null;
+}
+
+const PROMA_MANGA_STATUS: Record<number, string> = {
+  1: 'ONGOING',
+  2: 'COMPLETED',
+  4: 'COMPLETED',
+  5: 'CANCELLED',
+  6: 'HIATUS',
+};
+
+/**
+ * One Tachiyomi/Mihon manga source running inside the unified ProMa-Engines host
+ * (`/manga/sources/{id}/*`), exposed under the same `suwayomi-<id>` namespace as Suwayomi.
+ */
+export function createProMaMangaSource(info: SuwayomiSourceInfo): Source {
+  const id = `${SUWAYOMI_PREFIX}${info.id}`;
+  const base = `/manga/sources/${encodeURIComponent(info.id)}`;
+  let filterCache: { at: number; filters: AnimeEngineFilterDto[] } | null = null;
+
+  const toManga = (manga: ProMaMangaDto): Mangas => {
+    const key = encodeKey(manga.url);
+    return {
+      id: key,
+      slug: key,
+      title: manga.title || 'Untitled',
+      source: id,
+      thumbnail_url: manga.thumbnailUrl ?? '',
+    };
+  };
+
+  async function sourceFilters(): Promise<AnimeEngineFilterDto[]> {
+    if (filterCache && Date.now() - filterCache.at < FILTERS_TTL_MS) return filterCache.filters;
+    try {
+      const list = await animeEngineRequest<AnimeEngineFilterDto[]>(`${base}/filters`);
+      const normalized = Array.isArray(list) ? list : [];
+      filterCache = { at: Date.now(), filters: normalized };
+      return normalized;
+    } catch {
+      return filterCache?.filters ?? [];
+    }
+  }
+
+  async function browse(
+    type: 'POPULAR' | 'LATEST' | 'SEARCH',
+    page: number,
+    query?: string,
+    filters?: Record<string, FilterValue>,
+  ): Promise<{ items: Mangas[]; hasNextPage: boolean }> {
+    const hasFilters = Boolean(filters && Object.keys(filters).length > 0);
+    const changes = hasFilters ? toAnimeFilterChanges(await sourceFilters(), filters) : [];
+    let result: ProMaMangaPageDto;
+    if (changes.length > 0) {
+      result = await animeEngineRequest<ProMaMangaPageDto>(`${base}/search?page=${page}`, {
+        method: 'POST',
+        body: { query: query?.trim() ?? '', filters: changes },
+      });
+    } else if (type === 'SEARCH' || query) {
+      result = await animeEngineRequest<ProMaMangaPageDto>(
+        `${base}/search?q=${encodeURIComponent(query ?? '')}&page=${page}`,
+      );
+    } else if (type === 'LATEST' && info.supportsLatest) {
+      result = await animeEngineRequest<ProMaMangaPageDto>(`${base}/latest?page=${page}`);
+    } else {
+      result = await animeEngineRequest<ProMaMangaPageDto>(`${base}/popular?page=${page}`);
+    }
+    return {
+      items: (result?.mangas ?? []).map(toManga),
+      hasNextPage: Boolean(result?.hasNextPage),
+    };
+  }
+
+  async function cataloguePage(
+    type: 'POPULAR' | 'LATEST' | 'SEARCH',
+    pagination: SourcePageRequest | undefined,
+    query?: string,
+    filters?: Record<string, FilterValue>,
+  ): Promise<SourceCataloguePage> {
+    const page = pageNumber(pagination?.cursor);
+    const { items, hasNextPage } = await browse(type, page, query, filters);
+    const hasMore = hasNextPage && items.length > 0 && page < MAX_PAGE;
+    return {
+      items: items.slice(0, 200),
+      hasMore,
+      ...(hasMore ? { nextCursor: String(page + 1) } : {}),
+    };
+  }
+
+  async function offsetPage(
+    type: 'POPULAR' | 'LATEST' | 'SEARCH',
+    pagination: Pagination | undefined,
+    query?: string,
+    filters?: Record<string, FilterValue>,
+  ): Promise<Mangas[]> {
+    const offset = Math.max(0, pagination?.offset ?? 0);
+    const limit = Math.max(1, pagination?.limit ?? 20);
+    const collected: Mangas[] = [];
+    for (let page = 1; page <= MAX_LEGACY_PAGES; page++) {
+      const { items, hasNextPage } = await browse(type, page, query, filters);
+      collected.push(...items);
+      if (collected.length >= offset + limit || !hasNextPage || items.length === 0) break;
+    }
+    return collected.slice(offset, offset + limit);
+  }
+
+  async function chapters(mangaSlug: string): Promise<Chapters[]> {
+    const list = await animeEngineRequest<ProMaChapterDto[]>(`${base}/chapters`, {
+      method: 'POST',
+      body: { url: decodeKey(mangaSlug) },
+    });
+    return (Array.isArray(list) ? list : []).map((chapter) => ({
+      id: encodeKey(chapter.url),
+      name: chapter.name ?? '',
+      url: chapter.url,
+      chapter_number:
+        typeof chapter.chapterNumber === 'number' && Number.isFinite(chapter.chapterNumber)
+          ? chapter.chapterNumber
+          : -1,
+      ...(chapter.scanlator ? { scanlator: chapter.scanlator } : {}),
+      last_page_read: 0,
+      release_date: releaseDate(chapter.dateUpload ?? null),
+      pages: [],
+    }));
+  }
+
+  return withBrowserCheck({
+    id,
+    name: info.name,
+    lang: info.lang,
+    base_url: info.baseUrl ?? '',
+    isNSFW: info.isNsfw,
+
+    async getCapabilities(): Promise<SourceCapabilities> {
+      return {
+        latest: info.supportsLatest,
+        search: true,
+        filters: true,
+        languageFilter: false,
+        urlSearch: false,
+        nativePagination: true,
+      };
+    },
+
+    fetchMangaPage: (category, pagination, filters) =>
+      cataloguePage(
+        category === 'latest' && info.supportsLatest ? 'LATEST' : 'POPULAR',
+        pagination,
+        undefined,
+        filters,
+      ),
+    searchMangaPage: (query, pagination, filters) =>
+      cataloguePage('SEARCH', pagination, query?.trim() ?? '', filters),
+    fetchManga: (category, pagination, filters) =>
+      offsetPage(
+        category === 'latest' && info.supportsLatest ? 'LATEST' : 'POPULAR',
+        pagination,
+        undefined,
+        filters,
+      ),
+    searchManga: (query, pagination, filters) =>
+      offsetPage('SEARCH', pagination, query?.trim() ?? '', filters),
+
+    async fetchMangaDetails(mangaId: string): Promise<MangaDetails> {
+      const decodedUrl = decodeKey(mangaId);
+      const manga = await animeEngineRequest<ProMaMangaDto>(`${base}/details`, {
+        method: 'POST',
+        body: { url: decodedUrl },
+      });
+      return {
+        id: mangaId,
+        slug: mangaId,
+        title: manga.title || 'Untitled',
+        source: id,
+        thumbnail_url: manga.thumbnailUrl ?? '',
+        url: manga.url || decodedUrl,
+        author: splitPeople(manga.author ?? null),
+        artist: splitPeople(manga.artist ?? null),
+        description: manga.description ?? '',
+        genres: splitPeople(manga.genre ?? null),
+        status: PROMA_MANGA_STATUS[manga.status ?? 0] ?? 'UNKNOWN',
+        chapters: await chapters(mangaId),
+      };
+    },
+
+    async fetchMangaThumbnail(mangaId: string): Promise<string> {
+      const manga = await animeEngineRequest<ProMaMangaDto>(`${base}/details`, {
+        method: 'POST',
+        body: { url: decodeKey(mangaId) },
+      });
+      return manga.thumbnailUrl ?? '';
+    },
+
+    fetchChapters: chapters,
+    fetchMangaUpdates: chapters,
+
+    async fetchChapterPages(
+      chapterId: string,
+      _mangaSlug?: string,
+      pagination?: Pagination,
+    ): Promise<ChapterPagesResult<Page>> {
+      const pages = await animeEngineRequest<ProMaPageDto[]>(`${base}/pages`, {
+        method: 'POST',
+        body: { url: decodeKey(chapterId) },
+      });
+      const all = (Array.isArray(pages) ? pages : []).map((p, index) => ({
+        index: typeof p.index === 'number' ? p.index : index,
+        image_url: p.imageUrl || undefined,
+      }));
+      const items = pagination
+        ? all.slice(pagination.offset, pagination.offset + pagination.limit)
+        : all;
+      return { items, total: all.length };
+    },
+
+    async getFilters(): Promise<MangaFilter[]> {
+      return toAnimeMangaFilters(await sourceFilters());
+    },
+  });
+}
 
 export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
   const id = `${SUWAYOMI_PREFIX}${info.id}`;

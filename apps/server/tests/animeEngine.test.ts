@@ -304,44 +304,47 @@ describe('installing Aniyomi extensions', () => {
 
   it('passes isNSFW through on anime SourceSummary entries', async () => {
     prismaMock.installed_extension.findMany.mockResolvedValueOnce([]);
-    engine.mockResolvedValueOnce(
-      answer([
-        {
-          pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
-          name: 'AdultAnime',
-          version: '1.0',
-          lib: '16',
-          nsfw: true,
-          sources: [
-            {
-              id: '1001',
-              name: 'AdultSource',
-              lang: 'en',
-              baseUrl: 'https://adult.example',
-              supportsLatest: true,
-              pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
-            },
-          ],
-        },
-        {
-          pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
-          name: 'SafeAnime',
-          version: '1.0',
-          lib: '16',
-          nsfw: false,
-          sources: [
-            {
-              id: '1002',
-              name: 'SafeSource',
-              lang: 'en',
-              baseUrl: 'https://safe.example',
-              supportsLatest: false,
-              pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
-            },
-          ],
-        },
-      ]),
-    );
+    const animeExtensionsPayload = [
+      {
+        pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
+        name: 'AdultAnime',
+        version: '1.0',
+        lib: '16',
+        nsfw: true,
+        sources: [
+          {
+            id: '1001',
+            name: 'AdultSource',
+            lang: 'en',
+            baseUrl: 'https://adult.example',
+            supportsLatest: true,
+            pkg: 'eu.kanade.tachiyomi.animeextension.en.adult',
+          },
+        ],
+      },
+      {
+        pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
+        name: 'SafeAnime',
+        version: '1.0',
+        lib: '16',
+        nsfw: false,
+        sources: [
+          {
+            id: '1002',
+            name: 'SafeSource',
+            lang: 'en',
+            baseUrl: 'https://safe.example',
+            supportsLatest: false,
+            pkg: 'eu.kanade.tachiyomi.animeextension.en.safe',
+          },
+        ],
+      },
+    ];
+    engine.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/manga/sources')) return answer([]);
+      return answer(animeExtensionsPayload);
+    });
 
     const res = await request(app).get('/api/source/sources');
     expect(res.status).toBe(200);

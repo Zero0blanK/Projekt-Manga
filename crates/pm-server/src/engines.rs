@@ -376,18 +376,52 @@ fn find_java_in_dir(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn is_java_21_or_newer(java: &Path) -> bool {
+    let mut cmd = std::process::Command::new(java);
+    cmd.arg("-version");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let Ok(out) = cmd.output() else {
+        return false;
+    };
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        String::from_utf8_lossy(&out.stdout)
+    );
+    parse_java_major_version(&text).is_some_and(|major| major >= 21)
+}
+
+pub(crate) fn parse_java_major_version(version_output: &str) -> Option<u32> {
+    for line in version_output.lines() {
+        if let Some((_, quoted)) = line.split_once('"') {
+            if let Some((ver, _)) = quoted.split_once('"') {
+                let first = ver.split(['.', '-', '_', '+']).next()?;
+                if let Ok(major) = first.parse::<u32>() {
+                    return Some(major);
+                }
+            }
+        }
+    }
+    None
+}
+
 fn find_java_system() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "java.exe" } else { "java" };
     if let Ok(jh) = std::env::var("JAVA_HOME") {
         let p = PathBuf::from(jh).join("bin").join(exe);
-        if p.is_file() {
+        if p.is_file() && is_java_21_or_newer(&p) {
             return Some(p);
         }
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for part in std::env::split_paths(&path_var) {
             let p = part.join(exe);
-            if p.is_file() {
+            if p.is_file() && is_java_21_or_newer(&p) {
                 return Some(p);
             }
         }
@@ -455,6 +489,8 @@ fn platform_proma_asset_name() -> Option<&'static str> {
         Some("proma-engines-windows-x86_64.exe")
     } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         Some("proma-engines-linux-x86_64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("proma-engines-linux-aarch64")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("proma-engines-macos-aarch64")
     } else {
@@ -476,9 +512,20 @@ fn find_proma_engines_bin(dir: &Path) -> Option<PathBuf> {
             "proma-engines.exe",
             "projektmanga-anime-engine.exe",
         ]
-    } else {
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        &[
+            "proma-engines-linux-aarch64",
+            "proma-engines",
+            "projektmanga-anime-engine",
+        ]
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         &[
             "proma-engines-linux-x86_64",
+            "proma-engines",
+            "projektmanga-anime-engine",
+        ]
+    } else {
+        &[
             "proma-engines-macos-aarch64",
             "proma-engines",
             "projektmanga-anime-engine",
@@ -2341,7 +2388,8 @@ impl EngineManager {
         {
             return false;
         }
-        find_proma_engines_bin(&self.anime_dir()).is_some()
+        env_var_pair("PROMA_ENGINES_URL", "ANIME_ENGINE_URL").is_some()
+            || find_proma_engines_bin(&self.anime_dir()).is_some()
             || find_anime_jars(&self.anime_dir()).is_some()
             || self.anime_dir().join("data").join("engine.db").is_file()
     }
@@ -2933,7 +2981,7 @@ impl EngineManager {
         let version = jar_info
             .as_ref()
             .map(|(_, _, ver, _)| ver.clone())
-            .or_else(|| rust_bin.as_ref().map(|_| "0.4.1".to_string()));
+            .or_else(|| rust_bin.as_ref().map(|_| "0.4.2".to_string()));
         let runtime = if rust_bin.is_some() {
             Some("rust-proma-engines".to_string())
         } else {
@@ -3023,21 +3071,7 @@ impl EngineManager {
             (configured_provider, configured_url, configured_fallback)
         };
 
-        let mut cmd = if let Some(ref bin) = rust_bin {
-            let mut c = Command::new(bin);
-            if let Some(java) = self.resolve_java(&dir, &self.suwayomi_dir()) {
-                c.env("PROMA_ENGINES_JAVA_BIN", &java)
-                    .env("ANIME_ENGINE_JAVA_BIN", &java);
-            }
-            if let Some((ref engine_jar, Some(ref libs_jar), _, _)) = jar_info {
-                c.env("PROMA_ENGINES_WORKER_JAR", engine_jar)
-                    .env("ANIME_ENGINE_WORKER_JAR", engine_jar)
-                    .env("PROMA_ENGINES_LIBS_JAR", libs_jar)
-                    .env("ANIME_ENGINE_LIBS_JAR", libs_jar);
-            }
-            c
-        } else {
-            let (engine_jar, libs_jar, _, _) = jar_info.unwrap();
+        let build_jvm_cmd = |engine_jar: &Path, libs_jar: &Option<PathBuf>| -> Result<Command, String> {
             let java = self
                 .resolve_java(&dir, &self.suwayomi_dir())
                 .ok_or("Java 21 runtime not found. Reinstall ProMa-Engines to download Java 21.")?;
@@ -3057,82 +3091,151 @@ impl EngineManager {
                 let cp = format!("{}{sep}{}", engine_jar.display(), libs.display());
                 c.args(["-cp", &cp, "engine.MainKt"]);
             } else {
-                c.arg("-jar").arg(&engine_jar);
+                c.arg("-jar").arg(engine_jar);
             }
-            c
+            Ok(c)
         };
-        cmd.current_dir(&dir)
-            .env("PROMA_ENGINES_TOKEN", &token)
-            .env("ANIME_ENGINE_TOKEN", &token)
-            .env("PROMA_ENGINES_DATA", &data_root)
-            .env("ANIME_ENGINE_DATA", &data_root)
-            .env("PROMA_ENGINES_PORT", "0")
-            .env("ANIME_ENGINE_PORT", "0")
-            .env("PROMA_ENGINES_SOLVER_PROVIDER", &solver_provider)
-            .env("PROMA_ENGINES_SOLVER_TIMEOUT_SECS", solver_timeout.to_string())
-            .env(
-                "PROMA_ENGINES_SOLVER_AS_FALLBACK",
-                if solver_fallback { "true" } else { "false" },
-            )
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-        if let Some(ref url) = solver_url {
-            cmd.env("PROMA_ENGINES_SOLVER_URL", url);
-        } else {
-            cmd.env_remove("PROMA_ENGINES_SOLVER_URL");
+
+        let configure_cmd = |cmd: &mut Command| {
+            cmd.current_dir(&dir)
+                .env("PROMA_ENGINES_TOKEN", &token)
+                .env("ANIME_ENGINE_TOKEN", &token)
+                .env("PROMA_ENGINES_DATA", &data_root)
+                .env("ANIME_ENGINE_DATA", &data_root)
+                .env("PROMA_ENGINES_PORT", "0")
+                .env("ANIME_ENGINE_PORT", "0")
+                .env("PROMA_ENGINES_SOLVER_PROVIDER", &solver_provider)
+                .env("PROMA_ENGINES_SOLVER_TIMEOUT_SECS", solver_timeout.to_string())
+                .env(
+                    "PROMA_ENGINES_SOLVER_AS_FALLBACK",
+                    if solver_fallback { "true" } else { "false" },
+                )
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            if let Some(ref url) = solver_url {
+                cmd.env("PROMA_ENGINES_SOLVER_URL", url);
+            } else {
+                cmd.env_remove("PROMA_ENGINES_SOLVER_URL");
+            }
+            #[cfg(windows)]
+            {
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
+        };
+
+        let mut candidates: Vec<Command> = Vec::new();
+        if let Some(ref bin) = rust_bin {
+            let mut c = Command::new(bin);
+            if let Some(java) = self.resolve_java(&dir, &self.suwayomi_dir()) {
+                c.env("PROMA_ENGINES_JAVA_BIN", &java)
+                    .env("ANIME_ENGINE_JAVA_BIN", &java);
+            }
+            if let Some((ref engine_jar, Some(ref libs_jar), _, _)) = jar_info {
+                c.env("PROMA_ENGINES_WORKER_JAR", engine_jar)
+                    .env("ANIME_ENGINE_WORKER_JAR", engine_jar)
+                    .env("PROMA_ENGINES_LIBS_JAR", libs_jar)
+                    .env("ANIME_ENGINE_LIBS_JAR", libs_jar);
+            }
+            configure_cmd(&mut c);
+            candidates.push(c);
         }
-        #[cfg(windows)]
-        {
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+        if let Some((ref engine_jar, ref libs_jar, _, _)) = jar_info {
+            match build_jvm_cmd(engine_jar, libs_jar) {
+                Ok(mut c) => {
+                    configure_cmd(&mut c);
+                    candidates.push(c);
+                }
+                Err(err) if candidates.is_empty() => return Err(err),
+                Err(_) => {}
+            }
+        }
+        if candidates.is_empty() {
+            return Err("ProMa-Engines is not installed yet.".to_string());
         }
 
-        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<u16>();
-        let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
-
-        {
-            let mut g = self.anime.lock().await;
-            if !g.is_current_start(startup) {
-                return Err("Anime engine startup was stopped.".to_string());
-            }
-            let mut child = cmd
-                .spawn()
-                .map_err(|e| format!("Failed to start ProMa-Engines: {e}"))?;
-            if let Some(pid) = child.id() {
-                let _ = std::fs::write(dir.join("anime-engine.pid"), pid.to_string());
-            }
-            if let Some(stdout) = child.stdout.take() {
-                drain_engine_lines(stdout, self.anime.clone(), startup.clone(), Some(ready_tx.clone()));
-            }
-            if let Some(stderr) = child.stderr.take() {
-                drain_engine_lines(stderr, self.anime.clone(), startup.clone(), Some(ready_tx.clone()));
-            }
-            g.child = Some(child);
-            g.live_token = Some(token.clone());
-        }
         drop(process_guard);
-
-        let port = tokio::select! {
-            result = tokio::time::timeout(Duration::from_secs(60), ready_rx) => {
-                match result {
-                    Ok(Ok(port)) => port,
-                    _ => {
-                        let tail = self.anime.lock().await.last_lines.back().cloned().unwrap_or_default();
-                        return Err(if tail.is_empty() {
-                            "The anime engine took too long to start".to_string()
-                        } else {
-                            format!("Anime engine failed to start: {tail}")
-                        });
+        let mut last_err = String::new();
+        let total_candidates = candidates.len();
+        for (idx, mut cmd) in candidates.into_iter().enumerate() {
+            let _attempt_guard = gate.lock().await;
+            let (ready_tx, ready_rx) = tokio::sync::oneshot::channel::<u16>();
+            let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
+            {
+                let mut g = self.anime.lock().await;
+                if !g.is_current_start(startup) {
+                    return Err("Anime engine startup was stopped.".to_string());
+                }
+                match cmd.spawn() {
+                    Ok(mut child) => {
+                        if let Some(pid) = child.id() {
+                            let _ = std::fs::write(dir.join("anime-engine.pid"), pid.to_string());
+                        }
+                        if let Some(stdout) = child.stdout.take() {
+                            drain_engine_lines(
+                                stdout,
+                                self.anime.clone(),
+                                startup.clone(),
+                                Some(ready_tx.clone()),
+                            );
+                        }
+                        if let Some(stderr) = child.stderr.take() {
+                            drain_engine_lines(
+                                stderr,
+                                self.anime.clone(),
+                                startup.clone(),
+                                Some(ready_tx.clone()),
+                            );
+                        }
+                        g.child = Some(child);
+                        g.live_token = Some(token.clone());
+                    }
+                    Err(e) => {
+                        last_err = format!("Failed to start ProMa-Engines: {e}");
+                        if idx + 1 < total_candidates {
+                            continue;
+                        }
+                        return Err(last_err);
                     }
                 }
             }
-            error = watch_starting_child(&self.anime, startup) => return Err(error),
-            result = wait_start(startup.subscribe()) => {
-                return result.and(Err("Anime engine startup was stopped.".to_string()));
+            drop(_attempt_guard);
+
+            let outcome: Result<u16, String> = tokio::select! {
+                result = tokio::time::timeout(Duration::from_secs(60), ready_rx) => {
+                    match result {
+                        Ok(Ok(port)) => Ok(port),
+                        _ => {
+                            let tail = self.anime.lock().await.last_lines.back().cloned().unwrap_or_default();
+                            Err(if tail.is_empty() {
+                                "The anime engine took too long to start".to_string()
+                            } else {
+                                format!("Anime engine failed to start: {tail}")
+                            })
+                        }
+                    }
+                }
+                error = watch_starting_child(&self.anime, startup) => Err(error),
+                result = wait_start(startup.subscribe()) => {
+                    return result.and(Err("Anime engine startup was stopped.".to_string()));
+                }
+            };
+
+            match outcome {
+                Ok(port) => return Ok((format!("http://127.0.0.1:{port}"), Some(token))),
+                Err(err) => {
+                    let prev_child = self.anime.lock().await.child.take();
+                    stop_engine_child(prev_child).await;
+                    last_err = err;
+                    if idx + 1 < total_candidates {
+                        // Native binary failed (e.g., incompatible Linux glibc); retry with JVM host fallback.
+                        continue;
+                    }
+                }
             }
-        };
-        Ok((format!("http://127.0.0.1:{port}"), Some(token)))
+        }
+        Err(last_err)
     }
 
     pub async fn install_anime_engine(&self) -> Result<Value, String> {
@@ -4214,6 +4317,7 @@ impl EngineManager {
                                     "isNSFW": s.get("nsfw").and_then(|v| v.as_bool()).unwrap_or(false),
                                     "provider": "suwayomi",
                                     "kind": "manga",
+                                    "pkg": s.get("pkg").and_then(|v| v.as_str()).unwrap_or(""),
                                     "supportsLatest": s.get("supportsLatest").and_then(|v| v.as_bool()).unwrap_or(true),
                                 }))
                             })
@@ -5564,6 +5668,68 @@ mod suwayomi_endpoint_tests {
         });
         assert!(mgr.list_suwayomi_sources().await.is_empty());
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_java_major_version_accepts_21_plus_and_rejects_older_jvms() {
+        assert_eq!(
+            parse_java_major_version("openjdk version \"21.0.5\" 2024-10-15 LTS\nOpenJDK Runtime Environment"),
+            Some(21)
+        );
+        assert_eq!(
+            parse_java_major_version("java version \"17.0.12\" 2024-07-16 LTS"),
+            Some(17)
+        );
+        assert_eq!(
+            parse_java_major_version("openjdk version \"1.8.0_412\""),
+            Some(1)
+        );
+        assert_eq!(parse_java_major_version("no version here"), None);
+    }
+
+    #[tokio::test]
+    async fn live_proma_manga_sources_preserve_pkg_for_icon_enrichment() {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new().route(
+            "/manga/sources",
+            get(|| async {
+                Json(json!([{
+                    "id": "5555",
+                    "name": "Comix",
+                    "lang": "en",
+                    "baseUrl": "https://comix.example",
+                    "supportsLatest": true,
+                    "pkg": "eu.kanade.tachiyomi.extension.en.comix",
+                    "nsfw": false
+                }]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let root = std::env::temp_dir().join(format!("pm-proma-pkg-{}", crate::db::new_id()));
+        std::fs::create_dir_all(root.join("anime-engine").join("data")).unwrap();
+        std::fs::write(root.join("anime-engine").join("data").join("engine.db"), b"fake").unwrap();
+
+        let mgr = EngineManager::new(root.clone(), reqwest::Client::new());
+        {
+            let mut anime = mgr.anime.lock().await;
+            anime.state = "running".to_string();
+            anime.live_url = Some(format!("http://{addr}"));
+            anime.live_token = Some("test-token".to_string());
+        }
+
+        let sources = mgr.list_suwayomi_sources().await;
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0]["id"], "suwayomi-5555");
+        assert_eq!(sources[0]["pkg"], "eu.kanade.tachiyomi.extension.en.comix");
+
+        handle.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 }
