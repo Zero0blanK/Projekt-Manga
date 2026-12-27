@@ -2905,7 +2905,7 @@ dependencies = [
 name = "pm-sandbox"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "md-5",
  "rquickjs",
  "serde",
@@ -2921,7 +2921,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bcrypt",
  "chrono",
  "futures-util",
@@ -3037,7 +3037,7 @@ dependencies = [
 name = "projekt-manga-tauri"
 version = "2.1.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "chrono",
  "dirs 6.0.0",
  "futures-util",
