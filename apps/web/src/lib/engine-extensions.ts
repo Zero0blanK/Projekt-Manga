@@ -1,7 +1,7 @@
 'use client';
 
 import { withUnsignedConsent } from './extension-install-consent';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ApiError,
@@ -118,6 +118,7 @@ export function matchesEngineFilters(
  */
 export function useEngineExtensionActions() {
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const activePkgs = useRef(new Set<string>());
 
   /** Re-reads the engine's extension list. Throws on failure, for the caller to report. */
   const refresh = async () => {
@@ -129,6 +130,8 @@ export function useEngineExtensionActions() {
     action: 'install' | 'update' | 'uninstall',
     confirmUnsigned?: () => boolean | Promise<boolean>,
   ) => {
+    if (activePkgs.current.has(extension.pkg_name)) return;
+    activePkgs.current.add(extension.pkg_name);
     setBusy((current) => new Set(current).add(extension.pkg_name));
     try {
       const next = await withUnsignedConsent(
@@ -153,6 +156,7 @@ export function useEngineExtensionActions() {
     } catch (error) {
       toast({ description: engineErrorText(error, `Couldn't change ${extension.name}.`) });
     } finally {
+      activePkgs.current.delete(extension.pkg_name);
       setBusy((current) => {
         const next = new Set(current);
         next.delete(extension.pkg_name);

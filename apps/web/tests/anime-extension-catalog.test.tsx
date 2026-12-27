@@ -86,6 +86,43 @@ describe('anime extensions in Discover', () => {
     expect(api.startAnimeEngine).toHaveBeenCalled();
   });
 
+  it('updates only the clicked source without disabling or updating other outdated sources', async () => {
+    let resolveA!: (value: unknown) => void;
+    api.getAnimeExtensions.mockResolvedValue({
+      engine: true,
+      available: [
+        item('a.b.sourcea', 'Source A', '16.11'),
+        item('a.b.sourceb', 'Source B', '16.11'),
+      ],
+    });
+    api.installAnimeExtension.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveA = resolve;
+        }),
+    );
+    render(<ExtensionCatalog kind="anime" />);
+
+    const updateA = (await screen.findByRole('button', {
+      name: 'Update Source A to v16.12',
+    })) as HTMLButtonElement;
+    const updateB = screen.getByRole('button', {
+      name: 'Update Source B to v16.12',
+    }) as HTMLButtonElement;
+
+    await userEvent.click(updateA);
+
+    expect(api.installAnimeExtension).toHaveBeenCalledTimes(1);
+    expect(api.installAnimeExtension).toHaveBeenCalledWith('repo-a', 'a.b.sourcea');
+    expect(updateA.disabled).toBe(true);
+    expect(updateA.textContent).toContain('Updating…');
+    expect(updateB.disabled).toBe(false);
+    expect(updateB.textContent).toContain('Update');
+    expect(updateB.textContent).not.toContain('Updating…');
+
+    resolveA({});
+  });
+
   it('points to Settings when there is no anime repository', async () => {
     api.getAnimeExtensions.mockResolvedValue({ engine: true, available: [] });
     render(<ExtensionCatalog kind="anime" />);

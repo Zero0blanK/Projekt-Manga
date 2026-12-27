@@ -45,6 +45,41 @@ describe('the unsigned repository warning', () => {
     expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
+  it('queues concurrent unsigned prompts in FIFO order instead of cancelling the first', async () => {
+    const user = userEvent.setup();
+    const results: string[] = [];
+    function MultiHarness() {
+      const { confirmUnsigned, dialog } = useUnsignedInstallConfirm();
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              void confirmUnsigned({ name: 'Source A', kind: 'apk' }).then((ok) =>
+                results.push(`A:${ok}`),
+              );
+              void confirmUnsigned({ name: 'Source B', kind: 'apk' }).then((ok) =>
+                results.push(`B:${ok}`),
+              );
+            }}
+          >
+            Queue two
+          </button>
+          {dialog}
+        </>
+      );
+    }
+
+    render(<MultiHarness />);
+    await user.click(screen.getByRole('button', { name: 'Queue two' }));
+    expect(await screen.findByText(/Source A/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Install anyway' }));
+
+    expect(await screen.findByText(/Source B/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(results).toEqual(['A:true', 'B:false']);
+  });
+
   it('keeps asking when the box is ticked but the install cancelled', async () => {
     const user = userEvent.setup();
     const answers: boolean[] = [];

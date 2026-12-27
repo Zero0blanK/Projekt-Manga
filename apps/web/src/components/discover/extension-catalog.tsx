@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -117,7 +117,8 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
   const filters = controls?.filters ?? localFilters;
   const onFiltersChange = controls?.onFiltersChange ?? setLocalFilters;
   const name = controls?.name ?? '';
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
+  const activeKeys = useRef(new Set<string>());
 
   const offered = useMemo(
     () => (list.data?.available ?? []).filter((item) => !privacy.hideAdult || !item.nsfw),
@@ -190,8 +191,13 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     privacy.hideAdult ? '1' : '0',
   ].join('|');
 
-  const act = async (item: AvailableAnimeExtension, remove: boolean) => {
-    setBusy(item.pkg);
+  const rowKeyOf = (item: AvailableAnimeExtension) => `${item.repository_id}:${item.pkg}`;
+
+  const act = async (item: AvailableAnimeExtension, remove: boolean, outdated = false) => {
+    const key = rowKeyOf(item);
+    if (activeKeys.current.has(key)) return;
+    activeKeys.current.add(key);
+    setBusyKeys((current) => new Set(current).add(key));
     try {
       if (remove) await removeAnimeExtension(item.pkg);
       else {
@@ -203,15 +209,23 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
           () => confirmUnsigned({ name: item.name, kind: 'apk' }),
         );
       }
-      toast({ title: `${item.name} ${remove ? 'removed' : 'installed'}` });
-    } catch (error) {
-      reportError(error, `Couldn't ${remove ? 'remove' : 'install'} ${item.name}.`);
-    } finally {
-      setBusy(null);
+      toast({ title: `${item.name} ${remove ? 'removed' : outdated ? 'updated' : 'installed'}` });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
         queryClient.invalidateQueries({ queryKey: queryKeys.sources }),
       ]);
+    } catch (error) {
+      reportError(
+        error,
+        `Couldn't ${remove ? 'remove' : outdated ? 'update' : 'install'} ${item.name}.`,
+      );
+    } finally {
+      activeKeys.current.delete(key);
+      setBusyKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
     }
   };
 
@@ -257,12 +271,13 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
   const isFiltered = Boolean(needle || filters.language || filters.origin || filters.rating);
 
   const renderAnimeRow = (item: AvailableAnimeExtension) => {
+    const key = rowKeyOf(item);
     const outdated = item.installed_version !== null && item.installed_version !== item.version;
-    const rowBusy = busy === item.pkg;
-    const rowDisabled = busy !== null || !engineRunning;
+    const rowBusy = busyKeys.has(key);
+    const rowDisabled = rowBusy || !engineRunning;
     return (
       <ExtensionCard
-        key={item.pkg}
+        key={key}
         headingLevel="h5"
         name={item.name}
         iconUrl={item.icon_url ? buildImageProxyUrl(item.icon_url) : null}
@@ -273,11 +288,17 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
         primaryAction={
           !item.installed_version || outdated
             ? {
-                label: outdated ? 'Update' : 'Install',
+                label: rowBusy
+                  ? outdated
+                    ? 'Updating…'
+                    : 'Installing…'
+                  : outdated
+                    ? 'Update'
+                    : 'Install',
                 ariaLabel: outdated
                   ? `Update ${item.name} to v${item.version}`
                   : `Install ${item.name}`,
-                onClick: () => void act(item, false),
+                onClick: () => void act(item, false, outdated),
                 disabled: rowDisabled,
                 busy: rowBusy,
                 tone: outdated ? 'amber' : 'primary',
