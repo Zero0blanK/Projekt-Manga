@@ -69,7 +69,6 @@ export function SourceReaderClient({
     effectiveLayout,
     readingDirection,
     immersiveMode: immersiveSetting,
-    hideChromeOnScroll,
     pagePrefetchAhead,
     offsetFirstPage,
     showPageNumber,
@@ -97,7 +96,6 @@ export function SourceReaderClient({
     interaction: chromeInteraction,
   } = useReaderChrome({
     immersive,
-    hideChromeOnScroll,
     longStrip: effectiveLayout === 'Long strip',
   });
   const chromeHidden = immersive && !chromeShown;
@@ -383,9 +381,7 @@ export function SourceReaderClient({
           className={
             immersive
               ? `${chromeWrap} top-0 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl`
-              : chromeShown
-                ? 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
-                : 'hidden'
+              : 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
           }
         >
           <ExitReaderButton
@@ -590,9 +586,7 @@ export function SourceReaderClient({
           {...chromeInteraction}
           inert={chromeHidden}
           aria-hidden={chromeHidden || undefined}
-          className={
-            immersive ? `${chromeWrap} bottom-0` : chromeShown ? 'relative z-30 shrink-0' : 'hidden'
-          }
+          className={immersive ? `${chromeWrap} bottom-0` : 'relative z-30 shrink-0'}
         >
           <ReaderProgressBar
             page={page}

@@ -221,6 +221,7 @@ export function LongStripViewer({
   const onVisiblePageUrlRef = useLatest(onVisiblePageUrl);
 
   const lastReported = useRef<string | null>(null);
+  const lastMatchedKey = useRef<string | null>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -232,10 +233,33 @@ export function LongStripViewer({
         if (height > 0) chapterHeights.current.set(chapterNum, height);
       }
     };
+    measureMountedChapters();
+
+    // Observe chapter container size changes (e.g. images finishing decode) instead of
+    // forcing offsetHeight layout queries on every scroll frame.
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const target = entry.target as HTMLElement;
+          if (target.dataset.virtualizedChapter) continue;
+          const chapterNum = Number(target.dataset.chapterNum);
+          const height = entry.contentRect.height || target.offsetHeight;
+          if (Number.isFinite(chapterNum) && height > 0) {
+            chapterHeights.current.set(chapterNum, height);
+          }
+        }
+      });
+      for (const [chapterNum, node] of chapterEls.current) {
+        if (node.dataset.virtualizedChapter) continue;
+        node.dataset.chapterNum = String(chapterNum);
+        resizeObserver.observe(node);
+      }
+    }
+
     const report = () => {
       frame = 0;
       if (pendingInitialJump.current) return;
-      measureMountedChapters();
       const box = el.getBoundingClientRect();
       const lineY = box.top + el.clientHeight * READING_LINE;
       for (const [chapterNum, node] of chapterEls.current) {
@@ -246,8 +270,23 @@ export function LongStripViewer({
           return;
         }
       }
-      const key = pageAtLine(pageEls.current, lineY);
+      // Fast O(1) path: on 95%+ of scroll frames the reading line is still on the same page.
+      let key: string | null = null;
+      const prevKey = lastMatchedKey.current;
+      if (prevKey) {
+        const prevEl = pageEls.current.get(prevKey);
+        if (prevEl) {
+          const r = prevEl.getBoundingClientRect();
+          if (r.top <= lineY && r.bottom > lineY) {
+            key = prevKey;
+          }
+        }
+      }
+      if (!key) {
+        key = pageAtLine(pageEls.current, lineY);
+      }
       if (!key) return;
+      lastMatchedKey.current = key;
       const [chapterStr, pageStr] = key.split(':');
       const visibleChapter = Number(chapterStr);
       const visiblePage = Number(pageStr);
@@ -264,13 +303,18 @@ export function LongStripViewer({
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(report);
     };
+    const onResize = () => {
+      measureMountedChapters();
+      schedule();
+    };
     scheduleReport.current = schedule;
     schedule();
     el.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
+      resizeObserver?.disconnect();
       el.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', onResize);
       if (frame) cancelAnimationFrame(frame);
     };
   }, [loadedChapters, pagesByChapter, onVisiblePageUrlRef]);
@@ -371,7 +415,7 @@ export function LongStripViewer({
   });
 
   return (
-    <div ref={scrollRef} className="flex-1 overflow-y-auto">
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto">
       <div
         ref={contentRef}
         className="mx-auto flex flex-col"

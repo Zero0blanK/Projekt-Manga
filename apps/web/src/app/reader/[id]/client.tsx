@@ -96,7 +96,6 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     tapActions,
     autoAdvance,
     zoomBehavior,
-    hideChromeOnScroll,
     scrollSpeed,
     autoScroll: autoScrollOnOpen,
     autoScrollPixelsPerSecond,
@@ -305,7 +304,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     interaction: chromeInteraction,
     onScrollDirection,
     toggle: toggleChrome,
-  } = useReaderChrome({ immersive, longStrip, hideChromeOnScroll });
+  } = useReaderChrome({ immersive, longStrip });
 
   const progressRecord = chapterByNumber.get(chapter);
   const canSave = !incognito && !!progressRecord && knownTotal > 0 && !!imageReady;
@@ -607,7 +606,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
           {...chromeInteraction}
           inert={chromeHidden}
           aria-hidden={chromeHidden || undefined}
-          className={immersive ? `${chromeWrap} top-0` : chromeShown ? 'relative z-30' : 'hidden'}
+          className={immersive ? `${chromeWrap} top-0` : 'relative z-30 shrink-0'}
         >
           <ReaderHeader
             manga={manga}
@@ -797,7 +796,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
           {...chromeInteraction}
           inert={chromeHidden}
           aria-hidden={chromeHidden || undefined}
-          className={immersive ? `${chromeWrap} bottom-0` : 'relative z-30'}
+          className={immersive ? `${chromeWrap} bottom-0` : 'relative z-30 shrink-0'}
         >
           <ReaderProgressBar page={page} totalPages={totalPages} onSeek={goToPage} />
         </div>

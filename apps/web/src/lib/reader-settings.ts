@@ -237,7 +237,6 @@ export function useReaderSettings(sourceId?: string, mangaId?: string) {
   const tapCenter = useSetting('readerTapCenter', 'Controls') as string;
   const tapRight = useSetting('readerTapRight', 'Opposite') as string;
   const autoAdvance = useSetting('readerAutoAdvance', true) as boolean;
-  const hideChromeOnScroll = useSetting('readerHideChromeOnScroll', true) as boolean;
   const scrollSpeedSetting = useSetting('readerScrollSpeed', DEFAULT_SCROLL_SPEED);
   const autoScroll = useSetting('readerAutoScroll', false) as boolean;
   const autoScrollSpeed = useNumberSetting('readerAutoScrollSpeed', DEFAULT_AUTO_SCROLL_SPEED);
@@ -279,10 +278,6 @@ export function useReaderSettings(sourceId?: string, mangaId?: string) {
     /** Render with ReaderTintOverlay. */
     tint: override?.tint ?? globalTint,
     tintStrength: override?.tintStrength ?? globalTintStrength,
-    /** Settings > Reader > Hide controls while scrolling down. On by default: the reader
-     * chrome covers the top and bottom of the page, and scrolling down is the one gesture
-     * that unambiguously means "I am reading, not navigating". */
-    hideChromeOnScroll,
     scrollSpeed: resolveScrollSpeed(scrollSpeedSetting),
     /** Whether hands-free scrolling starts on its own when a chapter opens. The reader's
      * play/pause control is available either way. */

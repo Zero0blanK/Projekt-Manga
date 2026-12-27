@@ -1,6 +1,7 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { STRIP_CHROME_LINGER_MS, useReaderChrome } from '@/components/reader/use-reader-chrome';
+import { ChromeFields } from '@/components/settings/reader-fields';
 
 const IDLE_MS = 2200;
 const linger = () => act(() => void vi.advanceTimersByTime(STRIP_CHROME_LINGER_MS));
@@ -15,7 +16,7 @@ const pointerAt = (y: number, pointerType = 'mouse') =>
 type Options = Parameters<typeof useReaderChrome>[0];
 const chrome = (options: Partial<Options> = {}) =>
   renderHook((props: Options) => useReaderChrome(props), {
-    initialProps: { immersive: true, longStrip: false, hideChromeOnScroll: true, ...options },
+    initialProps: { immersive: true, longStrip: false, ...options },
   });
 const idle = () => act(() => void vi.advanceTimersByTime(IDLE_MS));
 const fire = (type: string) => act(() => void window.dispatchEvent(new Event(type)));
@@ -24,12 +25,18 @@ const fire = (type: string) => act(() => void window.dispatchEvent(new Event(typ
 const on = (target: Element) => ({ target, currentTarget: target, relatedTarget: null }) as never;
 
 beforeEach(() => vi.useFakeTimers());
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 
 describe('the reader chrome', () => {
-  it('stays up when the reader is not immersive', () => {
-    const { result } = chrome({ immersive: false });
+  it('stays up when the reader is not immersive, even when idle, scrolling down, or toggling', () => {
+    const { result } = chrome({ immersive: false, longStrip: true });
     idle();
+    linger();
+    act(() => result.current.onScrollDirection('down'));
+    act(() => result.current.toggle());
     expect(result.current.shown).toBe(true);
   });
 
@@ -44,11 +51,18 @@ describe('the reader chrome', () => {
     expect(result.current.shown).toBe(false);
   });
 
-  it('comes back for good when immersive is turned off', () => {
-    const { result, rerender } = chrome();
+  it('comes back for good and cancels any pending hide timer when immersive is turned off', () => {
+    const { result, rerender } = chrome({ immersive: true, longStrip: true });
+    // Start a pending linger timer while immersive is on.
+    pointerAt(10);
+    pointerAt(window.innerHeight / 2);
+
+    // Turn immersive off before the timer expires, then advance past the linger delay and scroll.
+    rerender({ immersive: false, longStrip: true });
+    expect(result.current.shown).toBe(true);
+    linger();
     idle();
-    expect(result.current.shown).toBe(false);
-    rerender({ immersive: false, longStrip: false, hideChromeOnScroll: true });
+    act(() => result.current.onScrollDirection('down'));
     expect(result.current.shown).toBe(true);
   });
 
@@ -134,7 +148,7 @@ describe('the reader chrome', () => {
     expect(overButton.result.current.shown).toBe(true);
   });
 
-  it('hides on scrolling down and does not come back on scrolling up', () => {
+  it('hides on scrolling down while immersive and does not come back on scrolling up', () => {
     const { result } = chrome({ longStrip: true });
     act(() => result.current.onScrollDirection('down'));
     expect(result.current.shown).toBe(false);
@@ -163,18 +177,18 @@ describe('the reader chrome', () => {
     expect(result.current.shown).toBe(false);
   });
 
-  it('leaves scrolling alone when hide-on-scroll is off', () => {
-    const { result } = chrome({ longStrip: true, hideChromeOnScroll: false });
-    act(() => result.current.onScrollDirection('down'));
-    expect(result.current.shown).toBe(true);
-  });
-
-  it('toggles from the tap zone', () => {
+  it('toggles from the tap zone while immersive', () => {
     const { result } = chrome();
     idle();
     act(() => result.current.toggle());
     expect(result.current.shown).toBe(true);
     act(() => result.current.toggle());
     expect(result.current.shown).toBe(false);
+  });
+
+  it('folds auto-hide into Immersive mode without a separate scroll-hide toggle in settings', () => {
+    render(<ChromeFields />);
+    expect(screen.getByText('Immersive mode')).toBeTruthy();
+    expect(screen.queryByText(/Hide controls when scrolling down/i)).toBeNull();
   });
 });

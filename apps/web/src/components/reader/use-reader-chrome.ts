@@ -11,11 +11,9 @@ export const STRIP_BOTTOM_EDGE_PX = 80;
 export function useReaderChrome({
   immersive,
   longStrip,
-  hideChromeOnScroll,
 }: {
   immersive: boolean;
   longStrip: boolean;
-  hideChromeOnScroll: boolean;
 }) {
   const [chromeShown, setChromeShown] = useState(true);
   // Prevents scroll-triggered mousemove/touchstart from immediately revealing chrome after hiding on scroll down.
@@ -70,36 +68,43 @@ export function useReaderChrome({
   const longStripRef = useRef(longStrip);
   longStripRef.current = longStrip;
 
+  const clearHideTimer = useCallback(() => {
+    if (hideTimer.current) {
+      clearTimeout(hideTimer.current);
+      hideTimer.current = null;
+    }
+  }, []);
+
   const revealChrome = useCallback(() => {
     setChromeShown(true);
-    if (hideTimer.current) clearTimeout(hideTimer.current);
+    clearHideTimer();
     if (!immersiveRef.current) return;
     hideTimer.current = setTimeout(
       () => {
         hideTimer.current = null;
-        if (chromeEngaged.current) return;
+        if (!immersiveRef.current || chromeEngaged.current) return;
         setChromeShown(false);
       },
       longStripRef.current ? STRIP_CHROME_LINGER_MS : CHROME_IDLE_MS,
     );
-  }, []);
+  }, [clearHideTimer]);
 
   const holdChrome = useCallback(() => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
-    hideTimer.current = null;
+    clearHideTimer();
     setChromeShown(true);
-  }, []);
+  }, [clearHideTimer]);
 
   const hideChrome = useCallback(() => {
-    if (hideTimer.current) clearTimeout(hideTimer.current);
+    clearHideTimer();
+    if (!immersiveRef.current) return;
     setChromeShown(false);
-  }, []);
+  }, [clearHideTimer]);
 
-  useEffect(() => () => void (hideTimer.current && clearTimeout(hideTimer.current)), []);
+  useEffect(() => clearHideTimer, [clearHideTimer]);
 
   const onScrollDirection = useCallback(
     (direction: 'up' | 'down') => {
-      if (!hideChromeOnScroll) return;
+      if (!immersiveRef.current) return;
       if (direction === 'up') {
         scrolledAway.current = false;
         return;
@@ -109,11 +114,13 @@ export function useReaderChrome({
       scrolledAway.current = true;
       hideChrome();
     },
-    [hideChromeOnScroll, hideChrome],
+    [hideChrome],
   );
 
   useEffect(() => {
     if (!immersive) {
+      clearHideTimer();
+      scrolledAway.current = false;
       setChromeShown(true);
       return;
     }
@@ -124,7 +131,10 @@ export function useReaderChrome({
     revealChrome();
     if (!longStrip) {
       window.addEventListener('keydown', reveal);
-      return () => window.removeEventListener('keydown', reveal);
+      return () => {
+        clearHideTimer();
+        window.removeEventListener('keydown', reveal);
+      };
     }
 
     const onKey = (event: KeyboardEvent) => {
@@ -148,15 +158,20 @@ export function useReaderChrome({
     window.addEventListener('keydown', onKey);
     window.addEventListener('pointermove', onPointer);
     return () => {
+      clearHideTimer();
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('pointermove', onPointer);
     };
-  }, [immersive, longStrip, revealChrome, holdChrome]);
+  }, [immersive, longStrip, revealChrome, holdChrome, clearHideTimer]);
 
-  const toggle = useCallback(() => setChromeShown((value) => !value), []);
+  const toggle = useCallback(() => {
+    if (!immersiveRef.current) return;
+    clearHideTimer();
+    setChromeShown((value) => !value);
+  }, [clearHideTimer]);
 
   return {
-    shown: chromeShown,
+    shown: immersive ? chromeShown : true,
     interaction: chromeInteraction,
     onScrollDirection,
     toggle,
