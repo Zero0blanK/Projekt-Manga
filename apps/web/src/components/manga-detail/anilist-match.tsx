@@ -82,6 +82,7 @@ export function AniListMatchField({
   onChoose: (choice: AniListChoice) => void;
   disabled: boolean;
 }) {
+  const [searchQuery, setSearchQuery] = useState(title);
   const [results, setResults] = useState<AnimeMetadata[] | null>(null);
   const [searching, setSearching] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -93,11 +94,13 @@ export function AniListMatchField({
         (current?.anilistId === effective ? current : null))
       : null;
 
-  const search = async () => {
+  const search = async (override?: string) => {
+    const q = (override ?? searchQuery).trim() || title.trim();
+    if (!q) return;
     setSearching(true);
     setFailed(false);
     try {
-      setResults(await searchTitleMetadata(title, kind));
+      setResults(await searchTitleMetadata(q, kind));
     } catch {
       setFailed(true);
     } finally {
@@ -134,7 +137,12 @@ export function AniListMatchField({
       </div>
 
       <div className="flex flex-wrap gap-1.5">
-        <button type="button" className={button} disabled={disabled || searching} onClick={search}>
+        <button
+          type="button"
+          className={button}
+          disabled={disabled || searching}
+          onClick={() => void search()}
+        >
           {searching ? 'Searching…' : 'Change…'}
         </button>
         {effective !== 0 && (
@@ -156,26 +164,52 @@ export function AniListMatchField({
 
       {failed && <p className="text-xs text-destructive">Couldn’t search AniList — try again.</p>}
       {results && (
-        <ul aria-label="AniList results" className="max-h-60 space-y-1 overflow-y-auto">
-          {results.length === 0 && (
-            <li className="text-xs text-muted-foreground">Nothing found on AniList.</li>
-          )}
-          {results.map((entry) => (
-            <li key={entry.anilistId}>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-pressed={effective === entry.anilistId}
-                onClick={() => onChoose(entry.anilistId)}
-                className={`w-full rounded-lg border p-1.5 text-left transition hover:bg-accent ${
-                  effective === entry.anilistId ? 'border-primary/60' : 'border-transparent'
-                }`}
-              >
-                <EntryRow entry={entry} />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-1.5">
+          <div className="flex gap-1.5">
+            <input
+              aria-label="Search AniList title"
+              className="w-full rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
+              placeholder="Search AniList by title…"
+              value={searchQuery}
+              disabled={disabled}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  void search(searchQuery);
+                }
+              }}
+            />
+            <button
+              type="button"
+              className={button}
+              disabled={disabled || searching || !searchQuery.trim()}
+              onClick={() => void search(searchQuery)}
+            >
+              {searching ? '…' : 'Search'}
+            </button>
+          </div>
+          <ul aria-label="AniList results" className="max-h-60 space-y-1 overflow-y-auto">
+            {results.length === 0 && (
+              <li className="text-xs text-muted-foreground">Nothing found on AniList.</li>
+            )}
+            {results.map((entry) => (
+              <li key={entry.anilistId}>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={effective === entry.anilistId}
+                  onClick={() => onChoose(entry.anilistId)}
+                  className={`w-full rounded-lg border p-1.5 text-left transition hover:bg-accent ${
+                    effective === entry.anilistId ? 'border-primary/60' : 'border-transparent'
+                  }`}
+                >
+                  <EntryRow entry={entry} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <div className="flex gap-1.5">

@@ -7,6 +7,7 @@ import type {
   TitleRelations,
 } from '@projekt-manga/types';
 import { searchFallback } from './titleMetadataFallback.service.js';
+import { buildAniListSearchQueries } from './trackers/anilist.tracker.js';
 import mangaOverrideRepository from '../repositories/mangaOverride.repository.js';
 import trackerLinkRepository from '../repositories/trackerLink.repository.js';
 
@@ -647,9 +648,16 @@ export async function searchTitleMetadata(
   kind: ContentKind,
 ): Promise<AnimeMetadata[]> {
   const cleaned = cleanAnimeSearchTitle(rawTitle);
-  if (!cleaned) return [];
+  const candidates = buildAniListSearchQueries(cleaned || rawTitle);
+  if (candidates.length === 0) return [];
   const type = mediaTypeOf(kind);
-  return (await searchAniList(cleaned, type)).map((media) => mapMedia(media, type));
+  for (const candidate of candidates) {
+    const hits = await searchAniList(candidate, type);
+    if (hits.length > 0) {
+      return hits.map((media) => mapMedia(media, type));
+    }
+  }
+  return [];
 }
 
 const RELATION_NODE_FIELDS = `

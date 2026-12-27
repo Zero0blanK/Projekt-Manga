@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   buildImageProxyUrl,
   getAvailableTrackers,
@@ -186,17 +186,80 @@ function LinkDialogBody({
   const [query, setQuery] = useState(manga.title);
   const [results, setResults] = useState<TrackerSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
+  const [searchedQuery, setSearchedQuery] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const reqSeqRef = useRef(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasAutoSearchedRef = useRef(false);
 
-  const runSearch = () => {
-    const q = query.trim();
-    if (!q || searching) return;
-    setSearching(true);
-    searchTrackerMedia(TRACKER, q, kind)
-      .then(setResults)
-      .catch((error) => toast({ description: errorMessage(error, 'Search failed — try again.') }))
-      .finally(() => setSearching(false));
-  };
+  const executeSearch = useCallback(
+    (rawQuery: string) => {
+      const q = rawQuery.trim();
+      if (!q) {
+        reqSeqRef.current += 1;
+        setSearching(false);
+        setResults([]);
+        setSearchedQuery(null);
+        return;
+      }
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+      const seq = ++reqSeqRef.current;
+      setSearching(true);
+      searchTrackerMedia(TRACKER, q, kind)
+        .then((rows) => {
+          if (reqSeqRef.current !== seq) return;
+          setResults(rows);
+          setSearchedQuery(q);
+        })
+        .catch((error) => {
+          if (reqSeqRef.current !== seq) return;
+          toast({ description: errorMessage(error, 'Search failed — try again.') });
+        })
+        .finally(() => {
+          if (reqSeqRef.current === seq) setSearching(false);
+        });
+    },
+    [TRACKER, kind],
+  );
+
+  // Auto-search immediately when opening an unlinked tracker dialog, and debounce edits.
+  useEffect(() => {
+    if (existingLink) return;
+    const trimmed = query.trim();
+    if (!hasAutoSearchedRef.current) {
+      hasAutoSearchedRef.current = true;
+      if (trimmed) executeSearch(trimmed);
+      return;
+    }
+    if (!trimmed) {
+      executeSearch('');
+      return;
+    }
+    if (trimmed === searchedQuery) return;
+    debounceRef.current = setTimeout(() => {
+      debounceRef.current = null;
+      executeSearch(trimmed);
+    }, 300);
+    return () => {
+      if (debounceRef.current) {
+        clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
+    };
+  }, [existingLink, query, searchedQuery, executeSearch]);
+
+  useEffect(
+    () => () => {
+      reqSeqRef.current += 1;
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    },
+    [],
+  );
+
+  const runSearch = () => executeSearch(query);
 
   const link = (tracker_media_id: string) => {
     setBusyId(tracker_media_id);
@@ -254,7 +317,7 @@ function LinkDialogBody({
         <button
           type="button"
           onClick={runSearch}
-          disabled={searching || !query.trim()}
+          disabled={!query.trim()}
           className="shrink-0 rounded-lg border border-border/60 px-3 py-1.5 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
         >
           {searching ? '…' : 'Search'}
@@ -262,6 +325,9 @@ function LinkDialogBody({
       </div>
 
       <div className="max-h-96 space-y-1 overflow-y-auto">
+        {searching && results.length === 0 && (
+          <p className="px-1 text-xs text-muted-foreground">Searching {TRACKER_LABEL}…</p>
+        )}
         {results.map((result) => (
           <div
             key={result.tracker_media_id}
@@ -298,7 +364,9 @@ function LinkDialogBody({
         ))}
         {!searching && results.length === 0 && (
           <p className="px-1 text-xs text-muted-foreground">
-            Search for a match to link this title.
+            {searchedQuery
+              ? `No matches found on ${TRACKER_LABEL} for "${searchedQuery}".`
+              : 'Search for a match to link this title.'}
           </p>
         )}
       </div>

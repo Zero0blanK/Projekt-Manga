@@ -864,6 +864,72 @@ pub fn disconnect(db_path: &Path, user_id: &str, tracker_raw: &str) -> rusqlite:
     Ok(())
 }
 
+pub(crate) fn anilist_search_fallbacks(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push_unique = |s: &str| {
+        let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+        if collapsed.len() < 2 {
+            return;
+        }
+        if !out.iter().any(|e| e.eq_ignore_ascii_case(&collapsed)) {
+            out.push(collapsed);
+        }
+    };
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return out;
+    }
+    push_unique(trimmed);
+
+    // Normalize smart quotes/dashes and strip bracketed/parenthesized edition tags.
+    let normalized = trimmed
+        .replace(['\u{2018}', '\u{2019}', '\u{2032}'], "'")
+        .replace(['\u{201C}', '\u{201D}'], "\"")
+        .replace(['\u{2013}', '\u{2014}'], " - ");
+    let mut cleaned = String::with_capacity(normalized.len());
+    let mut bracket_depth: usize = 0;
+    let mut paren_depth: usize = 0;
+    for ch in normalized.chars() {
+        match ch {
+            '[' => bracket_depth += 1,
+            ']' => bracket_depth = bracket_depth.saturating_sub(1),
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            _ if bracket_depth == 0 && paren_depth == 0 => cleaned.push(ch),
+            _ => cleaned.push(' '),
+        }
+    }
+    let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !cleaned.is_empty() {
+        push_unique(&cleaned);
+    }
+
+    let base = if cleaned.is_empty() {
+        normalized.as_str()
+    } else {
+        cleaned.as_str()
+    };
+    for sep in [": ", " - ", " | ", " ~ ", " / "] {
+        if let Some((head, _)) = base.split_once(sep) {
+            if head.trim().len() >= 3 {
+                push_unique(head);
+                break;
+            }
+        }
+    }
+
+    let words: Vec<&str> = base.split_whitespace().collect();
+    if words.len() > 5 {
+        let half = ((words.len() + 1) / 2).clamp(3, 6);
+        push_unique(&words[..half].join(" "));
+    }
+    if words.len() > 3 {
+        push_unique(&words[..3].join(" "));
+    }
+    out
+}
+
 pub async fn search_media(
     http: &reqwest::Client,
     tracker_raw: &str,
@@ -885,6 +951,7 @@ pub async fn search_media(
                             id
                             title { romaji english native }
                             coverImage { large }
+                            format
                             status
                             chapters
                             episodes
@@ -895,40 +962,47 @@ pub async fn search_media(
                     }
                 }
             "#;
-            let resp = http
-                .post(ANILIST_ENDPOINT)
-                .json(&json!({ "query": gql, "variables": { "search": query, "type": media_type } }))
-                .send()
-                .await
-                .map_err(|e| format!("AniList search failed: {e}"))?;
-            let data: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
-            let list = data
-                .pointer("/data/Page/media")
-                .and_then(|v| v.as_array())
-                .cloned()
-                .unwrap_or_default();
-            Ok(list
-                .into_iter()
-                .map(|m| {
-                    let title = m
-                        .pointer("/title/english")
-                        .or_else(|| m.pointer("/title/romaji"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("Unknown");
-                    json!({
-                        "tracker_media_id": m.get("id").and_then(|v| v.as_i64()).unwrap_or(0).to_string(),
-                        "title": title,
-                        "cover_image_url": m.pointer("/coverImage/large").and_then(|v| v.as_str()),
-                        "cover_url": m.pointer("/coverImage/large").and_then(|v| v.as_str()),
-                        "status": m.get("status").and_then(|v| v.as_str()),
-                        "total_units": m.get("chapters").or_else(|| m.get("episodes")).and_then(|v| v.as_i64()),
-                        "total_chapters": m.get("chapters").or_else(|| m.get("episodes")).and_then(|v| v.as_i64()),
-                        "start_year": m.pointer("/startDate/year").and_then(|v| v.as_i64()),
-                        "year": m.pointer("/startDate/year").and_then(|v| v.as_i64()),
-                        "url": m.get("siteUrl").and_then(|v| v.as_str()),
-                    })
-                })
-                .collect())
+            let candidates = anilist_search_fallbacks(query);
+            for candidate in candidates {
+                let resp = http
+                    .post(ANILIST_ENDPOINT)
+                    .json(&json!({ "query": gql, "variables": { "search": candidate, "type": media_type } }))
+                    .send()
+                    .await
+                    .map_err(|e| format!("AniList search failed: {e}"))?;
+                let data: Value = resp.json().await.map_err(|e| format!("Invalid JSON: {e}"))?;
+                let list = data
+                    .pointer("/data/Page/media")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if !list.is_empty() {
+                    return Ok(list
+                        .into_iter()
+                        .map(|m| {
+                            let title = m
+                                .pointer("/title/english")
+                                .or_else(|| m.pointer("/title/romaji"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Unknown");
+                            json!({
+                                "tracker_media_id": m.get("id").and_then(|v| v.as_i64()).unwrap_or(0).to_string(),
+                                "title": title,
+                                "cover_image_url": m.pointer("/coverImage/large").and_then(|v| v.as_str()),
+                                "cover_url": m.pointer("/coverImage/large").and_then(|v| v.as_str()),
+                                "format": m.get("format").and_then(|v| v.as_str()),
+                                "status": m.get("status").and_then(|v| v.as_str()),
+                                "total_units": m.get("chapters").or_else(|| m.get("episodes")).and_then(|v| v.as_i64()),
+                                "total_chapters": m.get("chapters").or_else(|| m.get("episodes")).and_then(|v| v.as_i64()),
+                                "start_year": m.pointer("/startDate/year").and_then(|v| v.as_i64()),
+                                "year": m.pointer("/startDate/year").and_then(|v| v.as_i64()),
+                                "url": m.get("siteUrl").and_then(|v| v.as_str()),
+                            })
+                        })
+                        .collect());
+                }
+            }
+            Ok(Vec::new())
         }
         "MYANIMELIST" => {
             let path = if media_type == "ANIME" { "anime" } else { "manga" };

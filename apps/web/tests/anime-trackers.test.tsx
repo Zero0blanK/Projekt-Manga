@@ -152,6 +152,26 @@ describe('TrackerLinkButton anime vs manga support', () => {
     expect(await screen.findByText('Manga · 1989 · Ongoing · 380 chapters')).toBeVisible();
     expect(document.querySelector('img[src="proxy:https://img/berserk.jpg"]')).not.toBeNull();
   });
+
+  it('auto-searches immediately when the AniList link modal opens without requiring input edits', async () => {
+    const user = userEvent.setup();
+    const manga = {
+      id: 'manga-long',
+      title: 'I Was Reincarnated as the 7th Prince (Official Colored) - Season 2',
+      kind: 'manga',
+    } as Manga;
+    render(<TrackerLinkButton manga={manga} />);
+
+    await user.click(await screen.findByRole('button', { name: 'Link to a tracker' }));
+    await waitFor(() =>
+      expect(searchTrackerMedia).toHaveBeenCalledWith(
+        'ANILIST',
+        'I Was Reincarnated as the 7th Prince (Official Colored) - Season 2',
+        'manga',
+      ),
+    );
+    expect(await screen.findByText('Berserk')).toBeVisible();
+  });
 });
 
 describe('TrackersPanel supported-kind pills', () => {
