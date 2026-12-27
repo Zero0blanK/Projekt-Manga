@@ -1,8 +1,10 @@
+import Link from 'next/link';
 import { Star } from 'lucide-react';
 import type { ContentKind } from '@projekt-manga/types';
 import { SourceName } from './source-name';
 import { artistLine, authorLine, formatRelative, groupLine, type Manga } from '@/lib/manga-data';
-import { metaOf } from '@/lib/content-kinds';
+import { kindOf, metaOf } from '@/lib/content-kinds';
+import { sourceNameOfUnmatched } from '@/lib/external-backup/stored-names';
 import { GenrePillList } from '@/components/media';
 
 export function MangaStatusLabel({ status }: { status: Manga['status']; kind?: ContentKind }) {
@@ -24,19 +26,58 @@ export function MangaCredits({ manga }: { manga: Manga }) {
   );
 }
 
+/** Where a title's source badge leads: browsing that source in Discover. */
+export function sourceBrowseHref(source: string, kind?: ContentKind): string {
+  const params = new URLSearchParams({ source });
+  if (kind) params.set('kind', kind);
+  return `/discover/popular?${params}`;
+}
+
+/** Where clicking a title leads: searching that title across all installed sources in Discover. */
+export function discoverSearchHref(title: string, kind?: ContentKind): string {
+  const params = new URLSearchParams({ q: title.trim() });
+  if (kind) params.set('kind', kind);
+  return `/discover?${params}`;
+}
+
+function isBrowsableSource(sourceId: string): boolean {
+  const trimmed = sourceId.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'local') return false;
+  return sourceNameOfUnmatched(trimmed) === null;
+}
+
 /** The source this title was added from — a manga belongs to exactly one source. */
 export function MangaSourceBadges({ manga }: { manga: Manga }) {
   if (!manga.source) return null;
 
+  const badge = (
+    <span
+      className="flex items-center gap-1 rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 font-medium text-foreground transition group-hover:border-primary/50 group-hover:text-primary"
+      style={{ background: manga.accent + '22' }}
+    >
+      <SourceName sourceId={manga.source} />
+    </span>
+  );
+
+  if (!isBrowsableSource(manga.source)) {
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        From
+        {badge}
+      </div>
+    );
+  }
+
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-      From
-      <span
-        className="flex items-center gap-1 rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 font-medium text-foreground"
-        style={{ background: manga.accent + '22' }}
+      <Link
+        href={sourceBrowseHref(manga.source, kindOf(manga))}
+        title="Browse this source in Discover"
+        className="group inline-flex items-center gap-1.5 rounded-full transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <SourceName sourceId={manga.source} />
-      </span>
+        <span>From</span>
+        {badge}
+      </Link>
     </div>
   );
 }

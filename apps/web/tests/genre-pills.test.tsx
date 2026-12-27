@@ -1,8 +1,24 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, render, screen } from '@testing-library/react';
 import type { MangaFilter } from '@projekt-manga/types';
 import { genreFilterValues } from '@/lib/filter-values';
-import { GenrePills, genreHref } from '@/components/manga-detail/manga-info';
+import type { Manga } from '@/lib/manga-data';
+import {
+  GenrePills,
+  MangaSourceBadges,
+  discoverSearchHref,
+  genreHref,
+  sourceBrowseHref,
+} from '@/components/manga-detail/manga-info';
+
+vi.mock('@/lib/library-store', () => ({
+  useSources: () => ({
+    sources: [{ id: 'asura', name: 'Asura Scans' }],
+    loading: false,
+  }),
+}));
+
+afterEach(cleanup);
 
 const filters: MangaFilter[] = [
   {
@@ -47,5 +63,36 @@ describe('genre pills', () => {
     expect(genreHref('asura', 'Slice of Life')).toBe(
       '/discover/popular?source=asura&genre=Slice+of+Life',
     );
+  });
+});
+
+describe('preview links to Discover', () => {
+  const baseManga = {
+    id: 'm1',
+    slug: 'solo-leveling',
+    title: 'Solo Leveling',
+    source: 'asura',
+    kind: 'manga',
+    accent: '#3b82f6',
+  } as Manga;
+
+  it('links From {source} to the source browse page', () => {
+    render(<MangaSourceBadges manga={baseManga} />);
+    const link = screen.getByRole('link', { name: /From\s*Asura Scans/i });
+    expect(link.getAttribute('href')).toBe(sourceBrowseHref('asura', 'manga'));
+    expect(sourceBrowseHref('asura', 'manga')).toBe('/discover/popular?source=asura&kind=manga');
+  });
+
+  it('keeps non-browsable local/imported source badges plain text', () => {
+    render(<MangaSourceBadges manga={{ ...baseManga, source: 'imported:OldSource' }} />);
+    expect(screen.queryByRole('link')).toBeNull();
+    expect(screen.getByText('OldSource')).toBeTruthy();
+  });
+
+  it('builds Discover cross-source search URLs for titles', () => {
+    expect(discoverSearchHref('  Solo Leveling  ', 'manga')).toBe(
+      '/discover?q=Solo+Leveling&kind=manga',
+    );
+    expect(discoverSearchHref('Frieren', 'anime')).toBe('/discover?q=Frieren&kind=anime');
   });
 });
