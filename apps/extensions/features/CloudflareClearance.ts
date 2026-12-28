@@ -16,6 +16,8 @@ interface ClearanceRecord {
   cookies: ClearanceCookie[];
   expiresAtMs: number;
   updatedAtMs: number;
+  /** The exact User-Agent that solved the challenge. cf_clearance is bound to it. */
+  userAgent: string;
 }
 
 const SESSION_COOKIE_TTL_MS = 20 * 60 * 1000;
@@ -60,9 +62,17 @@ function domainMatches(host: string, cookieDomain: string): boolean {
   return host === cookieDomain || host.endsWith(`.${cookieDomain}`);
 }
 
-function getKey(targetUrl: string, proxyUrl?: string | null): string {
+function getBaseKey(targetUrl: string, proxyUrl?: string | null): string {
   const parsed = new URL(targetUrl);
   return `${parsed.protocol}//${parsed.hostname}|${proxyUrl || 'direct'}`;
+}
+
+function normalizeUserAgent(userAgent?: string | null): string {
+  return (userAgent || '').trim();
+}
+
+function getKey(targetUrl: string, proxyUrl?: string | null, userAgent?: string | null): string {
+  return `${getBaseKey(targetUrl, proxyUrl)}|${normalizeUserAgent(userAgent)}`;
 }
 
 function getUnexpiredCookies(record: ClearanceRecord): ClearanceCookie[] {
@@ -130,12 +140,14 @@ function saveCookies(
   targetUrl: string,
   cookies: ClearanceCookie[],
   proxyUrl?: string | null,
+  userAgent?: string | null,
 ): boolean {
   if (cookies.length === 0) {
     return false;
   }
 
-  const key = getKey(targetUrl, proxyUrl);
+  const normalizedUserAgent = normalizeUserAgent(userAgent);
+  const key = getKey(targetUrl, proxyUrl, normalizedUserAgent);
   const previous = cleanupRecord(key);
   const merged = mergeCookies(previous?.cookies || [], cookies);
   const hasClearance = merged.some((cookie) => cookie.name.toLowerCase() === 'cf_clearance');
@@ -144,12 +156,25 @@ function saveCookies(
     return false;
   }
 
-  const expiresAtMs = calculateExpiryMs(merged);
+  // Drop an already-expired token immediately rather than caching a dead clearance.
+  const unexpired = getUnexpiredCookies({
+    cookies: merged,
+    expiresAtMs: Infinity,
+    updatedAtMs: 0,
+    userAgent: normalizedUserAgent,
+  });
+  if (!unexpired.some((cookie) => cookie.name.toLowerCase() === 'cf_clearance')) {
+    clearanceStore.delete(key);
+    return false;
+  }
+
+  const expiresAtMs = calculateExpiryMs(unexpired);
 
   clearanceStore.set(key, {
-    cookies: merged,
+    cookies: unexpired,
     expiresAtMs,
     updatedAtMs: Date.now(),
+    userAgent: normalizedUserAgent,
   });
   ensureSweepTimerStarted();
 
@@ -234,6 +259,7 @@ export function updateCloudflareClearanceFromBrowserCookies(
   targetUrl: string,
   cookies: ClearanceCookie[],
   proxyUrl?: string | null,
+  userAgent?: string | null,
 ): boolean {
   const targetHost = new URL(targetUrl).hostname;
   const cloudflareCookies = cookies
@@ -244,7 +270,7 @@ export function updateCloudflareClearanceFromBrowserCookies(
       path: cookie.path || '/',
     }));
 
-  const stored = saveCookies(targetUrl, cloudflareCookies, proxyUrl);
+  const stored = saveCookies(targetUrl, cloudflareCookies, proxyUrl, userAgent);
   if (stored) {
     getLogger().debug('[CloudflareClearance] Stored cf_clearance from browser cookies', {
       targetUrl,
@@ -258,6 +284,7 @@ export function updateCloudflareClearanceFromSetCookie(
   targetUrl: string,
   setCookieHeader: SetCookieHeader,
   proxyUrl?: string | null,
+  userAgent?: string | null,
 ): boolean {
   if (!setCookieHeader) {
     return false;
@@ -269,7 +296,7 @@ export function updateCloudflareClearanceFromSetCookie(
     .map((header) => parseSetCookie(header, targetHost))
     .filter((cookie): cookie is ClearanceCookie => cookie !== null);
 
-  const stored = saveCookies(targetUrl, parsed, proxyUrl);
+  const stored = saveCookies(targetUrl, parsed, proxyUrl, userAgent);
   if (stored) {
     getLogger().debug('[CloudflareClearance] Stored cf_clearance from set-cookie', {
       targetUrl,
@@ -279,11 +306,16 @@ export function updateCloudflareClearanceFromSetCookie(
   return stored;
 }
 
+/**
+ * Reads the cached clearance for the exact host + sticky proxy + User-Agent tuple.
+ * Omitting `userAgent` reads the legacy unscoped entry (kept for existing callers).
+ */
 export function getCloudflareCookieHeader(
   targetUrl: string,
   proxyUrl?: string | null,
+  userAgent?: string | null,
 ): string | null {
-  const key = getKey(targetUrl, proxyUrl);
+  const key = getKey(targetUrl, proxyUrl, userAgent);
   const record = cleanupRecord(key);
   if (!record) {
     return null;
@@ -303,8 +335,9 @@ export function getCloudflareCookieHeader(
 export function getCloudflareCookiesForBrowser(
   targetUrl: string,
   proxyUrl?: string | null,
+  userAgent?: string | null,
 ): ClearanceCookie[] {
-  const key = getKey(targetUrl, proxyUrl);
+  const key = getKey(targetUrl, proxyUrl, userAgent);
   const record = cleanupRecord(key);
   if (!record) {
     return [];
@@ -314,8 +347,42 @@ export function getCloudflareCookiesForBrowser(
   return getUnexpiredCookies(record).filter((cookie) => domainMatches(host, cookie.domain));
 }
 
-export function clearCloudflareClearance(targetUrl: string, proxyUrl?: string | null): void {
-  clearanceStore.delete(getKey(targetUrl, proxyUrl));
+/** True when an unexpired clearance exists for this exact host + proxy + UA tuple. */
+export function hasValidCloudflareClearance(
+  targetUrl: string,
+  proxyUrl?: string | null,
+  userAgent?: string | null,
+): boolean {
+  return getCloudflareCookiesForBrowser(targetUrl, proxyUrl, userAgent).length > 0;
+}
+
+/** Earliest expiry (ms) for a cached clearance, or null when none exists. */
+export function getCloudflareClearanceExpiryMs(
+  targetUrl: string,
+  proxyUrl?: string | null,
+  userAgent?: string | null,
+): number | null {
+  const record = cleanupRecord(getKey(targetUrl, proxyUrl, userAgent));
+  return record ? record.expiresAtMs : null;
+}
+
+export function clearCloudflareClearance(
+  targetUrl: string,
+  proxyUrl?: string | null,
+  userAgent?: string | null,
+): void {
+  if (userAgent !== undefined) {
+    clearanceStore.delete(getKey(targetUrl, proxyUrl, userAgent));
+    return;
+  }
+
+  // Without an explicit UA, drop every counterpart bound to this host + proxy.
+  const baseKey = `${getBaseKey(targetUrl, proxyUrl)}|`;
+  for (const key of clearanceStore.keys()) {
+    if (key.startsWith(baseKey)) {
+      clearanceStore.delete(key);
+    }
+  }
 }
 
 /** Clears every cached clearance and stops the background sweep timer (for test isolation). */

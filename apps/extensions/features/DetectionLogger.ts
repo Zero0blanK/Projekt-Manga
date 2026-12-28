@@ -26,6 +26,11 @@ export enum DetectionEvent {
   REQUEST_SUCCESS = 'request_success',
   REQUEST_FAILURE = 'request_failure',
   EMERGENCY_ROTATION = 'emergency_rotation',
+  CHALLENGE_DETECTED = 'challenge_detected',
+  CHALLENGE_RESOLVED = 'challenge_resolved',
+  CHALLENGE_FAILED = 'challenge_failed',
+  CHALLENGE_CACHE_HIT = 'challenge_cache_hit',
+  MANUAL_SOLVE_REQUESTED = 'manual_solve_requested',
 }
 
 export interface LogEntry {
@@ -52,6 +57,10 @@ export interface DetectionStats {
   fingerprintRotations: number;
   sessionRotations: number;
   rateLimitsHit: number;
+  challengeDetections: number;
+  challengeResolutions: number;
+  challengeFailures: number;
+  challengeCacheHits: number;
 }
 
 const LOG_LEVELS = {
@@ -68,8 +77,11 @@ const CONSOLE_LEVEL_BY_EVENT: Partial<Record<DetectionEvent, keyof typeof LOG_LE
   [DetectionEvent.REQUEST_FAILURE]: 'error',
   [DetectionEvent.PROXY_FAILURE]: 'error',
   [DetectionEvent.CLOUDFLARE_CHALLENGE]: 'warn',
+  [DetectionEvent.CHALLENGE_DETECTED]: 'warn',
+  [DetectionEvent.CHALLENGE_FAILED]: 'error',
   [DetectionEvent.RATE_LIMIT_HIT]: 'warn',
   [DetectionEvent.EMERGENCY_ROTATION]: 'warn',
+  [DetectionEvent.MANUAL_SOLVE_REQUESTED]: 'warn',
 };
 
 export class DetectionLogger {
@@ -86,9 +98,15 @@ export class DetectionLogger {
     fingerprintRotations: 0,
     sessionRotations: 0,
     rateLimitsHit: 0,
+    challengeDetections: 0,
+    challengeResolutions: 0,
+    challengeFailures: 0,
+    challengeCacheHits: 0,
   };
   private recentBans: LogEntry[] = [];
   private maxRecentBans = 100;
+  private recentChallengeFailures: LogEntry[] = [];
+  private maxRecentChallengeFailures = 50;
 
   constructor(config: LoggingConfig) {
     this.config = config;
@@ -163,6 +181,13 @@ export class DetectionLogger {
       }
     }
 
+    if (event === DetectionEvent.CHALLENGE_FAILED) {
+      this.recentChallengeFailures.push(entry);
+      if (this.recentChallengeFailures.length > this.maxRecentChallengeFailures) {
+        this.recentChallengeFailures.shift();
+      }
+    }
+
     // Format only when the level clears the threshold: this runs on every request and
     // formatting JSON.stringifies details.
     const level = CONSOLE_LEVEL_BY_EVENT[event] ?? 'info';
@@ -213,6 +238,18 @@ export class DetectionLogger {
         break;
       case DetectionEvent.RATE_LIMIT_HIT:
         this.stats.rateLimitsHit++;
+        break;
+      case DetectionEvent.CHALLENGE_DETECTED:
+        this.stats.challengeDetections++;
+        break;
+      case DetectionEvent.CHALLENGE_RESOLVED:
+        this.stats.challengeResolutions++;
+        break;
+      case DetectionEvent.CHALLENGE_FAILED:
+        this.stats.challengeFailures++;
+        break;
+      case DetectionEvent.CHALLENGE_CACHE_HIT:
+        this.stats.challengeCacheHits++;
         break;
     }
   }
@@ -289,6 +326,51 @@ export class DetectionLogger {
     });
   }
 
+  logChallengeEvent(
+    event:
+      | DetectionEvent.CHALLENGE_DETECTED
+      | DetectionEvent.CHALLENGE_RESOLVED
+      | DetectionEvent.CHALLENGE_FAILED
+      | DetectionEvent.CHALLENGE_CACHE_HIT
+      | DetectionEvent.MANUAL_SOLVE_REQUESTED,
+    data: {
+      source: string;
+      url: string;
+      proxy?: string | null;
+      challengeType: string;
+      latencyMs?: number;
+      attempts?: number;
+      outcome?: string;
+      strategy?: string;
+      retryable?: boolean;
+      escalated?: boolean;
+      snapshot?: unknown;
+      error?: string;
+    },
+  ): void {
+    this.log(event, {
+      source: data.source,
+      url: data.url,
+      proxy: data.proxy || undefined,
+      error: data.error,
+      details: {
+        challengeType: data.challengeType,
+        latencyMs: data.latencyMs,
+        attempts: data.attempts,
+        outcome: data.outcome,
+        strategy: data.strategy,
+        retryable: data.retryable,
+        escalated: data.escalated,
+        snapshot: data.snapshot,
+      },
+    });
+  }
+
+  getRecentChallengeFailures(minutes: number = 30): LogEntry[] {
+    const cutoff = Date.now() - minutes * 60 * 1000;
+    return this.recentChallengeFailures.filter((entry) => entry.timestamp >= cutoff);
+  }
+
   logFingerprintRotation(reason: string): void {
     if (this.config.logFingerprintChanges) {
       this.log(DetectionEvent.FINGERPRINT_ROTATION, {
@@ -355,6 +437,10 @@ export class DetectionLogger {
       fingerprintRotations: 0,
       sessionRotations: 0,
       rateLimitsHit: 0,
+      challengeDetections: 0,
+      challengeResolutions: 0,
+      challengeFailures: 0,
+      challengeCacheHits: 0,
     };
   }
 
