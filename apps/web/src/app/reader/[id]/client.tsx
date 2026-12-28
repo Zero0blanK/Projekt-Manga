@@ -18,6 +18,8 @@ import { useWakeLock } from '@/lib/use-wake-lock';
 import { ReaderHeader } from '@/components/reader/reader-header';
 import { PagedViewer } from '@/components/reader/paged-viewer';
 import { LongStripViewer } from '@/components/reader/long-strip-viewer';
+import { ManualSourceCheck } from '@/components/reader/manual-source-check';
+import { isChallengeRequired } from '@/lib/source-browser';
 import { ReaderProgressBar } from '@/components/reader/reader-progress-bar';
 import { usePagePrefetch } from '@/components/reader/use-page-prefetch';
 import { useChapterPages, useLoadedPage } from '@/components/reader/use-chapter-pages';
@@ -115,7 +117,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
         requestedChapterKey)
       : null);
   const [chaptersLoaded, setChaptersLoaded] = useState(false);
-  const [chaptersError, setChaptersError] = useState(false);
+  const [chaptersError, setChaptersError] = useState<'load' | 'check' | null>(null);
   const [chaptersRetry, setChaptersRetry] = useState(0);
   const [chapter, setChapter] = useState(requestedChapter);
   const [page, setPage] = useState(requestedPage ?? 1);
@@ -238,7 +240,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       .filter(Boolean);
   };
 
-  const { pageUrls, pagesError, pagesFor, retryPages } = useChapterPages({
+  const { pageUrls, pagesError, needsCheck, pagesFor, retryPages } = useChapterPages({
     chapter,
     record: currentRecord,
     enabled: chapters.length > 0 && effectiveLayout !== 'Long strip' && !invalidChapterId,
@@ -269,7 +271,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    setChaptersError(false);
+    setChaptersError(null);
     getMangaChapters(manga.id, manga.slug, manga.source, controller.signal)
       .then((rows) => {
         if (!controller.signal.aborted) {
@@ -281,7 +283,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
       })
       .catch((error) => {
         if (!controller.signal.aborted) {
-          setChaptersError(true);
+          setChaptersError(isChallengeRequired(error) ? 'check' : 'load');
           reportError(error, "Couldn't load this title's chapter list.");
         }
       });
@@ -737,6 +739,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             className="fixed inset-x-4 top-28 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white sm:top-24"
           >
             Couldn&apos;t load the chapter list.
+            {chaptersError === 'check' && <ManualSourceCheck sourceId={manga.source} />}
             <button
               type="button"
               onClick={() => setChaptersRetry((value) => value + 1)}
@@ -770,12 +773,13 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
             </div>
           </div>
         )}
-        {pagesError && !missingChapter && effectiveLayout !== 'Long strip' && (
+        {pagesError && !chaptersError && !missingChapter && effectiveLayout !== 'Long strip' && (
           <div
             role="alert"
             className="fixed inset-x-4 top-28 z-40 mx-auto max-w-md rounded-xl border border-destructive/40 bg-black/90 p-4 text-center text-sm text-white sm:top-24"
           >
             Couldn&apos;t load this chapter&apos;s pages.
+            {needsCheck && <ManualSourceCheck sourceId={manga.source} />}
             <button
               type="button"
               onClick={retryPages}

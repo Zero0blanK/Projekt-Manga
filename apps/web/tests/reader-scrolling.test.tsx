@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react';
+import { ApiError } from '@projekt-manga/api-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Manga } from '@/lib/manga-data';
 import { LongStripViewer } from '@/components/reader/long-strip-viewer';
@@ -78,6 +79,9 @@ function ObserverStub() {
 }
 
 type StripProps = {
+  startPage?: number;
+  fetchPages?: (chapter: number) => Promise<string[]>;
+  onPositionChange?: (chapter: number, page: number, total: number) => void;
   onScrollDirection?: (direction: 'up' | 'down') => void;
   scrollSpeed?: number;
   autoScrollPixelsPerSecond?: number;
@@ -122,6 +126,34 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.useRealTimers();
+});
+
+it('keeps the resume page through a manual source window and a retry', async () => {
+  const openBrowser = vi.fn().mockResolvedValue({ success: false, message: 'Window closed' });
+  Object.defineProperty(window, 'desktop', {
+    configurable: true,
+    value: { source: { openBrowser } },
+  });
+  try {
+    const fetchPages = vi
+      .fn<() => Promise<string[]>>()
+      .mockRejectedValueOnce(new ApiError('Browser check', 403, 'http', 'CHALLENGE_REQUIRED'))
+      .mockResolvedValue(['a.png', 'b.png', 'c.png']);
+    const onPositionChange = vi.fn();
+    const view = await renderStrip({ startPage: 3, fetchPages, onPositionChange });
+    expect(openBrowser).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(view.getByText('Open source window')));
+    expect(openBrowser).toHaveBeenCalledWith('fixture', expect.objectContaining({ show: true }));
+    expect(fetchPages).toHaveBeenCalledTimes(1);
+    expect(onPositionChange).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(view.getByText('Try again')));
+    expect(fetchPages).toHaveBeenCalledTimes(2);
+    expect(view.queryByText('Try again')).toBeNull();
+    const jumps = vi.mocked(Element.prototype.scrollIntoView).mock.contexts;
+    expect(jumps.at(-1)).toBe(view.container.querySelector('[data-key="1:3"]'));
+  } finally {
+    Reflect.deleteProperty(window, 'desktop');
+  }
 });
 
 describe('scroll speed settings', () => {

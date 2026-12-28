@@ -377,6 +377,9 @@ pub async fn open_and_capture(
         .title(format!("{} — Browser Check", source_name))
         .data_directory(isolated_profile_dir)
         .inner_size(1040.0, 760.0)
+        .min_inner_size(360.0, 420.0)
+        .center()
+        .focused(visible)
         .content_protected(capture_hidden)
         .visible(visible)
         .on_navigation(|url| is_public_web_url(url))
@@ -396,7 +399,21 @@ pub async fn open_and_capture(
     let (closed_tx, mut closed_rx) = oneshot::channel::<()>();
     let closed_cell = Arc::new(std::sync::Mutex::new(Some(closed_tx)));
     let closed_cb = Arc::clone(&closed_cell);
+    let return_app = app.clone();
     win.on_window_event(move |event| {
+        // Leave background checks and users who switched apps alone.
+        if visible
+            && matches!(event, WindowEvent::CloseRequested { .. })
+            && return_app
+                .get_webview_window(&label)
+                .is_some_and(|w| w.is_focused().unwrap_or(false))
+        {
+            if let Some(main) = return_app.get_webview_window("main") {
+                if main.is_visible().unwrap_or(false) && !main.is_minimized().unwrap_or(true) {
+                    let _ = main.set_focus();
+                }
+            }
+        }
         if matches!(event, WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }) {
             if let Some(tx) = closed_cb.lock().unwrap().take() {
                 let _ = tx.send(());

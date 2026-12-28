@@ -1,4 +1,6 @@
 import { useLatest } from '@/lib/use-latest';
+import { isChallengeRequired } from '@/lib/source-browser';
+import { ManualSourceCheck } from './manual-source-check';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Lenis from 'lenis';
 import { MangaPage } from '@/components/reader/manga-page';
@@ -7,7 +9,11 @@ import { READING_LINE, pageAtLine } from '@/lib/long-strip-position';
 import { useScrollBehavior } from '@/lib/scroll';
 import { useReaderInput } from '@/components/reader/use-reader-input';
 
-type ChapterPages = { status: 'loading' | 'loaded' | 'error'; urls: string[] };
+type ChapterPages = {
+  status: 'loading' | 'loaded' | 'error';
+  urls: string[];
+  needsCheck?: boolean;
+};
 
 const DIRECTION_THRESHOLD_PX = 24;
 // Scroll events fire asynchronously after scrollTop assignment, so ignore them for this window.
@@ -137,11 +143,11 @@ export function LongStripViewer({
             [chapterNum]: { status: urls.length > 0 ? 'loaded' : 'error', urls },
           }));
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if ((identityRef.current?.(chapterNum) ?? String(chapterNum)) !== identity) return;
           setPagesByChapter((prev) => ({
             ...prev,
-            [chapterNum]: { status: 'error', urls: [] },
+            [chapterNum]: { status: 'error', urls: [], needsCheck: isChallengeRequired(error) },
           }));
         });
     }
@@ -177,7 +183,9 @@ export function LongStripViewer({
     const target = `${startChapter}:${startPage}`;
     if (jumpedTo.current === target) return;
     if ((pagesByChapter[startChapter]?.urls.length ?? 0) < startPage) {
-      if (pagesByChapter[startChapter]?.status === 'error') pendingInitialJump.current = false;
+      // Keep the resume target during failures. Only a loaded, shorter release
+      // proves the requested page no longer exists.
+      if (pagesByChapter[startChapter]?.status === 'loaded') pendingInitialJump.current = false;
       return;
     }
     const el = pageEls.current.get(target);
@@ -460,6 +468,7 @@ export function LongStripViewer({
               {entry?.status === 'error' && pages.length === 0 ? (
                 <div className="px-6 py-12 text-center text-sm text-white/50">
                   Couldn&apos;t load this chapter&apos;s pages.
+                  {entry.needsCheck && <ManualSourceCheck sourceId={manga.source} />}
                   <button
                     type="button"
                     className="ml-2 text-primary hover:underline"
