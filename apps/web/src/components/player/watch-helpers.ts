@@ -446,53 +446,84 @@ export function filterStreamsByAudioTrack(
   return matching.length > 0 ? matching : all;
 }
 
-/** Extracts the host for disambiguating duplicate stream labels. */
-export function extractStreamHost(url: string): string | null {
+function isInternalStreamHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    !lower ||
+    lower === 'localhost' ||
+    lower === '::1' ||
+    lower === '0.0.0.0' ||
+    lower.startsWith('127.') ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.invalid')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function publicHostOf(rawUrl: string): string | null {
   try {
-    const parsed = new URL(url);
+    const parsed = new URL(rawUrl);
+    if (!parsed.host || isInternalStreamHost(parsed.hostname)) return null;
+    return parsed.host;
+  } catch {
+    return null;
+  }
+}
+
+/** Extracts a public upstream host for disambiguating duplicate stream labels; hides loopback proxies. */
+export function extractStreamHost(url: string): string | null {
+  const ticketTarget = decodeProxyTicketUrl(url);
+  if (ticketTarget) {
+    const nestedHost = publicHostOf(ticketTarget);
+    if (nestedHost) return nestedHost;
+  }
+  try {
+    const parsed = new URL(url, 'http://relative.invalid');
     const proxiedTarget = parsed.searchParams.get('url');
     if (proxiedTarget) {
-      try {
-        const nested = new URL(proxiedTarget);
-        if (nested.host) return nested.host;
-      } catch {
-        // Fall through to the outer URL's host.
-      }
+      const nestedHost = publicHostOf(proxiedTarget);
+      if (nestedHost) return nestedHost;
     }
-    return parsed.host || null;
+    return isInternalStreamHost(parsed.hostname) ? null : parsed.host || null;
   } catch {
-    try {
-      const relative = new URL(url, 'http://relative.invalid');
-      const proxiedTarget = relative.searchParams.get('url');
-      if (proxiedTarget) {
-        const nested = new URL(proxiedTarget);
-        if (nested.host) return nested.host;
-      }
-    } catch {
-      // Unparseable URL.
-    }
     return null;
   }
 }
 
 /**
- * Labels stream entries by `stream.quality`, appending the stream URL's host in parentheses
- * whenever multiple streams share the same base label.
+ * Labels stream entries by `stream.quality`, appending the stream URL's public upstream host
+ * in parentheses only when multiple streams share a base label and have distinct public hosts.
  */
 export function labelStreamEntries(
   entries: ReadonlyArray<{ stream: EpisodeStream; index: number }>,
 ): LabeledStream[] {
   const bases = entries.map(({ stream, index }) => stream.quality?.trim() || `Stream ${index + 1}`);
+  const hosts = entries.map(({ stream }) => extractStreamHost(stream.url));
   const baseCounts = new Map<string, number>();
-  for (const base of bases) {
+  const distinctHostsByBase = new Map<string, Set<string>>();
+  for (let idx = 0; idx < bases.length; idx++) {
+    const base = bases[idx]!;
     baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+    const host = hosts[idx];
+    if (host) {
+      let set = distinctHostsByBase.get(base);
+      if (!set) {
+        set = new Set<string>();
+        distinctHostsByBase.set(base, set);
+      }
+      set.add(host);
+    }
   }
 
-  const candidates = entries.map(({ stream }, idx) => {
+  const candidates = entries.map((_, idx) => {
     const base = bases[idx]!;
     if ((baseCounts.get(base) ?? 0) <= 1) return base;
-    const host = extractStreamHost(stream.url);
-    return host ? `${base} (${host})` : base;
+    const host = hosts[idx];
+    const hasDistinctHosts = (distinctHostsByBase.get(base)?.size ?? 0) > 1;
+    return host && hasDistinctHosts ? `${base} (${host})` : base;
   });
 
   const candidateCounts = new Map<string, number>();

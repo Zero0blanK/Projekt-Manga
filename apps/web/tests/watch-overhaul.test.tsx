@@ -264,12 +264,29 @@ describe('watch-helpers pure functions', () => {
     ]);
   });
 
-  it('deduplicates stream labels by appending host in parentheses', () => {
+  it('deduplicates stream labels by appending public upstream hosts and hides loopback proxy addresses', () => {
     const labeled = labelStreams(PLAIN_STREAMS.streams);
     expect(labeled.map((item) => item.label)).toEqual([
       '1080p (cdn-a.example)',
       '1080p (cdn-b.example)',
       '720p',
+    ]);
+
+    const loopbackLabeled = labelStreams([
+      { url: 'http://127.0.0.1:4200/api/source/media-proxy?id=1', type: 'hls', quality: 'HD-1' },
+      { url: 'http://127.0.0.1:4200/api/source/media-proxy?id=2', type: 'hls', quality: 'HD-1' },
+    ]);
+    expect(loopbackLabeled.map((item) => item.label)).toEqual(['HD-1 #1', 'HD-1 #2']);
+
+    const ticket = (target: string) =>
+      `http://127.0.0.1:4200/api/source/media-proxy?t=${btoa(JSON.stringify({ url: target }))}.sig`;
+    const proxiedDistinct = labelStreams([
+      { url: ticket('https://mirror-a.example/v.m3u8'), type: 'hls', quality: 'Auto' },
+      { url: ticket('https://mirror-b.example/v.m3u8'), type: 'hls', quality: 'Auto' },
+    ]);
+    expect(proxiedDistinct.map((item) => item.label)).toEqual([
+      'Auto (mirror-a.example)',
+      'Auto (mirror-b.example)',
     ]);
   });
 
