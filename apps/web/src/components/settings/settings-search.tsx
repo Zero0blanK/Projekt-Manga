@@ -146,6 +146,7 @@ const groups: Array<{ section: SectionId; description: string; labels: string[] 
       'Hide titles already in your library',
       'Show sources with results first',
       'Hide sources with no results',
+      'Global search sources',
       'Pass browser checks automatically',
       'Warn before installing from unsigned repositories',
       'Source health',

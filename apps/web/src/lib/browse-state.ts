@@ -138,6 +138,7 @@ export function clearBrowseSnapshot(page: string) {
 }
 
 export function clearAllBrowseSnapshots(): void {
+  clearCrossSourceSearchCache();
   if (typeof window === 'undefined') return;
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
@@ -147,4 +148,58 @@ export function clearAllBrowseSnapshots(): void {
   } catch {
     /* session storage is optional */
   }
+}
+
+export type CrossSourceSearchSnapshot = {
+  items: Mangas[];
+  hasMore: boolean;
+  nextCursor?: string;
+  usedCursors: string[];
+  scrollLeft: number;
+  savedAt: number;
+};
+
+const MAX_SEARCH_CACHE_ENTRIES = 120;
+const crossSourceSearchCache = new Map<string, CrossSourceSearchSnapshot>();
+
+export function crossSourceSearchKey(
+  sourceId: string,
+  query: string,
+  filters: Record<string, unknown>,
+): string {
+  const sortedFilters = Object.entries(filters).sort(([left], [right]) =>
+    left.localeCompare(right),
+  );
+  return JSON.stringify([sourceId, query, sortedFilters]);
+}
+
+export function readCrossSourceSearchCache(key: string): CrossSourceSearchSnapshot | null {
+  const entry = crossSourceSearchCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.savedAt > MAX_AGE_MS) {
+    crossSourceSearchCache.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+export function writeCrossSourceSearchCache(
+  key: string,
+  snapshot: Omit<CrossSourceSearchSnapshot, 'savedAt'>,
+): void {
+  crossSourceSearchCache.delete(key);
+  crossSourceSearchCache.set(key, { ...snapshot, savedAt: Date.now() });
+  if (crossSourceSearchCache.size > MAX_SEARCH_CACHE_ENTRIES) {
+    const oldest = crossSourceSearchCache.keys().next().value;
+    if (oldest !== undefined) crossSourceSearchCache.delete(oldest);
+  }
+}
+
+export function updateCrossSourceSearchScroll(key: string, scrollLeft: number): void {
+  const entry = crossSourceSearchCache.get(key);
+  if (entry) entry.scrollLeft = scrollLeft;
+}
+
+export function clearCrossSourceSearchCache(): void {
+  crossSourceSearchCache.clear();
 }
