@@ -72,6 +72,8 @@ export interface AvailableAnimeExtension {
   /** The icon the repository publishes for it. */
   icon_url: string;
   repository_name: string;
+  /** Repository index URL, when known, for extracting the author handle. */
+  repository_url?: string | null;
   /** Latest version offered by an active repository, when available. */
   available_version?: string | null;
   has_update?: boolean;

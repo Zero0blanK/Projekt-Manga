@@ -95,25 +95,61 @@ pub enum AddRepoError {
     Upstream(String),
 }
 
+/// Derives a display author/publisher name from a repository URL (owner segment on common
+/// code hosts / Pages / jsDelivr, or the site hostname), never appending the repo path.
 pub fn repository_name_from_url(raw_url: &str) -> String {
     let Ok(parsed) = url::Url::parse(raw_url) else {
         return raw_url.to_string();
     };
-    let host = parsed.host_str().unwrap_or("");
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let segs: Vec<&str> = parsed
         .path_segments()
         .map(|s| s.filter(|p| !p.is_empty()).collect())
         .unwrap_or_default();
-    if host.eq_ignore_ascii_case("raw.githubusercontent.com") && segs.len() >= 2 {
-        return format!("{}/{}", segs[0], segs[1]);
+
+    let owner = if matches!(
+        host.as_str(),
+        "raw.githubusercontent.com"
+            | "github.com"
+            | "gitlab.com"
+            | "codeberg.org"
+            | "bitbucket.org"
+    ) {
+        segs.first().copied()
+    } else if host == "cdn.jsdelivr.net" && segs.first().is_some_and(|s| s.eq_ignore_ascii_case("gh")) {
+        segs.get(1).copied()
+    } else if let Some(sub) = host.strip_suffix(".github.io").or_else(|| host.strip_suffix(".gitlab.io")) {
+        (!sub.is_empty() && !sub.contains('.')).then_some(sub)
+    } else {
+        None
+    };
+
+    if let Some(o) = owner {
+        let mut chars = o.chars();
+        if let Some(first) = chars.next() {
+            return format!("{}{}", first.to_uppercase(), chars.as_str());
+        }
     }
-    if host.eq_ignore_ascii_case("github.com") && segs.len() >= 2 {
-        return format!("{}/{}", segs[0], segs[1]);
-    }
-    if !host.is_empty() {
-        return host.to_string();
+    let clean_host = host.strip_prefix("www.").unwrap_or(&host);
+    if !clean_host.is_empty() {
+        return clean_host.to_string();
     }
     raw_url.to_string()
+}
+
+/// Normalizes a stored repository display name: if empty or a legacy `owner/repo` slug
+/// persisted by an earlier build, re-derives the author name from `url`.
+pub fn normalize_repository_display_name(name: Option<&str>, url: &str) -> String {
+    let trimmed = name.map(str::trim).unwrap_or("");
+    let is_legacy_slug = !trimmed.is_empty()
+        && !trimmed.chars().any(char::is_whitespace)
+        && !trimmed.contains("://")
+        && trimmed.split('/').filter(|s| !s.is_empty()).count() == 2;
+    if trimmed.is_empty() || is_legacy_slug {
+        repository_name_from_url(url)
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn detect_apk_format(entries: &[Value]) -> &'static str {

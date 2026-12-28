@@ -3810,9 +3810,12 @@ impl EngineManager {
                 obsolete,
                 incompatible,
             );
+            let display_repo_name =
+                extensions::normalize_repository_display_name(Some(repo_name.as_str()), repo_url);
             available.push(json!({
                 "repository_id": repo_id,
-                "repository_name": repo_name,
+                "repository_name": display_repo_name,
+                "repository_url": repo_url,
                 "icon_url": icon_url,
                 "pkg": pkg,
                 "name": name,
@@ -3856,7 +3859,8 @@ impl EngineManager {
             let status = resolve_extension_lifecycle_status(true, false, orphaned, false, false);
             available.push(json!({
                 "repository_id": "",
-                "repository_name": recorded_origin.clone().unwrap_or_default(),
+                "repository_name": recorded_origin.as_deref().map(extensions::repository_name_from_url).unwrap_or_default(),
+                "repository_url": recorded_origin,
                 "icon_url": "",
                 "pkg": pkg,
                 "name": ext.get("name").and_then(|v| v.as_str()).unwrap_or(pkg),

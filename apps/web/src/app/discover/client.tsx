@@ -274,7 +274,17 @@ function InstalledSourcesBrowse({
   const authorOf = (source: DisplaySource) => {
     if (source.provider === 'anime-engine') {
       return (
-        engineAuthor(source.repo) ?? animeFallbackOf(source)?.repository_name ?? 'Anime repository'
+        engineAuthor(source.repo) ??
+        (() => {
+          const fallback = animeFallbackOf(source);
+          if (!fallback) return 'Anime repository';
+          return (
+            engineAuthor(fallback.repository_url ?? fallback.installed_repo) ??
+            (fallback.repository_name
+              ? repositoryAuthor({ url: '', name: fallback.repository_name })
+              : 'Anime repository')
+          );
+        })()
       );
     }
     if (isEngineProvider(source.provider)) return engineAuthor(source.repo);
@@ -368,7 +378,16 @@ function InstalledSourcesBrowse({
       if (!engineOrigins.has(value)) {
         const fallbackLabel =
           source.provider === 'anime-engine'
-            ? (animeFallbackOf(source)?.repository_name ?? 'Anime repository')
+            ? (() => {
+                const fallback = animeFallbackOf(source);
+                if (!fallback) return 'Anime repository';
+                return (
+                  engineAuthor(fallback.repository_url ?? fallback.installed_repo) ??
+                  (fallback.repository_name
+                    ? repositoryAuthor({ url: '', name: fallback.repository_name })
+                    : 'Anime repository')
+                );
+              })()
             : 'Extension engine';
         engineOrigins.set(value, engineAuthor(repo) ?? fallbackLabel);
       }

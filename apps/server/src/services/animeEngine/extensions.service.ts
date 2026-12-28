@@ -5,7 +5,7 @@ import {
 } from '../../utils/extensionVersion.js';
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
 import { fetchApkIndex, normalizeRepositoryUrl } from '../extensionRepository.service.js';
-import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
+import { normalizeRepositoryDisplayName } from '../../utils/repositoryName.js';
 import { NotFoundError, ValidationError } from '../../utils/customErrors.js';
 import { assertPublicHttpUrl, UnsafeUrlError } from '../../utils/ssrfGuard.js';
 import { animeEngineConnection, animeEngineRequest } from './client.js';
@@ -34,6 +34,7 @@ export interface AvailableAnimeExtension {
   icon_url: string;
   /** The repository's name, for grouping and attribution. */
   repository_name: string;
+  repository_url?: string | null;
   available_version?: string | null;
   has_update?: boolean;
   status?: ExtensionLifecycleStatus;
@@ -79,7 +80,8 @@ const listAnimeExtensions = async (): Promise<{
 
   await Promise.all(
     repositories.map(async (repository) => {
-      const repoName = repository.name ?? repositoryNameFromUrl(repository.url) ?? repository.url;
+      const repoName =
+        normalizeRepositoryDisplayName(repository.name, repository.url) ?? repository.url;
       let entries: Awaited<ReturnType<typeof fetchApkIndex>>;
       try {
         entries = await fetchApkIndex(repository.url);
@@ -141,6 +143,7 @@ const listAnimeExtensions = async (): Promise<{
     available.push({
       repository_id: primary.repoId,
       repository_name: primary.repoName,
+      repository_url: primary.repoUrl,
       icon_url: entry.icon_url
         ? normalizeRepositoryUrl(entry.icon_url)
         : new URL(
@@ -186,6 +189,7 @@ const listAnimeExtensions = async (): Promise<{
     available.push({
       repository_id: '',
       repository_name: '',
+      repository_url: null,
       icon_url: '',
       pkg: ext.pkg,
       name: ext.name || ext.pkg,

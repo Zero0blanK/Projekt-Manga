@@ -48,6 +48,7 @@ import {
   unsignedBatchAuthorKey,
 } from '@/lib/extension-status';
 import { engineAuthor } from '@/lib/engine-extensions';
+import { repositoryAuthor } from '@/lib/repository-url';
 import { sourceLanguageGroup, sourceLanguageName } from '@/lib/source-language';
 import { SourceCatalog } from './source-catalog';
 import { DiscoverFilterBar } from './discover-filter-bar';
@@ -110,6 +111,18 @@ function MangaExtensionCatalog({ manga }: { manga?: MangaExtensionCatalogProps }
       />
     </div>
   );
+}
+
+function animeRepoAuthor(item: AvailableAnimeExtension): string | null {
+  const url = item.repository_url ?? item.installed_repo ?? '';
+  if (url) {
+    const byUrl = engineAuthor(url);
+    if (byUrl) return byUrl;
+  }
+  if (item.repository_name) {
+    return repositoryAuthor({ url: '', name: item.repository_name });
+  }
+  return null;
 }
 
 function animeStatusOf(item: AvailableAnimeExtension) {
@@ -177,7 +190,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     for (const item of offered) {
       if (!item.repository_id) continue;
       const value = repositoryOrigin(item.repository_id);
-      if (!map.has(value)) map.set(value, item.repository_name || item.repository_id);
+      if (!map.has(value)) map.set(value, animeRepoAuthor(item) ?? item.repository_id);
     }
     return [...map.entries()]
       .map(([value, label]) => ({ value, label }))
@@ -314,7 +327,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
 
     const countByAuthor = new Map<string, { count: number; label: string }>();
     const authorOf = (item: AvailableAnimeExtension) => {
-      const label = item.repository_name || engineAuthor(item.installed_repo) || 'this repository';
+      const label = animeRepoAuthor(item) ?? 'this repository';
       return {
         key: unsignedBatchAuthorKey(label, item.repository_id),
         label,
@@ -480,7 +493,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     const outdated = status === 'update';
     const rowBusy = busyKeys.has(key);
     const rowDisabled = rowBusy || !engineRunning;
-    const repoLabel = item.repository_name || engineAuthor(item.installed_repo) || null;
+    const repoLabel = animeRepoAuthor(item);
     const badges = buildExtensionStatusBadges({
       status,
       repoOffline: item.repo_offline,
