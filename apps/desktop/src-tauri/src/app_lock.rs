@@ -197,7 +197,9 @@ impl AppLockManager {
         }
         let mut g = self.inner.lock().unwrap();
         if g.config.is_some() {
-            let cur = current_pin.unwrap_or("");
+            let Some(cur) = current_pin.filter(|s| !s.is_empty()) else {
+                return Err("The current PIN is wrong.".to_string());
+            };
             if !self.verify_pin_locked(&mut g, cur)? {
                 return Err("The current PIN is wrong.".to_string());
             }

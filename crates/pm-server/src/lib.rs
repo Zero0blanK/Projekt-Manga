@@ -3656,18 +3656,24 @@ async fn get_thumbnail(
             (path_rel, sha.unwrap_or_default())
         };
         let name = Path::new(&rel).file_name()?.to_str()?;
-        let base = thumbs_dir.join(name);
-        if let Some(w) = width {
-            let resized = PathBuf::from(format!("{}.w{}.webp", base.display(), w));
-            if resized.exists() {
+        if name.is_empty()
+            || name.contains("..")
+            || name.contains('/')
+            || name.contains('\\')
+        {
+            return None;
+        }
+        let canonical_dir = std::fs::canonicalize(&thumbs_dir).ok()?;
+        let check_in_dir = |candidate: PathBuf| -> Option<PathBuf> {
+            let canonical = std::fs::canonicalize(&candidate).ok()?;
+            (canonical.starts_with(&canonical_dir) && canonical.is_file()).then_some(canonical)
+        };
+        if let Some(w) = width.filter(|&w| (16..=4096).contains(&w)) {
+            if let Some(resized) = check_in_dir(thumbs_dir.join(format!("{name}.w{w}.webp"))) {
                 return Some((resized, served_version));
             }
         }
-        if base.exists() {
-            Some((base, served_version))
-        } else {
-            None
-        }
+        check_in_dir(thumbs_dir.join(name)).map(|base| (base, served_version))
     })
     .await
     .ok()
@@ -4501,6 +4507,13 @@ async fn list_ext_repos(State(state): State<AppState>) -> Response {
     let mut out = Vec::with_capacity(repos.len());
     for mut repo in repos {
         let url = repo.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !url.is_empty() {
+            let current_name = repo.get("name").and_then(|v| v.as_str());
+            let normalized_name = extensions::normalize_repository_display_name(current_name, &url);
+            if let Some(obj) = repo.as_object_mut() {
+                obj.insert("name".to_string(), json!(normalized_name));
+            }
+        }
         let format = repo.get("format").and_then(|v| v.as_str()).unwrap_or("projekt").to_string();
         if format == "projekt" && !url.is_empty() {
             match extensions::fetch_repo_index(&state.http, &url).await {
