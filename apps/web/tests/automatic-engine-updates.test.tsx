@@ -20,7 +20,10 @@ const settingsMap = vi.hoisted(() => ({ current: {} as Record<string, unknown> }
 
 vi.mock('@projekt-manga/api-client', () => api);
 vi.mock('@/hooks/use-toast', () => ({ toast: toastMock }));
-vi.mock('@/lib/window-notification', () => ({ showWindowNotification: showNotificationMock }));
+vi.mock('@/lib/window-notification', () => ({
+  defaultDesktopNotificationsEnabled: () => false,
+  showWindowNotification: showNotificationMock,
+}));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }));
 vi.mock('@/lib/app-store', () => ({
   useSetting: (key: string, fallback: unknown) =>

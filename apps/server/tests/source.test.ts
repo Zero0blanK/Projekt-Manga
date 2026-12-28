@@ -54,6 +54,18 @@ vi.mock('../src/services/sandboxedSourceRegistry.service.js', () => ({
     id === fakeSource.id ? fakeSource : undefined,
   ),
 }));
+vi.mock('../src/services/suwayomi/registry.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/suwayomi/registry.js')>();
+  return { ...actual, getSuwayomiSourceSummaries: vi.fn(async () => []) };
+});
+vi.mock('../src/services/animeEngine/registry.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/animeEngine/registry.js')>();
+  return { ...actual, getAnimeEngineSourceSummaries: vi.fn(async () => []) };
+});
+vi.mock('../src/services/torrent/registry.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/services/torrent/registry.js')>();
+  return { ...actual, getTorrentSourceSummaries: vi.fn(async () => []) };
+});
 
 // Imported after the mock so the controller/service pick up the mocked registry.
 const { default: app } = await import('../src/app.js');

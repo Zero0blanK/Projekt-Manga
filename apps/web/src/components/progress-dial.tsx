@@ -61,7 +61,14 @@ export function ProgressDial({
     const y = event.clientY - start.current.y;
     if (!swiped.current && Math.hypot(x, y) < TAP_SLOP) return;
     // Captured only now: capturing on press would take a tap's click away from the ring.
-    if (!swiped.current) event.currentTarget.setPointerCapture?.(event.pointerId);
+    // Guard against NotFoundError when pointerId is synthetic or already inactive.
+    if (!swiped.current) {
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // Synthetic or ended pointers cannot be captured; continue tracking the gesture.
+      }
+    }
     swiped.current = true;
     setOffset({ x, y });
   };

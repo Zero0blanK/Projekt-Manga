@@ -741,9 +741,13 @@ async function inspectHealth(
     }
     text = await readHealthResponse(response);
   } catch (error) {
-    if (signal.aborted) throw new Error('Connection check timed out after 8 seconds.');
+    if (signal.aborted) {
+      throw new Error('Connection check timed out after 8 seconds.', { cause: error });
+    }
     if (error instanceof TypeError) {
-      throw new Error('Could not reach the service. Check its address and whether it is running.');
+      throw new Error('Could not reach the service. Check its address and whether it is running.', {
+        cause: error,
+      });
     }
     throw error;
   }

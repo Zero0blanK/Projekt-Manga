@@ -31,7 +31,10 @@ vi.mock('@/lib/library-update', () => ({
 }));
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
 vi.mock('@projekt-manga/api-client', () => ({ sendChapterAlert }));
-vi.mock('@/lib/window-notification', () => ({ showWindowNotification: vi.fn() }));
+vi.mock('@/lib/window-notification', () => ({
+  defaultDesktopNotificationsEnabled: () => false,
+  showWindowNotification: vi.fn(),
+}));
 
 const { UpdateLibraryButton } = await import('@/components/library/update-library-button');
 
