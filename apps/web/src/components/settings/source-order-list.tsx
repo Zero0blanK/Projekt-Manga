@@ -52,7 +52,9 @@ export function SourceOrderList({
         // The box scrolls, not the list: a drag measures the list against it.
         <div
           className={
-            selected.length > 15 ? 'max-h-[min(36rem,70vh)] overflow-y-auto pr-1' : undefined
+            selected.length > 15
+              ? '-mx-2.5 max-h-[min(36rem,70vh)] overflow-x-hidden overflow-y-auto px-2.5 py-1.5'
+              : undefined
           }
         >
           <ol ref={order.listRef} aria-label={label} className="space-y-1">

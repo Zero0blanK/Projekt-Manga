@@ -46,7 +46,7 @@ export function InstalledSourceCard({
   /** Opens its details and switches (SourceOptionsDialog). */
   onOpenOptions: () => void;
 }) {
-  const { capabilities, loading: capabilitiesLoading } = useSourceCapabilities(source.id);
+  const { capabilities } = useSourceCapabilities(source.id);
   const health = useSourceHealthStatus(source.id);
   const [displayLanguage] = useSourceDisplayLanguage(source.id);
   const { filters } = useSourceFilters(capabilities?.languageFilter ? source.id : null);
@@ -162,15 +162,7 @@ export function InstalledSourceCard({
             <TrendingUp size={14} aria-hidden />
             Popular
           </Link>
-          {/* Hold Latest's place while the source's capabilities load, so Popular doesn't
-                fill the row and then shrink when Latest turns up. */}
-          {capabilitiesLoading && (
-            <span
-              aria-hidden
-              className="h-8 flex-1 animate-pulse rounded-lg border border-border/60 bg-muted/40"
-            />
-          )}
-          {capabilities?.latest && (
+          {capabilities?.latest !== false && (
             <Link
               href={`/discover/latest?source=${encodeURIComponent(source.id)}&kind=${encodeURIComponent(resolvedKind)}`}
               className="inline-flex h-8 flex-1 items-center justify-center gap-1.5 rounded-lg border border-border/60 bg-background/70 px-3 text-xs font-medium text-foreground transition-colors hover:bg-accent"

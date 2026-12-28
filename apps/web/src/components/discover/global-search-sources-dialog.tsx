@@ -101,7 +101,7 @@ export function GlobalSearchSourcesDialog({
           </div>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5">
+        <div className="-mx-3 min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-1.5">
           {sources.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
               No {kindLabel} sources are installed yet.
