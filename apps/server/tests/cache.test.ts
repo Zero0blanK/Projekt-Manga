@@ -18,6 +18,8 @@ vi.mock('../src/utils/storage.js', () => ({
     uploadBuffer: vi.fn().mockResolvedValue('/cache-assets/test.png'),
     removeCachedThumbnail: vi.fn().mockResolvedValue(undefined),
     resolveCachedThumbnail: vi.fn().mockReturnValue('C:/test/test.png'),
+    findHistoryThumbnail: vi.fn().mockResolvedValue(null),
+    saveHistoryThumbnail: vi.fn().mockResolvedValue('C:/test/history/cover.png'),
   },
 }));
 import axios from 'axios';
@@ -32,6 +34,10 @@ afterEach(() => {
   vi.mocked(axios.get).mockReset();
   vi.mocked(storage.uploadBuffer).mockClear();
   vi.mocked(storage.removeCachedThumbnail).mockClear();
+  vi.mocked(storage.findHistoryThumbnail).mockReset().mockResolvedValue(null);
+  vi.mocked(storage.saveHistoryThumbnail)
+    .mockReset()
+    .mockResolvedValue('C:/test/history/cover.png');
 });
 
 describe('POST /api/cache/sync/:manga_id', () => {
@@ -460,5 +466,49 @@ describe('backfillLibraryCovers', () => {
       }),
     );
     enqueue.mockRestore();
+  });
+});
+
+describe('history cover disk cache', () => {
+  it('returns an already-cached history cover from disk without hitting the network', async () => {
+    vi.mocked(storage.findHistoryThumbnail).mockResolvedValueOnce('C:/test/history/cached.png');
+
+    const result = await cacheService.getOrCacheHistoryThumbnail('suwayomi-1', 'solo-slug');
+
+    expect(result).toBe('C:/test/history/cached.png');
+    expect(axios.get).not.toHaveBeenCalled();
+  });
+
+  it('fetches, persists to disk, and repairs a dead URL from the source for non-library history', async () => {
+    prismaMock.manga.findUnique.mockResolvedValueOnce(null);
+    prismaMock.history.findFirst.mockResolvedValueOnce({
+      thumbnail_url: 'https://cdn.example/expired.png',
+      source_manga_id: 'src-42',
+    } as never);
+    vi.mocked(axios.get)
+      .mockResolvedValueOnce({ status: 404, headers: {}, data: Readable.from([]) })
+      .mockResolvedValueOnce({ status: 200, headers: {}, data: Readable.from([png]) });
+    const getThumb = vi
+      .spyOn(sourceService, 'getMangaThumbnail')
+      .mockResolvedValueOnce('https://cdn.example/repaired.png');
+    prismaMock.history.updateMany.mockResolvedValueOnce({ count: 1 } as never);
+
+    try {
+      const saved = await cacheService.getOrCacheHistoryThumbnail('suwayomi-1', 'solo-slug');
+      expect(saved).toBe('C:/test/history/cover.png');
+      expect(getThumb).toHaveBeenCalledWith('suwayomi-1', 'src-42');
+      expect(storage.saveHistoryThumbnail).toHaveBeenCalledWith(
+        'suwayomi-1',
+        'solo-slug',
+        png,
+        'png',
+      );
+      expect(prismaMock.history.updateMany).toHaveBeenCalledWith({
+        where: { source: 'suwayomi-1', manga_slug: 'solo-slug' },
+        data: { thumbnail_url: 'https://cdn.example/repaired.png' },
+      });
+    } finally {
+      getThumb.mockRestore();
+    }
   });
 });

@@ -16,6 +16,11 @@ router.post(
 );
 router.get('/status/:manga_id', cacheController.getStatus);
 router.get(
+  '/history-thumbnail/:source_id/:manga_slug',
+  thumbnailRateLimit,
+  cacheController.getHistoryThumbnail,
+);
+router.get(
   '/legacy-thumbnail/:source_id/:manga_id',
   thumbnailRateLimit,
   cacheController.getLegacyThumbnail,

@@ -134,6 +134,25 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
   }
 };
 
+const getHistoryThumbnail = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { source_id, manga_slug } = req.params as { source_id: string; manga_slug: string };
+    if (!source_id || !manga_slug || source_id.length > 128 || manga_slug.length > 512) {
+      throw new NotFoundError('Thumbnail not found');
+    }
+    const file = await cacheService.getOrCacheHistoryThumbnail(source_id, manga_slug);
+    if (!file) throw new NotFoundError('Thumbnail not found');
+    const width = thumbnailWidth(req.query.w);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    const sized = width ? await resizedThumbnail(file, width) : file;
+    return res.sendFile(sized, { dotfiles: 'allow' }, (error) => {
+      if (error) next(error);
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 const getLegacyThumbnail = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { source_id, manga_id } = req.params as { source_id: string; manga_id: string };
@@ -149,6 +168,12 @@ const getLegacyThumbnail = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
-const cacheController = { triggerSync, getStatus, getThumbnail, getLegacyThumbnail };
+const cacheController = {
+  triggerSync,
+  getStatus,
+  getThumbnail,
+  getHistoryThumbnail,
+  getLegacyThumbnail,
+};
 
 export default cacheController;

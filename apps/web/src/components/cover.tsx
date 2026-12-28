@@ -170,7 +170,11 @@ function sizedForBox(src: string, cssWidth: number): string {
 
 function isLocalCachedThumbnail(url: string): boolean {
   try {
-    return new URL(url, 'http://localhost').pathname.includes('/api/cache/thumbnail/');
+    const pathname = new URL(url, 'http://localhost').pathname;
+    return (
+      pathname.includes('/api/cache/thumbnail/') ||
+      pathname.includes('/api/cache/history-thumbnail/')
+    );
   } catch {
     return false;
   }
@@ -369,9 +373,8 @@ export const Cover = memo(function Cover({
 
     // Online library cover failure: ask the server once to refresh a broken/expired cover
     // from the source and persist it to disk so future opens (including offline) work.
-    const libraryMangaId = isLocalCachedThumbnail(src)
-      ? (mangaId ?? cachedThumbnailMangaId(src))
-      : null;
+    const cachedId = cachedThumbnailMangaId(src);
+    const libraryMangaId = cachedId ? (mangaId ?? cachedId) : null;
     if (libraryMangaId) {
       const refreshPromise = refreshLibraryCoverOnce(libraryMangaId);
       if (refreshPromise) {

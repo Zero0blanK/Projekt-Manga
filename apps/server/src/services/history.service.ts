@@ -1,4 +1,5 @@
 import historyRepository from '../repositories/history.repository.js';
+import cacheService from './cache.service.js';
 import { PrismaError, rethrowKnownOrWrap } from '../utils/customErrors.js';
 import type { MangaHistory } from '@projekt-manga/types';
 
@@ -14,6 +15,12 @@ const getHistory = async (user_id?: string, page?: { limit?: number; offset?: nu
 const addHistory = async (historyData: MangaHistory, user_id?: string) => {
   try {
     const newHistory = await historyRepository.addHistory(historyData, user_id);
+    if (!newHistory.manga_id && newHistory.source && newHistory.manga_slug) {
+      cacheService.warmHistoryThumbnail(newHistory.source, newHistory.manga_slug, {
+        hintUrl: newHistory.thumbnail_url ?? historyData.thumbnail_url,
+        hintSourceMangaId: newHistory.source_manga_id ?? historyData.source_manga_id,
+      });
+    }
     return newHistory;
   } catch (error) {
     rethrowKnownOrWrap(error, new PrismaError('Failed to add manga history'));

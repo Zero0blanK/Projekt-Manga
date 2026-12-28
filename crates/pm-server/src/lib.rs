@@ -52,7 +52,7 @@ use sandbox_pool::{BrowserSessionRecord, SandboxPool, SourceCallError, StoredCoo
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -150,6 +150,7 @@ pub(crate) struct AppState {
     pub(crate) activate_token: String,
     pub(crate) activate_tx: broadcast::Sender<DesktopActivateSignal>,
     media_tickets: Arc<Mutex<HashMap<String, MediaTicket>>>,
+    history_thumb_inflight: Arc<Mutex<HashSet<String>>>,
     update_check: Arc<Mutex<UpdateCheckState>>,
 }
 
@@ -1349,6 +1350,41 @@ async fn add_history_route(
     .await
     {
         Ok(Ok(rec)) => {
+            if rec.get("manga_id").and_then(|v| v.as_str()).is_none() {
+                let source = rec
+                    .get("source")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let slug = rec
+                    .get("manga_slug")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if !source.is_empty() && !slug.is_empty() && source != "local" {
+                    let hint_url = rec
+                        .get("thumbnail_url")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    let hint_source_manga_id = rec
+                        .get("source_manga_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    warm_history_thumbnail_bg(
+                        state.clone(),
+                        source,
+                        slug,
+                        hint_url,
+                        hint_source_manga_id,
+                    );
+                }
+            }
             state.announce("progress");
             ok_json(rec).into_response()
         }
@@ -3655,6 +3691,281 @@ async fn get_thumbnail(
     }
 }
 
+const HISTORY_THUMB_EXTENSIONS: &[&str] = &["jpg", "png", "webp", "avif", "gif"];
+
+pub(crate) fn history_thumbnail_key(source_id: &str, manga_slug: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"history-cover\0");
+    hasher.update(source_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(manga_slug.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+pub(crate) fn find_cached_history_thumbnail(
+    dir: &Path,
+    key: &str,
+    width: Option<u32>,
+) -> Option<PathBuf> {
+    for ext in HISTORY_THUMB_EXTENSIONS {
+        let base = dir.join(format!("{key}.{ext}"));
+        if let Some(w) = width {
+            let resized = PathBuf::from(format!("{}.w{}.webp", base.display(), w));
+            if resized.is_file() {
+                return Some(resized);
+            }
+        }
+        if base.is_file() {
+            return Some(base);
+        }
+    }
+    None
+}
+
+pub(crate) async fn write_cached_history_thumbnail(
+    dir: &Path,
+    key: &str,
+    image: &RasterImage,
+) -> std::io::Result<PathBuf> {
+    tokio::fs::create_dir_all(dir).await?;
+    let ext = image.kind.extension();
+    let dest = dir.join(format!("{key}.{ext}"));
+    let tmp = dir.join(format!("{key}.{}.{ext}.tmp", db::new_id()));
+    tokio::fs::write(&tmp, &image.bytes).await?;
+    if let Err(err) = tokio::fs::rename(&tmp, &dest).await {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(err);
+    }
+    for other_ext in HISTORY_THUMB_EXTENSIONS {
+        if *other_ext != ext {
+            let stale = dir.join(format!("{key}.{other_ext}"));
+            let _ = tokio::fs::remove_file(stale).await;
+        }
+    }
+    Ok(dest)
+}
+
+async fn fetch_and_cache_history_thumbnail(
+    state: &AppState,
+    source_id: &str,
+    manga_slug: &str,
+    hint_url: Option<&str>,
+    hint_source_manga_id: Option<&str>,
+) -> Result<RasterImage, Response> {
+    let db_path = state.config.db_path.clone();
+    let thumbs_dir = state.config.thumbnails_dir.clone();
+    let s_lookup = source_id.to_string();
+    let m_lookup = manga_slug.to_string();
+    let (manga_cached_file, db_thumb_url, db_source_manga_id) = tokio::task::spawn_blocking(
+        move || -> (Option<PathBuf>, Option<String>, Option<String>) {
+            let Ok(conn) = db::open_db(&db_path) else {
+                return (None, None, None);
+            };
+            let manga_cached_file = conn
+                .query_row(
+                    "SELECT c.thumbnail_url
+                     FROM mangas m
+                     JOIN caches c ON c.manga_id = m.id
+                     WHERE m.source = ?1 AND m.slug = ?2
+                     LIMIT 1",
+                    params![&s_lookup, &m_lookup],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .and_then(|rel| Path::new(&rel).file_name().map(|n| thumbs_dir.join(n)))
+                .filter(|p| p.is_file());
+
+            let db_thumb_url = conn
+                .query_row(
+                    "SELECT thumbnail_url FROM histories
+                     WHERE source = ?1 AND manga_slug = ?2
+                       AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
+                     ORDER BY last_read DESC LIMIT 1",
+                    params![&s_lookup, &m_lookup],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .or_else(|| {
+                    conn.query_row(
+                        "SELECT thumbnail_url FROM mangas
+                         WHERE source = ?1 AND slug = ?2
+                           AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
+                         LIMIT 1",
+                        params![&s_lookup, &m_lookup],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                });
+
+            let db_source_manga_id = conn
+                .query_row(
+                    "SELECT source_manga_id FROM histories
+                     WHERE source = ?1 AND manga_slug = ?2
+                       AND source_manga_id IS NOT NULL AND source_manga_id != ''
+                     ORDER BY last_read DESC LIMIT 1",
+                    params![&s_lookup, &m_lookup],
+                    |r| r.get::<_, String>(0),
+                )
+                .optional()
+                .ok()
+                .flatten();
+
+            (manga_cached_file, db_thumb_url, db_source_manga_id)
+        },
+    )
+    .await
+    .unwrap_or((None, None, None));
+
+    let history_dir = state.config.thumbnails_dir.join("history");
+    let key = history_thumbnail_key(source_id, manga_slug);
+
+    if let Some(cached_path) = manga_cached_file {
+        if let Ok(image) = RasterImage::read_file(&cached_path, MAX_IMAGE_BYTES).await {
+            let _ = write_cached_history_thumbnail(&history_dir, &key, &image).await;
+            return Ok(image);
+        }
+    }
+
+    let stored_url = hint_url
+        .map(str::trim)
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(ToString::to_string)
+        .or_else(|| {
+            db_thumb_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .map(ToString::to_string)
+        });
+
+    let mut first_err: Option<Response> = None;
+    if let Some(ref raw_url) = stored_url {
+        match fetch_source_image(state, raw_url, Some(source_id), None).await {
+            Ok(image) => {
+                let _ = write_cached_history_thumbnail(&history_dir, &key, &image).await;
+                return Ok(image);
+            }
+            Err(resp) => first_err = Some(resp),
+        }
+    }
+
+    // Stored URL failed (e.g., stopped/re-ported Suwayomi, expired signed CDN URL, or missing):
+    // ask the source for a fresh cover URL and persist both the image and repaired URL.
+    let lookup_primary = hint_source_manga_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or(db_source_manga_id)
+        .unwrap_or_else(|| manga_slug.to_string());
+
+    let mut fresh_url = fetch_fresh_source_thumbnail_url(state, source_id, &lookup_primary).await;
+    if fresh_url.is_none() && lookup_primary != manga_slug {
+        fresh_url = fetch_fresh_source_thumbnail_url(state, source_id, manga_slug).await;
+    }
+
+    if let Some(fresh) = fresh_url {
+        if let Ok(image) = fetch_source_image(state, &fresh, Some(source_id), None).await {
+            let _ = write_cached_history_thumbnail(&history_dir, &key, &image).await;
+            if stored_url.as_deref() != Some(fresh.as_str()) {
+                let db_path_u = state.config.db_path.clone();
+                let s_u = source_id.to_string();
+                let m_u = manga_slug.to_string();
+                let url_u = fresh.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Ok(conn) = db::open_db(&db_path_u) {
+                        let _ = conn.execute(
+                            "UPDATE histories SET thumbnail_url = ?1 WHERE source = ?2 AND manga_slug = ?3",
+                            params![url_u, s_u, m_u],
+                        );
+                    }
+                })
+                .await;
+            }
+            return Ok(image);
+        }
+    }
+
+    Err(first_err
+        .unwrap_or_else(|| err_json(StatusCode::NOT_FOUND, "Thumbnail not found", Some("NOT_FOUND"), None)))
+}
+
+fn warm_history_thumbnail_bg(
+    state: AppState,
+    source_id: String,
+    manga_slug: String,
+    hint_url: Option<String>,
+    hint_source_manga_id: Option<String>,
+) {
+    tokio::spawn(async move {
+        let key = history_thumbnail_key(&source_id, &manga_slug);
+        let history_dir = state.config.thumbnails_dir.join("history");
+        if find_cached_history_thumbnail(&history_dir, &key, None).is_some() {
+            return;
+        }
+        {
+            let mut inflight = state.history_thumb_inflight.lock().await;
+            if !inflight.insert(key.clone()) {
+                return;
+            }
+        }
+        let _ = fetch_and_cache_history_thumbnail(
+            &state,
+            &source_id,
+            &manga_slug,
+            hint_url.as_deref(),
+            hint_source_manga_id.as_deref(),
+        )
+        .await;
+        let mut inflight = state.history_thumb_inflight.lock().await;
+        inflight.remove(&key);
+    });
+}
+
+async fn get_history_thumbnail(
+    State(state): State<AppState>,
+    AxumPath((source_id, manga_slug)): AxumPath<(String, String)>,
+    Query(q): Query<ThumbnailQuery>,
+) -> Response {
+    if source_id.is_empty()
+        || manga_slug.is_empty()
+        || source_id.len() > 128
+        || manga_slug.len() > 512
+    {
+        return err_json(
+            StatusCode::NOT_FOUND,
+            "Thumbnail not found",
+            Some("NOT_FOUND"),
+            None,
+        );
+    }
+    let history_dir = state.config.thumbnails_dir.join("history");
+    let key = history_thumbnail_key(&source_id, &manga_slug);
+    let width = q.w;
+    let cached_path = tokio::task::spawn_blocking(move || {
+        find_cached_history_thumbnail(&history_dir, &key, width)
+    })
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(path) = cached_path {
+        if let Ok(image) = RasterImage::read_file(&path, MAX_IMAGE_BYTES).await {
+            return image.into_response(cover_cache_control(q.v.as_deref(), ""));
+        }
+    }
+
+    match fetch_and_cache_history_thumbnail(&state, &source_id, &manga_slug, None, None).await {
+        Ok(image) => image.into_response(cover_cache_control(q.v.as_deref(), "")),
+        Err(response) => response,
+    }
+}
+
 async fn fetch_fresh_source_thumbnail_url(
     state: &AppState,
     source_id: &str,
@@ -5315,6 +5626,7 @@ fn try_build_router(config: ServerConfig, port: u16) -> std::io::Result<(Router,
         activate_token,
         activate_tx,
         media_tickets: Arc::new(Mutex::new(HashMap::new())),
+        history_thumb_inflight: Arc::new(Mutex::new(HashSet::new())),
         update_check: Arc::new(Mutex::new(UpdateCheckState {
             running: false,
             last: None,
@@ -5409,6 +5721,10 @@ fn try_build_router(config: ServerConfig, port: u16) -> std::io::Result<(Router,
         .route("/api/source/{source_id}/keys-from-urls", post(source_keys_from_urls))
         // Cache / Thumbnails
         .route("/api/cache/thumbnail/{manga_id}", get(get_thumbnail))
+        .route(
+            "/api/cache/history-thumbnail/{source_id}/{manga_slug}",
+            get(get_history_thumbnail),
+        )
         .route(
             "/api/cache/legacy-thumbnail/{source_id}/{manga_id}",
             get(get_legacy_thumbnail),

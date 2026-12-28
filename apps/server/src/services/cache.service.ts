@@ -237,6 +237,149 @@ const syncThumbnailUnlocked = async (
 };
 
 const pendingByManga = new Map<string, Promise<void>>();
+const pendingByHistoryKey = new Map<string, Promise<string | null>>();
+
+type HistoryThumbnailOptions = {
+  hintUrl?: string | null;
+  hintSourceMangaId?: string | null;
+};
+
+/**
+ * Resolves a non-library history title's cover on disk, fetching and persisting it from the
+ * stored thumbnail URL or a fresh source lookup on first miss so subsequent app launches
+ * (including offline or before an extension engine finishes starting) show it immediately.
+ */
+const resolveOrCacheHistoryThumbnailUnlocked = async (
+  sourceId: string,
+  mangaSlug: string,
+  options?: HistoryThumbnailOptions,
+): Promise<string | null> => {
+  const existing = await storage.findHistoryThumbnail(sourceId, mangaSlug);
+  if (existing) return existing;
+
+  // If a manga row exists for (source, slug) and already has a cached cover, copy it straight over.
+  const manga = await prisma.manga
+    .findUnique({
+      where: { source_slug: { source: sourceId, slug: mangaSlug } },
+      select: { id: true, thumbnail_url: true },
+    })
+    .catch(() => null);
+  if (manga) {
+    const mangaCache = await cacheRepository.findByMangaId(manga.id).catch(() => null);
+    if (mangaCache?.thumbnail_url) {
+      try {
+        const cachedFile = storage.resolveCachedThumbnail(mangaCache.thumbnail_url);
+        const bytes = await (await import('node:fs/promises')).readFile(cachedFile);
+        const imageType = detectRasterImageType(bytes);
+        if (imageType) {
+          const saved = await storage.saveHistoryThumbnail(
+            sourceId,
+            mangaSlug,
+            bytes,
+            extensionByType[imageType],
+          );
+          await prewarmThumbnailSizes(saved);
+          return saved;
+        }
+      } catch {
+        // Fall through to live fetch.
+      }
+    }
+  }
+
+  const latestHistory = await prisma.history
+    .findFirst({
+      where: {
+        source: sourceId,
+        manga_slug: mangaSlug,
+        deleted_at: null,
+      },
+      orderBy: [{ last_read: 'desc' }, { id: 'desc' }],
+      select: { thumbnail_url: true, source_manga_id: true },
+    })
+    .catch(() => null);
+
+  const storedCandidates = [options?.hintUrl, latestHistory?.thumbnail_url, manga?.thumbnail_url]
+    .map((u) => (typeof u === 'string' ? u.trim() : ''))
+    .filter((u) => /^https?:\/\//i.test(u));
+  const storedUrl = storedCandidates[0] ?? null;
+
+  let fetched: { image: Buffer; imageType: string } | null = null;
+  if (storedUrl) {
+    try {
+      fetched = await downloadImage(storedUrl, sourceId);
+    } catch {
+      fetched = null;
+    }
+  }
+
+  let refreshedUrl: string | null = null;
+  if (!fetched) {
+    const lookupPrimary =
+      options?.hintSourceMangaId?.trim() || latestHistory?.source_manga_id?.trim() || mangaSlug;
+    let candidate = await resolveFreshSourceThumbnail(sourceId, lookupPrimary);
+    if (!candidate && lookupPrimary !== mangaSlug) {
+      candidate = await resolveFreshSourceThumbnail(sourceId, mangaSlug);
+    }
+    if (candidate) {
+      try {
+        fetched = await downloadImage(candidate, sourceId);
+        refreshedUrl = candidate;
+      } catch {
+        fetched = null;
+      }
+    }
+  }
+
+  if (!fetched) return null;
+
+  const saved = await storage.saveHistoryThumbnail(
+    sourceId,
+    mangaSlug,
+    fetched.image,
+    extensionByType[fetched.imageType],
+  );
+  await prewarmThumbnailSizes(saved);
+
+  if (refreshedUrl && refreshedUrl !== storedUrl) {
+    await prisma.history
+      .updateMany({
+        where: { source: sourceId, manga_slug: mangaSlug },
+        data: { thumbnail_url: refreshedUrl },
+      })
+      .catch(() => undefined);
+  }
+
+  return saved;
+};
+
+const getOrCacheHistoryThumbnail = async (
+  sourceId: string,
+  mangaSlug: string,
+  options?: HistoryThumbnailOptions,
+): Promise<string | null> => {
+  const existing = await storage.findHistoryThumbnail(sourceId, mangaSlug);
+  if (existing) return existing;
+
+  const key = `${sourceId}\0${mangaSlug}`;
+  const inFlight = pendingByHistoryKey.get(key);
+  if (inFlight) return inFlight;
+
+  const work = resolveOrCacheHistoryThumbnailUnlocked(sourceId, mangaSlug, options).finally(() => {
+    if (pendingByHistoryKey.get(key) === work) pendingByHistoryKey.delete(key);
+  });
+  pendingByHistoryKey.set(key, work);
+  return work;
+};
+
+const warmHistoryThumbnail = (
+  sourceId: string,
+  mangaSlug: string,
+  options?: HistoryThumbnailOptions,
+): void => {
+  if (!sourceId || !mangaSlug || sourceId === 'local') return;
+  void getOrCacheHistoryThumbnail(sourceId, mangaSlug, options).catch(() => undefined);
+};
 
 /** Custom covers share the thumbnails folder, so they count as referenced too. */
 const pruneOrphanedThumbnails = async (): Promise<number> => {
@@ -267,6 +410,11 @@ const syncThumbnail = async (
   }
 };
 
-const cacheService = { syncThumbnail, pruneOrphanedThumbnails };
+const cacheService = {
+  syncThumbnail,
+  pruneOrphanedThumbnails,
+  getOrCacheHistoryThumbnail,
+  warmHistoryThumbnail,
+};
 
 export default cacheService;

@@ -12,6 +12,7 @@ vi.mock('@/lib/session-resource', () => ({
 vi.mock('@projekt-manga/api-client', () => ({
   getHistory,
   deleteHistory,
+  buildApiUrl: (path: string) => `/api${path}`,
   buildImageProxyUrl: (url: string) => url,
 }));
 vi.mock('@/lib/library-store', () => ({

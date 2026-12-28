@@ -1792,11 +1792,13 @@ pub fn list_history_for_user(
     let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
         let title = r
             .get::<_, Option<String>>(12)?
-            .or_else(|| r.get::<_, Option<String>>(5).ok().flatten())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| r.get::<_, Option<String>>(5).ok().flatten().filter(|s| !s.trim().is_empty()))
             .unwrap_or_default();
         let thumb = r
             .get::<_, Option<String>>(13)?
-            .or_else(|| r.get::<_, Option<String>>(6).ok().flatten())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| r.get::<_, Option<String>>(6).ok().flatten().filter(|s| !s.trim().is_empty()))
             .unwrap_or_default();
         Ok(json!({
             "id": r.get::<_, String>(0)?,
@@ -1821,7 +1823,18 @@ pub fn list_history_for_user(
     };
     if let Some(uid) = user_id {
         let mut stmt = conn.prepare(
-            "SELECT h.id, h.source, h.manga_id, h.manga_slug, h.source_manga_id, h.title, h.thumbnail_url,
+            "SELECT h.id, h.source, h.manga_id, h.manga_slug, h.source_manga_id, h.title,
+                    COALESCE(
+                        NULLIF(h.thumbnail_url, ''),
+                        (SELECT m2.thumbnail_url FROM mangas m2
+                         WHERE m2.source = h.source AND m2.slug = h.manga_slug
+                           AND m2.thumbnail_url IS NOT NULL AND m2.thumbnail_url != ''
+                         LIMIT 1),
+                        (SELECT h2.thumbnail_url FROM histories h2
+                         WHERE h2.source = h.source AND h2.manga_slug = h.manga_slug
+                           AND h2.thumbnail_url IS NOT NULL AND h2.thumbnail_url != ''
+                         ORDER BY h2.last_read DESC LIMIT 1)
+                    ) AS resolved_history_thumb,
                     h.chapter_id, h.read_at, h.last_read, h.pages_read, h.time_read,
                     m.title AS manga_title, m.thumbnail_url AS manga_thumb, m.kind,
                     c.chapter_number, c.name AS chapter_name, c.source_chapter_key,
@@ -1838,7 +1851,18 @@ pub fn list_history_for_user(
         return Ok(rows);
     }
     let mut stmt = conn.prepare(
-        "SELECT h.id, h.source, h.manga_id, h.manga_slug, h.source_manga_id, h.title, h.thumbnail_url,
+        "SELECT h.id, h.source, h.manga_id, h.manga_slug, h.source_manga_id, h.title,
+                COALESCE(
+                    NULLIF(h.thumbnail_url, ''),
+                    (SELECT m2.thumbnail_url FROM mangas m2
+                     WHERE m2.source = h.source AND m2.slug = h.manga_slug
+                       AND m2.thumbnail_url IS NOT NULL AND m2.thumbnail_url != ''
+                     LIMIT 1),
+                    (SELECT h2.thumbnail_url FROM histories h2
+                     WHERE h2.source = h.source AND h2.manga_slug = h.manga_slug
+                       AND h2.thumbnail_url IS NOT NULL AND h2.thumbnail_url != ''
+                     ORDER BY h2.last_read DESC LIMIT 1)
+                ) AS resolved_history_thumb,
                 h.chapter_id, h.read_at, h.last_read, h.pages_read, h.time_read,
                 m.title AS manga_title, m.thumbnail_url AS manga_thumb, m.kind,
                 c.chapter_number, c.name AS chapter_name, c.source_chapter_key,
@@ -1890,9 +1914,52 @@ pub fn add_history_for_user(
             )
             .ok()
         });
-    let source_manga_id = body.get("source_manga_id").and_then(|v| v.as_str());
+    let source_manga_id = body
+        .get("source_manga_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            conn.query_row(
+                "SELECT source_manga_id FROM histories
+                 WHERE source = ?1 AND manga_slug = ?2
+                   AND source_manga_id IS NOT NULL AND source_manga_id != ''
+                 ORDER BY last_read DESC LIMIT 1",
+                params![source, manga_slug],
+                |r| r.get(0),
+            )
+            .ok()
+        });
     let title = body.get("title").and_then(|v| v.as_str());
-    let thumbnail_url = body.get("thumbnail_url").and_then(|v| v.as_str());
+    let thumbnail_url = body
+        .get("thumbnail_url")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            conn.query_row(
+                "SELECT thumbnail_url FROM histories
+                 WHERE source = ?1 AND manga_slug = ?2
+                   AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
+                 ORDER BY last_read DESC LIMIT 1",
+                params![source, manga_slug],
+                |r| r.get(0),
+            )
+            .ok()
+        })
+        .or_else(|| {
+            conn.query_row(
+                "SELECT thumbnail_url FROM mangas
+                 WHERE source = ?1 AND slug = ?2
+                   AND thumbnail_url IS NOT NULL AND thumbnail_url != ''
+                 LIMIT 1",
+                params![source, manga_slug],
+                |r| r.get(0),
+            )
+            .ok()
+        });
     let pages_read = body.get("pages_read").and_then(|v| v.as_i64()).unwrap_or(0);
     let time_read = body.get("time_read").and_then(|v| v.as_i64()).unwrap_or(0);
     let now = now_iso();
@@ -1907,9 +1974,9 @@ pub fn add_history_for_user(
             source,
             &manga_id,
             manga_slug,
-            source_manga_id,
+            &source_manga_id,
             title,
-            thumbnail_url,
+            &thumbnail_url,
             &chapter_id,
             user_id,
             &now,
@@ -1928,9 +1995,9 @@ pub fn add_history_for_user(
                     source,
                     &manga_id,
                     manga_slug,
-                    source_manga_id,
+                    &source_manga_id,
                     title,
-                    thumbnail_url,
+                    &thumbnail_url,
                     &chapter_id,
                     user_id,
                     &now,
@@ -1948,6 +2015,8 @@ pub fn add_history_for_user(
         "source": source,
         "manga_id": manga_id,
         "manga_slug": manga_slug,
+        "source_manga_id": source_manga_id,
+        "thumbnail_url": thumbnail_url,
         "chapter_id": chapter_id,
         "read_at": now,
         "last_read": now,

@@ -24,7 +24,7 @@ import { refreshDownloads } from '@/components/downloads/row-data';
 import { useCurrentUser } from '@/lib/session-resource';
 import { useHistory } from '@/lib/shared-queries';
 import { queryClient, queryKeys } from '@/lib/query-client';
-import { sourcePreviewSeed } from '@/lib/source-preview-seed';
+import { extractSeedRawThumbnailUrl, sourcePreviewSeed } from '@/lib/source-preview-seed';
 import type { PublicUser } from '@projekt-manga/api-client';
 
 /** Source-backed manga preview page; creates a backing library row lazily only when needed. */
@@ -339,6 +339,13 @@ function SourcePreviewContent({
         }
       : null;
 
+  const fallbackRawThumb = useMemo(() => {
+    if (details.thumbnail_url) return details.thumbnail_url;
+    const seed =
+      sourcePreviewSeed(sourceId, details.id) ?? sourcePreviewSeed(sourceId, details.slug);
+    return extractSeedRawThumbnailUrl(seed) ?? '';
+  }, [details.thumbnail_url, details.id, details.slug, sourceId]);
+
   return (
     <MangaDetailLayout
       manga={known ?? sourceManga}
@@ -404,7 +411,7 @@ function SourcePreviewContent({
         sourceMangaId={details.id}
         sourceId={sourceId}
         mangaTitle={details.title}
-        thumbnailUrl={details.thumbnail_url}
+        thumbnailUrl={fallbackRawThumb}
         readChapterIds={readChapterIds}
         chapterProgress={mergedChapterProgress}
         readerHref={readerHref}
