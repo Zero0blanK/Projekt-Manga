@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   installAnimeEngineSolver,
   saveAnimeEngineSolverSettings,
@@ -13,7 +13,15 @@ import {
   type ProMaSolverStatus,
   type ProMaSolverTestResult,
 } from '@projekt-manga/api-client';
-import { CheckCircle2, Download, ExternalLink, Shield, Trash2, Wifi } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Shield,
+  TriangleAlert,
+  Trash2,
+  Wifi,
+} from 'lucide-react';
 import { ActionButton, ToggleSwitch } from '@/components/settings/field-controls';
 import { SelectMenu } from '@/components/ui/select-menu';
 import { useConfirm } from '@/hooks/use-confirm';
@@ -66,6 +74,7 @@ export function ProMaSolverSection({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProMaSolverTestResult | null>(null);
   const [testError, setTestError] = useState<string | null>(null);
+  const activeCheck = useRef<AbortController | null>(null);
   const { confirm, dialog } = useConfirm();
 
   useEffect(() => {
@@ -76,13 +85,30 @@ export function ProMaSolverSection({
     setByparrUrl(solver.byparrUrl);
   }, [solver.byparrUrl]);
 
+  useEffect(() => {
+    setTesting(false);
+    setTestResult(null);
+    setTestError(null);
+    return () => {
+      activeCheck.current?.abort();
+      activeCheck.current = null;
+    };
+  }, [solver.provider, solver.flareSolverrMode, solver.flareSolverrUrl, solver.byparrUrl]);
+
   const busy = disabled || testing;
   const managed = solver.managedFlareSolverr;
   const badge = solverSummaryLabel(solver);
 
-  const savePatch = (patch: ProMaSolverPatch, done?: string) => {
+  const clearCheck = () => {
+    activeCheck.current?.abort();
+    activeCheck.current = null;
+    setTesting(false);
     setTestResult(null);
     setTestError(null);
+  };
+
+  const savePatch = (patch: ProMaSolverPatch, done?: string) => {
+    clearCheck();
     void onMutate(
       () => saveAnimeEngineSolverSettings(patch),
       "Couldn't save solver settings.",
@@ -105,16 +131,27 @@ export function ProMaSolverSection({
   };
 
   const runTest = async (provider: ProMaSolverProvider, url?: string) => {
+    if (activeCheck.current) return;
+    const controller = new AbortController();
+    activeCheck.current = controller;
     setTesting(true);
     setTestResult(null);
     setTestError(null);
     try {
-      const res = await testAnimeEngineSolver(url ? { provider, url } : { provider });
-      setTestResult(res);
+      const res = await testAnimeEngineSolver(
+        url ? { provider, url } : { provider },
+        controller.signal,
+      );
+      if (activeCheck.current === controller) setTestResult(res);
     } catch (error) {
-      setTestError(error instanceof Error ? error.message : 'Solver connection test failed.');
+      if (activeCheck.current === controller) {
+        setTestError(error instanceof Error ? error.message : 'Solver connection test failed.');
+      }
     } finally {
-      setTesting(false);
+      if (activeCheck.current === controller) {
+        activeCheck.current = null;
+        setTesting(false);
+      }
     }
   };
 
@@ -364,7 +401,10 @@ export function ProMaSolverSection({
                   type="url"
                   required
                   value={flareUrl}
-                  onChange={(e) => setFlareUrl(e.target.value)}
+                  onChange={(e) => {
+                    clearCheck();
+                    setFlareUrl(e.target.value);
+                  }}
                   placeholder="http://127.0.0.1:8191"
                   className="min-w-0 flex-1 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
                 />
@@ -424,7 +464,10 @@ export function ProMaSolverSection({
                 type="url"
                 required
                 value={byparrUrl}
-                onChange={(e) => setByparrUrl(e.target.value)}
+                onChange={(e) => {
+                  clearCheck();
+                  setByparrUrl(e.target.value);
+                }}
                 placeholder={solver.byparr.defaultUrl}
                 className="min-w-0 flex-1 rounded-lg border border-border/60 bg-background px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary/60"
               />
@@ -470,20 +513,36 @@ export function ProMaSolverSection({
       )}
 
       {/* Connection Test Result */}
+      {testing && (
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span role="status">Checking service health…</span>
+          <ActionButton onClick={clearCheck}>Cancel test</ActionButton>
+        </div>
+      )}
       {testResult && (
         <div
           role="status"
-          className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-400"
+          className={cn(
+            'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs',
+            testResult.warning || testResult.detectedProvider === 'unknown'
+              ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+          )}
         >
-          <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          {testResult.warning || testResult.detectedProvider === 'unknown' ? (
+            <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          )}
           <div className="space-y-0.5">
             <div>
-              Connected to{' '}
-              <span className="font-medium">
-                {testResult.detectedProvider === 'unknown'
-                  ? testResult.url
-                  : testResult.detectedProvider}
-              </span>
+              {testResult.detectedProvider === 'unknown' ? (
+                'Service responded'
+              ) : (
+                <>
+                  Connected to <span className="font-medium">{testResult.detectedProvider}</span>
+                </>
+              )}
               {testResult.version ? ` v${testResult.version}` : ''} · {testResult.latencyMs} ms
             </div>
             {testResult.warning && (

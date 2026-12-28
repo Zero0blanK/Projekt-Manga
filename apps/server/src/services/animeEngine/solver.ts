@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import net from 'node:net';
@@ -103,7 +104,10 @@ export function normalizeSolverUrl(raw: string): string {
   if (parsed.username || parsed.password) {
     throw new Error('Solver URL must not include embedded credentials.');
   }
-  let clean = trimmed.replace(/\/+$/, '');
+  if (parsed.href.includes('?') || parsed.href.includes('#')) {
+    throw new Error('Solver URL must not include a query or fragment.');
+  }
+  let clean = parsed.href.replace(/\/+$/, '');
   if (clean.toLowerCase().endsWith('/v1')) {
     clean = clean.slice(0, -3).replace(/\/+$/, '');
   }
@@ -214,7 +218,11 @@ export function findInstalledProMaFlareSolverr(
   try {
     const versions = fs
       .readdirSync(root, { withFileTypes: true })
-      .filter((e) => e.isDirectory() && e.name !== 'home' && e.name !== 'staging')
+      .filter((e) => {
+        if (!e.isDirectory()) return false;
+        const lower = e.name.toLowerCase();
+        return lower !== 'home' && !lower.startsWith('home-') && lower !== 'staging';
+      })
       .map((e) => {
         const exe = findExeRecursive(path.join(root, e.name), target, 3);
         return exe ? { version: e.name, exe } : null;
@@ -244,16 +252,106 @@ function freeLoopbackPort(): Promise<number> {
   });
 }
 
+function cleanupOrphanedFlareSolverrProcesses(root: string): void {
+  if (!fs.existsSync(root)) return;
+  if (process.platform === 'win32') {
+    const resolved = path.resolve(root).replace(/'/g, "''");
+    const script = [
+      `$prefix = '${resolved}\\'.ToLowerInvariant()`,
+      "$names = @('flaresolverr.exe','chromedriver.exe','undetected_chromedriver.exe','chrome.exe','chromium.exe')",
+      'Get-CimInstance Win32_Process | Where-Object {',
+      '  $_.ExecutablePath -and ($names -contains $_.Name.ToLowerInvariant()) -and $_.ExecutablePath.ToLowerInvariant().StartsWith($prefix)',
+      '} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+    ].join('; ');
+    try {
+      spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', script],
+        { windowsHide: true, stdio: 'ignore', timeout: 5_000 },
+      );
+    } catch {
+      // Best-effort orphan cleanup.
+    }
+  }
+}
+
+async function prepareFlareSolverrHome(root: string): Promise<string> {
+  try {
+    const entries = await fsp.readdir(root, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isDirectory() && entry.name.toLowerCase().startsWith('home-')) {
+        await fsp.rm(path.join(root, entry.name), REMOVE_FOLDER).catch(() => undefined);
+      }
+    }
+  } catch {
+    // Root may not exist yet.
+  }
+
+  const defaultHome = path.join(root, 'home');
+  const ucDirs = [
+    path.join(defaultHome, 'appdata', 'roaming', 'undetected_chromedriver'),
+    path.join(defaultHome, '.local', 'share', 'undetected_chromedriver'),
+  ];
+  let locked = false;
+  for (const uc of ucDirs) {
+    if (fs.existsSync(uc)) {
+      try {
+        await fsp.rm(uc, { recursive: true, force: true });
+      } catch {
+        locked = true;
+      }
+    }
+  }
+
+  const chosen = locked ? path.join(root, `home-${crypto.randomUUID().slice(0, 8)}`) : defaultHome;
+  await fsp.mkdir(path.join(chosen, 'appdata', 'roaming'), { recursive: true });
+  await fsp.mkdir(path.join(chosen, 'appdata', 'local'), { recursive: true });
+  return chosen;
+}
+
+function summarizeSolverOutput(lines: string[]): string | null {
+  if (lines.length === 0) return null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const lower = line.toLowerCase();
+    if (lower.includes('failed to execute script')) continue;
+    if (
+      lower.includes('permissionerror') ||
+      lower.includes('exception:') ||
+      lower.includes('error:') ||
+      lower.includes(' error ') ||
+      lower.includes('fatal')
+    ) {
+      return line;
+    }
+  }
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].toLowerCase().includes('failed to execute script')) return lines[i];
+  }
+  return lines.at(-1) ?? null;
+}
+
 export async function startManagedProMaFlareSolverr(engineRoot: string): Promise<string | null> {
   if (solverChild && solverChild.exitCode === null && solverLiveUrl) return solverLiveUrl;
-  await stopManagedProMaFlareSolverr();
+  await stopManagedProMaFlareSolverr(engineRoot);
   solverError = null;
   const installed = findInstalledProMaFlareSolverr(engineRoot);
   if (!installed) return null;
 
-  const home = path.join(flareSolverrRoot(engineRoot), 'home');
-  await fsp.mkdir(home, { recursive: true });
+  const root = flareSolverrRoot(engineRoot);
+  cleanupOrphanedFlareSolverrProcesses(root);
+  const home = await prepareFlareSolverrHome(root);
   const port = await freeLoopbackPort();
+  const outputTail: string[] = [];
+  const collectChunk = (chunk: Buffer | string) => {
+    for (const raw of String(chunk).split(/\r?\n/)) {
+      const trimmed = raw.trim();
+      if (!trimmed) continue;
+      outputTail.push(trimmed.length > 260 ? `${trimmed.slice(0, 260)}...` : trimmed);
+      while (outputTail.length > 30) outputTail.shift();
+    }
+  };
+
   const proc = spawn(installed.exe, [], {
     cwd: path.dirname(installed.exe),
     env: {
@@ -264,10 +362,18 @@ export async function startManagedProMaFlareSolverr(engineRoot: string): Promise
       LOG_LEVEL: 'info',
       HOME: home,
       USERPROFILE: home,
+      ...(process.platform === 'win32'
+        ? {
+            APPDATA: path.join(home, 'appdata', 'roaming'),
+            LOCALAPPDATA: path.join(home, 'appdata', 'local'),
+          }
+        : {}),
     },
-    stdio: ['ignore', 'ignore', 'ignore'],
+    stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  proc.stdout?.on('data', collectChunk);
+  proc.stderr?.on('data', collectChunk);
   solverChild = proc;
   const url = `http://127.0.0.1:${port}`;
   solverLiveUrl = url;
@@ -277,13 +383,19 @@ export async function startManagedProMaFlareSolverr(engineRoot: string): Promise
     solverChild = null;
     solverLiveUrl = null;
     if (code !== 0 && signal !== 'SIGTERM' && signal !== 'SIGKILL') {
-      solverError = `FlareSolverr stopped (${signal ?? `exit code ${code}`}).`;
+      const detail = summarizeSolverOutput(outputTail);
+      solverError = detail
+        ? `FlareSolverr stopped (${signal ?? `exit code ${code}`}): ${detail}`
+        : `FlareSolverr stopped (${signal ?? `exit code ${code}`}).`;
     }
   });
 
   const deadline = Date.now() + 45_000;
   while (Date.now() < deadline) {
-    if (solverChild !== proc) return null;
+    if (solverChild !== proc) {
+      cleanupOrphanedFlareSolverrProcesses(root);
+      return null;
+    }
     try {
       const resp = await fetch(`${url}/health`, { signal: AbortSignal.timeout(3_000) });
       if (resp.ok) return url;
@@ -292,12 +404,15 @@ export async function startManagedProMaFlareSolverr(engineRoot: string): Promise
     }
     await new Promise((r) => setTimeout(r, 400));
   }
-  await stopManagedProMaFlareSolverr();
-  solverError = "FlareSolverr didn't become ready in time.";
+  const detail = summarizeSolverOutput(outputTail);
+  await stopManagedProMaFlareSolverr(engineRoot);
+  solverError = detail
+    ? `FlareSolverr didn't become ready in time: ${detail}`
+    : "FlareSolverr didn't become ready in time.";
   return null;
 }
 
-export async function stopManagedProMaFlareSolverr(): Promise<void> {
+export async function stopManagedProMaFlareSolverr(engineRoot?: string): Promise<void> {
   if (solverDownloading) {
     solverDownloading.abort();
     solverDownloading = null;
@@ -305,18 +420,20 @@ export async function stopManagedProMaFlareSolverr(): Promise<void> {
   const proc = solverChild;
   solverChild = null;
   solverLiveUrl = null;
-  if (!proc || proc.exitCode !== null) return;
-  const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()));
-  if (process.platform === 'win32' && proc.pid) {
-    spawn('taskkill.exe', ['/T', '/F', '/PID', String(proc.pid)], {
-      windowsHide: true,
-      stdio: 'ignore',
-    });
-  } else {
-    proc.kill('SIGTERM');
+  if (proc && proc.exitCode === null) {
+    const exited = new Promise<void>((resolve) => proc.once('exit', () => resolve()));
+    if (process.platform === 'win32' && proc.pid) {
+      spawn('taskkill.exe', ['/T', '/F', '/PID', String(proc.pid)], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+    } else {
+      proc.kill('SIGTERM');
+    }
+    await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 4_000).unref())]);
+    if (proc.exitCode === null) proc.kill('SIGKILL');
   }
-  await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 4_000).unref())]);
-  if (proc.exitCode === null) proc.kill('SIGKILL');
+  if (engineRoot) cleanupOrphanedFlareSolverrProcesses(flareSolverrRoot(engineRoot));
 }
 
 export function killManagedProMaFlareSolverrNow(): void {
@@ -498,6 +615,7 @@ export function installProMaManagedFlareSolverr(
           solverDownloadTotal = total;
         },
       });
+      await stopManagedProMaFlareSolverr(engineRoot);
       const target = path.join(root, safeName(rel.version));
       await fsp.rm(target, REMOVE_FOLDER);
       await unpack(archive, target, abort.signal);
@@ -523,7 +641,7 @@ export function installProMaManagedFlareSolverr(
 }
 
 export async function uninstallProMaManagedFlareSolverr(engineRoot: string): Promise<void> {
-  await stopManagedProMaFlareSolverr();
+  await stopManagedProMaFlareSolverr(engineRoot);
   await fsp.rm(flareSolverrRoot(engineRoot), REMOVE_FOLDER);
   const cfg = readProMaSolverConfig(engineRoot);
   if (cfg.provider === 'flaresolverr' && cfg.flareSolverrMode === 'managed') {
@@ -550,7 +668,8 @@ export async function testProMaSolverConnection(
     const live = await startManagedProMaFlareSolverr(engineRoot);
     if (!live) {
       throw new Error(
-        'Built-in FlareSolverr is not running. Install it or switch to External URL.',
+        solverError ??
+          'Built-in FlareSolverr is not running. Install it or switch to External URL.',
       );
     }
     targetUrl = live;
@@ -558,65 +677,142 @@ export async function testProMaSolverConnection(
     throw new Error('Select FlareSolverr or Byparr before testing.');
   }
 
-  const startedAt = Date.now();
-  let lastError = '';
+  // Only manual settings diagnostics share a request. Remove it immediately after
+  // completion so an explicit retest always reports the current service state.
+  const key = JSON.stringify([expectedProvider, targetUrl]);
+  const pending = connectionChecks.get(key);
+  if (pending) return pending;
+  if (connectionChecks.size >= 8) throw new Error('Connection checks are busy. Try again shortly.');
+  const check = inspectHealth(targetUrl, expectedProvider).finally(() =>
+    connectionChecks.delete(key),
+  );
+  connectionChecks.set(key, check);
+  return check;
+}
+
+const connectionChecks = new Map<string, Promise<ProMaSolverTestResult>>();
+const MAX_HEALTH_BYTES = 64 * 1024;
+
+async function readHealthResponse(response: Response): Promise<string> {
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let bytes = 0;
   let text = '';
-  let parsed: Record<string, unknown> | null = null;
-
-  for (const probePath of ['/health', '/']) {
-    const probeUrl = `${targetUrl}${probePath}`;
-    try {
-      const resp = await fetch(probeUrl, { signal: AbortSignal.timeout(8_000) });
-      if (resp.ok) {
-        text = await resp.text();
-        try {
-          parsed = JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          parsed = null;
-        }
-        lastError = '';
-        break;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > MAX_HEALTH_BYTES) {
+        throw new Error('Health response exceeded 64 KiB. Check the configured service URL.');
       }
-      lastError = `Solver at ${probeUrl} answered HTTP ${resp.status}`;
-    } catch (err) {
-      lastError = `Could not reach ${targetUrl}: ${err instanceof Error ? err.message : String(err)}`;
+      text += decoder.decode(value, { stream: true });
     }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+async function inspectHealth(
+  targetUrl: string,
+  expectedProvider: ProMaSolverProvider,
+): Promise<ProMaSolverTestResult> {
+  const startedAt = performance.now();
+  const signal = AbortSignal.timeout(8_000);
+  let text: string;
+  try {
+    const get = (pathname: string) =>
+      fetch(targetUrl + pathname, {
+        signal,
+        redirect: 'manual',
+        cache: 'no-store',
+        headers: { Accept: 'application/json, text/plain' },
+      });
+    let response = await get('/health');
+    if ([404, 405, 501].includes(response.status)) {
+      await response.body?.cancel();
+      response = await get('/');
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(healthStatusError(response.status));
+    }
+    text = await readHealthResponse(response);
+  } catch (error) {
+    if (signal.aborted) throw new Error('Connection check timed out after 8 seconds.');
+    if (error instanceof TypeError) {
+      throw new Error('Could not reach the service. Check its address and whether it is running.');
+    }
+    throw error;
   }
 
-  if (lastError) {
-    let hint = lastError;
-    if (targetUrl.includes('localhost')) {
-      hint += ' (Tip: try http://127.0.0.1:8191 instead of localhost on Windows.)';
-    } else if (expectedProvider === 'byparr') {
-      hint += ' Make sure Byparr is running (e.g. Docker container on port 8191).';
+  const latencyMs = Math.round(performance.now() - startedAt);
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      parsed = value as Record<string, unknown>;
     }
-    throw new Error(hint);
+  } catch {
+    // Some services have a plain-text health endpoint.
   }
-
-  const latencyMs = Date.now() - startedAt;
-  const msg = String(parsed?.msg ?? parsed?.message ?? parsed?.status ?? '');
-  const version = typeof parsed?.version === 'string' ? parsed.version : null;
-  const combined = `${msg} ${text}`.toLowerCase();
-  const detectedProvider: 'byparr' | 'flaresolverr' | 'unknown' = combined.includes('byparr')
+  const status = parsed?.status;
+  const healthy = parsed?.healthy;
+  const msg =
+    [parsed?.msg, parsed?.message, status].find(
+      (value): value is string => typeof value === 'string',
+    ) ?? '';
+  const version = typeof parsed?.version === 'string' ? parsed.version.slice(0, 80) : null;
+  const combined = text.trim().toLowerCase();
+  const detectedProvider: ProMaSolverTestResult['detectedProvider'] = combined.includes('byparr')
     ? 'byparr'
     : combined.includes('flaresolverr')
       ? 'flaresolverr'
       : 'unknown';
 
+  const health = typeof status === 'string' ? status.trim().toLowerCase() : combined;
+  if (
+    healthy === false ||
+    parsed?.ready === false ||
+    parsed?.ok === false ||
+    status === false ||
+    /^(?:unhealthy|unavailable|error|failed|failure|offline|down|not[ _-]?ready|starting|stopping|initializing)$/.test(
+      health,
+    )
+  ) {
+    throw new Error(
+      'The service reports that it is unhealthy. Check its logs and retry when ready.',
+    );
+  }
+  if (combined.startsWith('<')) {
+    throw new Error('The service returned a web page. Check the base URL.');
+  }
   const warning =
-    detectedProvider !== 'unknown' &&
-    (expectedProvider === 'byparr' || expectedProvider === 'flaresolverr') &&
-    detectedProvider !== expectedProvider
-      ? `Detected ${detectedProvider} at this URL (compatible with the FlareSolverr /v1 API).`
-      : null;
-
+    detectedProvider === 'unknown'
+      ? 'The endpoint responded, but the service could not be identified. Check the base URL.'
+      : expectedProvider !== 'off' && detectedProvider !== expectedProvider
+        ? `Detected ${detectedProvider} at this URL. Check the selected provider.`
+        : null;
   return {
     ok: true,
     url: targetUrl,
     detectedProvider,
     version,
-    message: msg || 'Solver is reachable',
+    message: msg.slice(0, 200) || 'Service is reachable',
     latencyMs,
     warning,
   };
+}
+
+function healthStatusError(status: number): string {
+  if (status >= 300 && status < 400)
+    return 'The service redirected the check. Use its final base URL.';
+  if (status === 401 || status === 403)
+    return `Service denied access (HTTP ${status}). Check its access settings.`;
+  if (status === 429) return 'The service is rate limited (HTTP 429). Wait before testing again.';
+  if (status === 404 || status === 405 || status === 501)
+    return `No health endpoint found (HTTP ${status}). Check the base URL.`;
+  return `Service unavailable (HTTP ${status}). Check the service logs.`;
 }

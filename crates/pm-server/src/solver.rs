@@ -12,15 +12,18 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
+
+mod connection_check;
 
 pub const DEFAULT_SOLVER_URL: &str = "http://127.0.0.1:8191";
 pub const DEFAULT_SOLVER_TIMEOUT_SECS: u64 = 120;
@@ -136,7 +139,7 @@ pub fn normalize_solver_url(raw: &str) -> Result<String, String> {
     if parsed.query().is_some() || parsed.fragment().is_some() {
         return Err("Solver URL must not include a query or fragment.".to_string());
     }
-    let mut clean = trimmed.trim_end_matches('/').to_string();
+    let mut clean = parsed.as_str().trim_end_matches('/').to_string();
     if clean.len() >= 3 && clean[clean.len() - 3..].eq_ignore_ascii_case("/v1") {
         clean.truncate(clean.len() - 3);
         clean = clean.trim_end_matches('/').to_string();
@@ -147,6 +150,8 @@ pub fn normalize_solver_url(raw: &str) -> Result<String, String> {
 #[derive(Default)]
 struct ManagedFlareSolverrProc {
     child: Option<Child>,
+    #[cfg(windows)]
+    job: Option<WindowsJobObject>,
     live_url: Option<String>,
     downloading: bool,
     download_received: u64,
@@ -163,6 +168,7 @@ pub struct ProMaSolverManager {
     download_http: reqwest::Client,
     proc: Arc<Mutex<ManagedFlareSolverrProc>>,
     lifecycle_lock: Arc<Mutex<()>>,
+    checks: connection_check::ConnectionChecks,
 }
 
 impl ProMaSolverManager {
@@ -179,6 +185,7 @@ impl ProMaSolverManager {
             download_http,
             proc: Arc::new(Mutex::new(ManagedFlareSolverrProc::default())),
             lifecycle_lock: Arc::new(Mutex::new(())),
+            checks: connection_check::ConnectionChecks::default(),
         }
     }
 
@@ -236,7 +243,8 @@ impl ProMaSolverManager {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name.eq_ignore_ascii_case("home") || name.eq_ignore_ascii_case("staging") {
+            let lower = name.to_ascii_lowercase();
+            if lower == "home" || lower.starts_with("home-") || lower == "staging" {
                 continue;
             }
             if let Some(exe) = find_exe_recursive(&path, 3, exe_name) {
@@ -443,9 +451,24 @@ impl ProMaSolverManager {
             }
         };
 
-        cleanup_pid_tree(&self.flaresolverr_pid_path());
-        let home = self.flaresolverr_root().join("home");
-        let _ = std::fs::create_dir_all(&home);
+        let root = self.flaresolverr_root();
+        let pid_path = self.flaresolverr_pid_path();
+        tokio::task::spawn_blocking({
+            let root = root.clone();
+            let pid_path = pid_path.clone();
+            move || {
+                cleanup_pid_tree(&pid_path);
+                cleanup_orphaned_flaresolverr_processes(&root);
+            }
+        })
+        .await
+        .ok();
+
+        let home = prepare_flaresolverr_home(&root);
+        let appdata = home.join("appdata").join("roaming");
+        let local_appdata = home.join("appdata").join("local");
+        let _ = std::fs::create_dir_all(&appdata);
+        let _ = std::fs::create_dir_all(&local_appdata);
 
         let mut cmd = Command::new(&exe);
         if let Some(parent) = exe.parent() {
@@ -456,47 +479,88 @@ impl ProMaSolverManager {
             .env("LOG_LEVEL", "info")
             .env("HOME", &home)
             .env("USERPROFILE", &home)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .kill_on_drop(true);
         #[cfg(windows)]
         {
+            cmd.env("APPDATA", &appdata)
+                .env("LOCALAPPDATA", &local_appdata);
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
 
-        let child = match cmd.spawn() {
+        let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
                 self.proc.lock().await.error = Some(format!("Failed to start FlareSolverr: {e}"));
                 return None;
             }
         };
+        #[cfg(windows)]
+        let job = child.id().and_then(WindowsJobObject::attach_pid);
         if let Some(pid) = child.id() {
-            let _ = std::fs::write(self.flaresolverr_pid_path(), pid.to_string());
+            let _ = std::fs::write(&pid_path, pid.to_string());
         }
+
+        let output_tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::with_capacity(32)));
+        if let Some(stdout) = child.stdout.take() {
+            spawn_output_collector(stdout, Arc::clone(&output_tail));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            spawn_output_collector(stderr, Arc::clone(&output_tail));
+        }
+
         let url = format!("http://127.0.0.1:{port}");
         {
             let mut g = self.proc.lock().await;
             g.child = Some(child);
+            #[cfg(windows)]
+            {
+                g.job = job;
+            }
             g.live_url = Some(url.clone());
             g.error = None;
         }
 
         let deadline = Instant::now() + Duration::from_secs(45);
         while Instant::now() < deadline {
-            {
+            let exited = {
                 let mut g = self.proc.lock().await;
                 if let Some(ref mut ch) = g.child {
-                    if let Ok(Some(exit)) = ch.try_wait() {
-                        g.child = None;
-                        g.live_url = None;
-                        g.error = Some(format!("FlareSolverr exited during startup ({exit})."));
-                        return None;
+                    match ch.try_wait() {
+                        Ok(Some(exit)) => {
+                            g.child = None;
+                            #[cfg(windows)]
+                            {
+                                g.job = None;
+                            }
+                            g.live_url = None;
+                            Some(exit)
+                        }
+                        _ => None,
                     }
                 } else {
                     return None;
                 }
+            };
+            if let Some(exit) = exited {
+                // Give piped stdout/stderr collectors a moment to flush the final traceback lines.
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let detail = summarize_startup_error(&output_tail).await;
+                let msg = match detail {
+                    Some(line) => format!("FlareSolverr exited during startup ({exit}): {line}"),
+                    None => format!("FlareSolverr exited during startup ({exit})."),
+                };
+                self.proc.lock().await.error = Some(msg);
+                let root_cleanup = root.clone();
+                let pid_cleanup = pid_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    cleanup_pid_tree(&pid_cleanup);
+                    cleanup_orphaned_flaresolverr_processes(&root_cleanup);
+                })
+                .await;
+                return None;
             }
             if let Ok(resp) = self
                 .http
@@ -512,25 +576,55 @@ impl ProMaSolverManager {
             tokio::time::sleep(Duration::from_millis(400)).await;
         }
 
+        let detail = summarize_startup_error(&output_tail).await;
         self.stop_managed_flaresolverr_locked().await;
-        self.proc.lock().await.error = Some("FlareSolverr didn't become ready in time.".to_string());
+        self.proc.lock().await.error = Some(match detail {
+            Some(line) => format!("FlareSolverr didn't become ready in time: {line}"),
+            None => "FlareSolverr didn't become ready in time.".to_string(),
+        });
         None
     }
 
     async fn stop_managed_flaresolverr_locked(&self) {
         let pid_path = self.flaresolverr_pid_path();
-        {
-            let mut g = self.proc.lock().await;
+        let root = self.flaresolverr_root();
+        let live_pid = {
+            let g = self.proc.lock().await;
             if let Some(ref flag) = g.cancel {
                 flag.store(true, Ordering::Relaxed);
             }
+            g.child.as_ref().and_then(|c| c.id())
+        };
+        // Kill the process tree BEFORE `child.kill()` so `taskkill /T` still sees the parent PID
+        // and terminates child `chromedriver` / `chrome` processes together.
+        let _ = tokio::task::spawn_blocking({
+            let pid_path = pid_path.clone();
+            move || {
+                if let Some(pid) = live_pid {
+                    kill_process_tree(pid);
+                }
+                cleanup_pid_tree(&pid_path);
+            }
+        })
+        .await;
+        {
+            let mut g = self.proc.lock().await;
+            #[cfg(windows)]
+            {
+                // Dropping the Windows Job Object guarantees any remaining tree members exit.
+                g.job = None;
+            }
             if let Some(ref mut child) = g.child {
                 let _ = child.kill().await;
+                let _ = child.wait().await;
             }
             g.child = None;
             g.live_url = None;
         }
-        cleanup_pid_tree(&pid_path);
+        let _ = tokio::task::spawn_blocking(move || {
+            cleanup_orphaned_flaresolverr_processes(&root);
+        })
+        .await;
     }
 
     pub async fn stop_managed_flaresolverr(&self) {
@@ -635,6 +729,7 @@ impl ProMaSolverManager {
                     return Err("FlareSolverr SHA-256 verification failed.".to_string());
                 }
 
+                mgr.stop_managed_flaresolverr().await;
                 let target_dir = root.join(rel.version);
                 let _ = tokio::fs::remove_dir_all(&target_dir).await;
                 if rel.is_zip {
@@ -723,109 +818,21 @@ impl ProMaSolverManager {
                 "flaresolverr" if cfg.flare_solverr_mode == "external" => {
                     normalize_solver_url(&cfg.flare_solverr_url)?
                 }
-                "flaresolverr" => self
-                    .ensure_managed_flaresolverr_running()
-                    .await
-                    .ok_or_else(|| {
-                        "Built-in FlareSolverr is not running. Install it or switch to External URL."
-                            .to_string()
-                    })?,
+                "flaresolverr" => match self.ensure_managed_flaresolverr_running().await {
+                    Some(url) => url,
+                    None => {
+                        let detail = self.proc.lock().await.error.clone();
+                        return Err(detail.unwrap_or_else(|| {
+                            "Built-in FlareSolverr is not running. Install it or switch to External URL."
+                                .to_string()
+                        }));
+                    }
+                },
                 _ => return Err("Select FlareSolverr or Byparr before testing.".to_string()),
             }
         };
 
-        let start = Instant::now();
-        let mut last_err = String::new();
-        let mut response_json: Option<Value> = None;
-        let mut response_text = String::new();
-
-        for path in ["/health", "/"] {
-            let probe_url = format!("{target_url}{path}");
-            match self
-                .http
-                .get(&probe_url)
-                .timeout(Duration::from_secs(8))
-                .send()
-                .await
-            {
-                Ok(mut resp) if resp.status().is_success() => {
-                    let mut buf = Vec::new();
-                    while let Ok(Some(chunk)) = resp.chunk().await {
-                        let take = (64 * 1024usize).saturating_sub(buf.len());
-                        if take == 0 {
-                            break;
-                        }
-                        buf.extend_from_slice(&chunk[..chunk.len().min(take)]);
-                    }
-                    response_text = String::from_utf8_lossy(&buf).into_owned();
-                    response_json = serde_json::from_str::<Value>(&response_text).ok();
-                    last_err.clear();
-                    break;
-                }
-                Ok(resp) => {
-                    last_err = format!("Solver at {probe_url} answered HTTP {}", resp.status().as_u16());
-                }
-                Err(e) => {
-                    last_err = format!("Could not reach {target_url}: {e}");
-                }
-            }
-        }
-
-        if !last_err.is_empty() {
-            let mut hint = last_err;
-            if target_url.contains("localhost") {
-                hint.push_str(" (Tip: try http://127.0.0.1:8191 instead of localhost on Windows.)");
-            } else if expected_provider == "byparr" {
-                hint.push_str(" Make sure Byparr is running (e.g. Docker container on port 8191).");
-            }
-            return Err(hint);
-        }
-
-        let latency_ms = start.elapsed().as_millis() as u64;
-        let msg = response_json
-            .as_ref()
-            .and_then(|v| {
-                v.get("msg")
-                    .or_else(|| v.get("message"))
-                    .or_else(|| v.get("status"))
-                    .and_then(|s| s.as_str())
-            })
-            .unwrap_or("")
-            .to_string();
-        let version = response_json
-            .as_ref()
-            .and_then(|v| v.get("version").and_then(|s| s.as_str()))
-            .map(ToString::to_string);
-
-        let combined = format!("{msg} {response_text}").to_ascii_lowercase();
-        let detected = if combined.contains("byparr") {
-            "byparr"
-        } else if combined.contains("flaresolverr") {
-            "flaresolverr"
-        } else {
-            "unknown"
-        };
-
-        let warning = if detected != "unknown"
-            && matches!(expected_provider.as_str(), "byparr" | "flaresolverr")
-            && detected != expected_provider
-        {
-            Some(format!(
-                "Detected {detected} at this URL (compatible with the FlareSolverr /v1 API)."
-            ))
-        } else {
-            None
-        };
-
-        Ok(json!({
-            "ok": true,
-            "url": target_url,
-            "detectedProvider": detected,
-            "version": version,
-            "message": if msg.is_empty() { "Solver is reachable".to_string() } else { msg },
-            "latencyMs": latency_ms,
-            "warning": warning,
-        }))
+        self.checks.run(&self.http, expected_provider, target_url).await
     }
 }
 
@@ -939,16 +946,8 @@ fn pid_matches_flaresolverr(pid: u32) -> bool {
     }
 }
 
-fn cleanup_pid_tree(pid_path: &Path) {
-    let Ok(raw) = std::fs::read_to_string(pid_path) else {
-        return;
-    };
-    let Ok(pid) = raw.trim().parse::<u32>() else {
-        let _ = std::fs::remove_file(pid_path);
-        return;
-    };
-    if pid == 0 || pid == std::process::id() || !pid_matches_flaresolverr(pid) {
-        let _ = std::fs::remove_file(pid_path);
+fn kill_process_tree(pid: u32) {
+    if pid == 0 || pid == std::process::id() {
         return;
     }
     #[cfg(windows)]
@@ -967,5 +966,460 @@ fn cleanup_pid_tree(pid_path: &Path) {
             .args(["-TERM", &pid.to_string()])
             .status();
     }
+}
+
+fn cleanup_pid_tree(pid_path: &Path) {
+    let Ok(raw) = std::fs::read_to_string(pid_path) else {
+        return;
+    };
+    let Ok(pid) = raw.trim().parse::<u32>() else {
+        let _ = std::fs::remove_file(pid_path);
+        return;
+    };
+    if pid == 0 || pid == std::process::id() || !pid_matches_flaresolverr(pid) {
+        let _ = std::fs::remove_file(pid_path);
+        return;
+    }
+    kill_process_tree(pid);
     let _ = std::fs::remove_file(pid_path);
+}
+
+fn normalize_path_for_prefix(p: &Path) -> String {
+    let canonical = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let mut s = canonical.to_string_lossy().into_owned();
+    if let Some(stripped) = s.strip_prefix(r"\\?\") {
+        s = stripped.to_string();
+    }
+    #[cfg(windows)]
+    {
+        s = s.replace('/', "\\").to_ascii_lowercase();
+    }
+    s.trim_end_matches(['\\', '/']).to_string()
+}
+
+fn is_flaresolverr_managed_exe_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "flaresolverr"
+            | "flaresolverr.exe"
+            | "chromedriver"
+            | "chromedriver.exe"
+            | "undetected_chromedriver"
+            | "undetected_chromedriver.exe"
+            | "chrome"
+            | "chrome.exe"
+            | "chromium"
+            | "chromium.exe"
+    )
+}
+
+/// Terminates any orphaned FlareSolverr / chromedriver / Chromium processes whose executable
+/// path resides inside our managed `flaresolverr` root directory, releasing file locks on
+/// `undetected_chromedriver/chromedriver.exe` without touching any user browser.
+pub(crate) fn cleanup_orphaned_flaresolverr_processes(root: &Path) {
+    if !root.exists() {
+        return;
+    }
+    let root_prefix = normalize_path_for_prefix(root);
+    if root_prefix.is_empty() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        cleanup_orphaned_windows(&root_prefix);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        cleanup_orphaned_linux(&root_prefix);
+    }
+}
+
+#[cfg(windows)]
+fn cleanup_orphaned_windows(root_prefix: &str) {
+    use std::ffi::c_void;
+
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_TERMINATE: u32 = 0x0001;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> Handle;
+        fn Process32FirstW(h_snapshot: Handle, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(h_snapshot: Handle, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
+        fn QueryFullProcessImageNameW(
+            h_process: Handle,
+            dw_flags: u32,
+            lp_exe_name: *mut u16,
+            lpdw_size: *mut u32,
+        ) -> i32;
+        fn TerminateProcess(h_process: Handle, u_exit_code: u32) -> i32;
+        fn WaitForSingleObject(h_handle: Handle, dw_milliseconds: u32) -> u32;
+        fn CloseHandle(h_object: Handle) -> i32;
+    }
+
+    let prefix_with_sep = format!("{root_prefix}\\");
+    let self_pid = std::process::id();
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        let mut matched_pids = Vec::new();
+
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let pid = entry.th32_process_id;
+                if pid != 0 && pid != self_pid {
+                    let nul = entry
+                        .sz_exe_file
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.sz_exe_file.len());
+                    let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul]);
+                    if is_flaresolverr_managed_exe_name(&exe_name) {
+                        let proc_h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                        if !proc_h.is_null() {
+                            let mut buf = [0u16; 1024];
+                            let mut size = buf.len() as u32;
+                            if QueryFullProcessImageNameW(proc_h, 0, buf.as_mut_ptr(), &mut size) != 0
+                                && size > 0
+                            {
+                                let full = String::from_utf16_lossy(&buf[..size as usize]);
+                                let norm = full
+                                    .strip_prefix(r"\\?\")
+                                    .unwrap_or(&full)
+                                    .replace('/', "\\")
+                                    .to_ascii_lowercase();
+                                if norm.starts_with(&prefix_with_sep) {
+                                    matched_pids.push(pid);
+                                }
+                            }
+                            CloseHandle(proc_h);
+                        }
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+
+        let mut wait_handles = Vec::new();
+        for pid in matched_pids {
+            let h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+            if !h.is_null() {
+                let _ = TerminateProcess(h, 1);
+                wait_handles.push(h);
+            }
+        }
+        for h in wait_handles {
+            let _ = WaitForSingleObject(h, 2_000);
+            CloseHandle(h);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn cleanup_orphaned_linux(root_prefix: &str) {
+    let prefix_with_sep = format!("{root_prefix}/");
+    let self_pid = std::process::id();
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let Some(pid_str) = entry.file_name().to_str().map(ToString::to_string) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == 0 || pid == self_pid {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        let exe_str = exe.to_string_lossy();
+        let trimmed = exe_str.strip_suffix(" (deleted)").unwrap_or(&exe_str);
+        let file_name = Path::new(trimmed)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if trimmed.starts_with(&prefix_with_sep) && is_flaresolverr_managed_exe_name(file_name) {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .status();
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsJobObject {
+    handle: *mut std::ffi::c_void,
+}
+
+#[cfg(windows)]
+unsafe impl Send for WindowsJobObject {}
+#[cfg(windows)]
+unsafe impl Sync for WindowsJobObject {}
+
+#[cfg(windows)]
+impl WindowsJobObject {
+    /// Creates a Windows Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and
+    /// assigns `pid` to it so `flaresolverr.exe`, `chromedriver.exe`, and `chrome.exe` are
+    /// terminated atomically by the kernel whenever the job handle closes (or `pm-server` exits).
+    fn attach_pid(pid: u32) -> Option<Self> {
+        use std::ffi::c_void;
+
+        type Handle = *mut c_void;
+        const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+        const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+        const PROCESS_SET_QUOTA: u32 = 0x0100;
+        const PROCESS_TERMINATE: u32 = 0x0001;
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct IoCounters {
+            read_operation_count: u64,
+            write_operation_count: u64,
+            other_operation_count: u64,
+            read_transfer_count: u64,
+            write_transfer_count: u64,
+            other_transfer_count: u64,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectBasicLimitInformation {
+            per_process_user_time_limit: i64,
+            per_job_user_time_limit: i64,
+            limit_flags: u32,
+            minimum_working_set_size: usize,
+            maximum_working_set_size: usize,
+            active_process_limit: u32,
+            affinity: usize,
+            priority_class: u32,
+            scheduling_class: u32,
+        }
+
+        #[repr(C)]
+        #[derive(Default)]
+        struct JobObjectExtendedLimitInformation {
+            basic_limit_information: JobObjectBasicLimitInformation,
+            io_info: IoCounters,
+            process_memory_limit: usize,
+            job_memory_limit: usize,
+            peak_process_memory_used: usize,
+            peak_job_memory_used: usize,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CreateJobObjectW(lp_job_attributes: *mut c_void, lp_name: *const u16) -> Handle;
+            fn SetInformationJobObject(
+                h_job: Handle,
+                job_object_information_class: u32,
+                lp_job_object_information: *const c_void,
+                cb_job_object_information_length: u32,
+            ) -> i32;
+            fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> Handle;
+            fn AssignProcessToJobObject(h_job: Handle, h_process: Handle) -> i32;
+            fn CloseHandle(h_object: Handle) -> i32;
+        }
+
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let mut info = JobObjectExtendedLimitInformation::default();
+            info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                job,
+                JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                std::mem::size_of::<JobObjectExtendedLimitInformation>() as u32,
+            );
+            if ok == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            let proc_h = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid);
+            if proc_h.is_null() {
+                CloseHandle(job);
+                return None;
+            }
+            let assigned = AssignProcessToJobObject(job, proc_h);
+            CloseHandle(proc_h);
+            if assigned == 0 {
+                CloseHandle(job);
+                return None;
+            }
+            Some(Self { handle: job })
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsJobObject {
+    fn drop(&mut self) {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(h_object: *mut std::ffi::c_void) -> i32;
+        }
+        if !self.handle.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+            self.handle = std::ptr::null_mut();
+        }
+    }
+}
+
+fn clear_readonly_recursive(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    if path.is_dir() {
+        if let Ok(rd) = std::fs::read_dir(path) {
+            for entry in rd.flatten() {
+                clear_readonly_recursive(&entry.path());
+            }
+        }
+    }
+}
+
+/// Prepares an isolated `HOME`/`USERPROFILE` directory for FlareSolverr, removing any stale
+/// `undetected_chromedriver` binary so `shutil.copy` never hits `PermissionError`. If the
+/// default `home` is still locked by an external process (e.g. AV scanner), falls back to a
+/// fresh `home-<id>` directory and prunes older unlocked fallback directories.
+pub(crate) fn prepare_flaresolverr_home(root: &Path) -> PathBuf {
+    // Best-effort cleanup of older fallback home-* folders from previous runs.
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.to_ascii_lowercase().starts_with("home-"))
+            {
+                clear_readonly_recursive(&p);
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+
+    let default_home = root.join("home");
+    let uc_dirs = [
+        default_home
+            .join("appdata")
+            .join("roaming")
+            .join("undetected_chromedriver"),
+        default_home
+            .join(".local")
+            .join("share")
+            .join("undetected_chromedriver"),
+    ];
+    let mut locked = false;
+    for uc in &uc_dirs {
+        if uc.exists() {
+            clear_readonly_recursive(uc);
+            if std::fs::remove_dir_all(uc).is_err() {
+                locked = true;
+            }
+        }
+    }
+
+    let chosen = if locked {
+        root.join(format!("home-{}", crate::db::new_id()))
+    } else {
+        default_home
+    };
+    let _ = std::fs::create_dir_all(&chosen);
+    chosen
+}
+
+fn spawn_output_collector<R>(reader: R, tail: Arc<Mutex<VecDeque<String>>>)
+where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let clipped = if trimmed.len() > 260 {
+                let mut end = 260;
+                while !trimmed.is_char_boundary(end) {
+                    end -= 1;
+                }
+                format!("{}...", &trimmed[..end])
+            } else {
+                trimmed.to_string()
+            };
+            let mut g = tail.lock().await;
+            while g.len() >= 30 {
+                g.pop_front();
+            }
+            g.push_back(clipped);
+        }
+    });
+}
+
+async fn summarize_startup_error(tail: &Arc<Mutex<VecDeque<String>>>) -> Option<String> {
+    let lines = tail.lock().await;
+    if lines.is_empty() {
+        return None;
+    }
+    // Prefer the most informative exception / error line over the PyInstaller wrapper footer.
+    for line in lines.iter().rev() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("failed to execute script") {
+            continue;
+        }
+        if lower.contains("permissionerror")
+            || lower.contains("exception:")
+            || lower.contains("error:")
+            || lower.contains(" error ")
+            || lower.contains("fatal")
+        {
+            return Some(line.clone());
+        }
+    }
+    lines
+        .iter()
+        .rev()
+        .find(|l| !l.to_ascii_lowercase().contains("failed to execute script"))
+        .or_else(|| lines.back())
+        .cloned()
 }
