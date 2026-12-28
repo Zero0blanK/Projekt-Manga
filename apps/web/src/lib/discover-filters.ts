@@ -1,4 +1,5 @@
 import { sourceLanguageName } from './source-language';
+import type { ExtensionStatusFilter } from './extension-status';
 
 /** The Discover filter bar's choices, shared by Installed sources and Extensions. */
 export type DiscoverFilters = {
@@ -10,6 +11,8 @@ export type DiscoverFilters = {
   rating: '' | 'safe' | 'mixed' | 'nsfw';
   /** Only sources whose last request failed (Installed sources). */
   health: '' | 'failing';
+  /** Extension lifecycle/trust status filter (Extensions tab). */
+  status?: ExtensionStatusFilter;
 };
 
 export const EMPTY_DISCOVER_FILTERS: DiscoverFilters = {
@@ -17,20 +20,24 @@ export const EMPTY_DISCOVER_FILTERS: DiscoverFilters = {
   origin: '',
   rating: '',
   health: '',
+  status: '',
 };
 
 const RATINGS = new Set(['safe', 'mixed', 'nsfw']);
+const STATUSES = new Set(['attention', 'update', 'installed', 'available']);
 
 /** The filters kept in the page's URL, so Back from a source returns to them. `prefix`
  * keeps the two tabs' filters apart. */
 export function readDiscoverFilters(params: URLSearchParams, prefix = ''): DiscoverFilters {
   const rating = params.get(`${prefix}rating`) ?? '';
+  const status = params.get(`${prefix}status`) ?? '';
   return {
     language: params.get(`${prefix}lang`) ?? '',
     // `suwayomi` was the one origin for every engine source, before each repository had its own.
     origin: params.get(`${prefix}from`) === 'suwayomi' ? '' : (params.get(`${prefix}from`) ?? ''),
     rating: RATINGS.has(rating) ? (rating as DiscoverFilters['rating']) : '',
     health: params.get(`${prefix}health`) === 'failing' ? 'failing' : '',
+    status: STATUSES.has(status) ? (status as ExtensionStatusFilter) : '',
   };
 }
 
@@ -44,6 +51,7 @@ export function writeDiscoverFilters(
     from: filters.origin,
     rating: filters.rating,
     health: filters.health,
+    status: filters.status ?? '',
   };
   for (const [name, value] of Object.entries(values)) {
     if (value) params.set(`${prefix}${name}`, value);

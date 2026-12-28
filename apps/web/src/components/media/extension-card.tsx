@@ -111,8 +111,8 @@ export function ExtensionAvatar({
 }
 
 /**
- * Shared extension / source card used across JS (sandbox), Mihon (engine), and Aniyomi
- * extensions as well as installed sources.
+ * Shared extension / source card used across native sandbox and engine extensions as well
+ * as installed sources.
  *
  * Uses a 3-zone vertical hierarchy so the author/publisher always has its own dedicated,
  * unobstructed line right beneath the title instead of getting truncated behind language,
@@ -134,6 +134,7 @@ export function ExtensionCard({
   secondaryAction,
   headerActions,
   footer,
+  onInspect,
   as = 'li',
   headingLevel = 'h3',
   className,
@@ -144,7 +145,7 @@ export function ExtensionCard({
   accent?: string;
   /** Formatted language display name (e.g. "English"). */
   lang?: string | null;
-  /** Version string without leading "v" (e.g. "1.4.0"), or null if unavailable. */
+  /** Version string without leading "v" (e.g. "1.4.0" or "1.4.0 → 1.4.2"), or null if unavailable. */
   version?: string | null;
   /** Repository / author display name. */
   repository?: string | null;
@@ -157,6 +158,8 @@ export function ExtensionCard({
   secondaryAction?: ExtensionSecondaryAction;
   headerActions?: ReactNode;
   footer?: ReactNode;
+  /** Optional click handler on the identity header to open the Extension Details dialog. */
+  onInspect?: () => void;
   as?: 'li' | 'article' | 'div';
   headingLevel?: 'h3' | 'h4' | 'h5';
   className?: string;
@@ -175,32 +178,84 @@ export function ExtensionCard({
     >
       {/* Zone 1: Identity — Icon, Title, dedicated Author/Repository line, and compact header actions */}
       <div className="flex items-start gap-3">
-        <ExtensionAvatar name={name} iconUrl={iconUrl} cacheKey={iconCacheKey} accent={accent} />
-        <div className="min-w-0 flex-1 pt-0.5">
-          <div className="flex items-center gap-1.5">
-            <Heading
-              title={name}
-              className="truncate text-[15px] font-semibold leading-snug tracking-tight text-foreground"
-            >
-              {name}
-            </Heading>
-            {nsfw && (
-              <span className="shrink-0 rounded-md bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-destructive">
-                18+
-              </span>
-            )}
-          </div>
-          {repository ? (
-            <p
-              title={repository}
-              className="mt-0.5 truncate text-xs font-medium text-muted-foreground"
-            >
-              {repository}
-            </p>
-          ) : metaLine ? (
-            <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">{metaLine}</p>
-          ) : null}
-        </div>
+        {onInspect ? (
+          <button
+            type="button"
+            onClick={onInspect}
+            aria-label={`Inspect ${name}`}
+            className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 rounded-lg text-left transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <ExtensionAvatar
+              name={name}
+              iconUrl={iconUrl}
+              cacheKey={iconCacheKey}
+              accent={accent}
+            />
+            <div className="min-w-0 flex-1 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                <Heading
+                  title={name}
+                  className="truncate text-[15px] font-semibold leading-snug tracking-tight text-foreground group-hover:text-primary"
+                >
+                  {name}
+                </Heading>
+                {nsfw && (
+                  <span className="shrink-0 rounded-md bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-destructive">
+                    18+
+                  </span>
+                )}
+              </div>
+              {repository ? (
+                <p
+                  title={repository}
+                  className="mt-0.5 truncate text-xs font-medium text-muted-foreground"
+                >
+                  {repository}
+                </p>
+              ) : metaLine ? (
+                <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+                  {metaLine}
+                </p>
+              ) : null}
+            </div>
+          </button>
+        ) : (
+          <>
+            <ExtensionAvatar
+              name={name}
+              iconUrl={iconUrl}
+              cacheKey={iconCacheKey}
+              accent={accent}
+            />
+            <div className="min-w-0 flex-1 pt-0.5">
+              <div className="flex items-center gap-1.5">
+                <Heading
+                  title={name}
+                  className="truncate text-[15px] font-semibold leading-snug tracking-tight text-foreground"
+                >
+                  {name}
+                </Heading>
+                {nsfw && (
+                  <span className="shrink-0 rounded-md bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-destructive">
+                    18+
+                  </span>
+                )}
+              </div>
+              {repository ? (
+                <p
+                  title={repository}
+                  className="mt-0.5 truncate text-xs font-medium text-muted-foreground"
+                >
+                  {repository}
+                </p>
+              ) : metaLine ? (
+                <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+                  {metaLine}
+                </p>
+              ) : null}
+            </div>
+          </>
+        )}
         {headerActions && <div className="flex shrink-0 items-center gap-0.5">{headerActions}</div>}
       </div>
 
@@ -214,7 +269,7 @@ export function ExtensionCard({
           )}
           {version && (
             <span className="inline-flex items-center rounded-md border border-border/55 bg-background/60 px-1.5 py-0.5 font-mono text-[11px] leading-tight tabular-nums text-muted-foreground">
-              v{version}
+              {version.startsWith('v') || version.startsWith('V') ? version : `v${version}`}
             </span>
           )}
           {badges.map((badge, index) => (

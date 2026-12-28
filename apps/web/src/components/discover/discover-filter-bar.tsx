@@ -6,6 +6,7 @@ import {
   isEngineOrigin,
   type DiscoverFilters,
 } from '@/lib/discover-filters';
+import type { ExtensionStatusFilter } from '@/lib/extension-status';
 import { sourceLanguageName } from '@/lib/source-language';
 
 /** A filter's dropdown, tinted while it narrows the list. */
@@ -43,6 +44,7 @@ export function DiscoverFilterBar({
   languages,
   origins,
   showHealth = false,
+  showStatus = false,
   count,
   filtered,
 }: {
@@ -53,6 +55,7 @@ export function DiscoverFilterBar({
   /** Offered only when there is more than one place sources come from. */
   origins: Array<{ value: string; label: string }>;
   showHealth?: boolean;
+  showStatus?: boolean;
   /** Shown while something narrows the list; omit where the list counts itself. */
   count?: number;
   filtered: boolean;
@@ -98,6 +101,20 @@ export function DiscoverFilterBar({
           { value: 'nsfw', label: 'Adult' },
         ]}
       />
+      {showStatus && (
+        <FilterSelect
+          label="Extension status"
+          value={value.status ?? ''}
+          onChange={(status) => onChange({ ...value, status: status as ExtensionStatusFilter })}
+          options={[
+            { value: '', label: 'All statuses' },
+            { value: 'attention', label: 'Needs attention' },
+            { value: 'update', label: 'Updates' },
+            { value: 'installed', label: 'Installed' },
+            { value: 'available', label: 'Available' },
+          ]}
+        />
+      )}
       {showHealth && (
         <FilterSelect
           label="Source health"
@@ -114,7 +131,7 @@ export function DiscoverFilterBar({
           {count} {count === 1 ? 'source' : 'sources'}
         </span>
       )}
-      {(value.language || value.origin || value.rating || value.health) && (
+      {(value.language || value.origin || value.rating || value.health || value.status) && (
         <button
           type="button"
           className="text-xs text-primary"

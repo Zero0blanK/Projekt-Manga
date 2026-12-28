@@ -129,32 +129,50 @@ export function useEngineExtensionActions() {
     extension: SuwayomiExtension,
     action: 'install' | 'update' | 'uninstall',
     confirmUnsigned?: () => boolean | Promise<boolean>,
-  ) => {
-    if (activePkgs.current.has(extension.pkg_name)) return;
+    options?: { silent?: boolean; preapprovedUnsigned?: boolean },
+  ): Promise<boolean> => {
+    if (activePkgs.current.has(extension.pkg_name)) return false;
     activePkgs.current.add(extension.pkg_name);
     setBusy((current) => new Set(current).add(extension.pkg_name));
     try {
-      const next = await withUnsignedConsent(
-        (acknowledge) =>
-          acknowledge
-            ? changeSuwayomiExtension(extension.pkg_name, action, true)
-            : changeSuwayomiExtension(extension.pkg_name, action),
-        action === 'uninstall' ? undefined : confirmUnsigned,
-      );
+      const next = options?.preapprovedUnsigned
+        ? await changeSuwayomiExtension(extension.pkg_name, action, true)
+        : await withUnsignedConsent(
+            (acknowledge) =>
+              acknowledge
+                ? changeSuwayomiExtension(extension.pkg_name, action, true)
+                : changeSuwayomiExtension(extension.pkg_name, action),
+            action === 'uninstall' ? undefined : confirmUnsigned,
+          );
       client.setQueryData<SuwayomiExtension[]>(EXTENSIONS_KEY, (current) =>
-        current?.map((item) =>
-          item.pkg_name === extension.pkg_name
-            ? (next ?? { ...item, installed: action !== 'uninstall', has_update: false })
-            : item,
-        ),
+        current?.flatMap((item) => {
+          if (item.pkg_name !== extension.pkg_name) return [item];
+          if (action === 'uninstall' && (item.orphaned || !item.repo)) {
+            return [];
+          }
+          return [
+            next ?? {
+              ...item,
+              installed: action !== 'uninstall',
+              has_update: false,
+              status: action === 'uninstall' ? 'available' : 'installed',
+            },
+          ];
+        }),
       );
       // The sources it adds or removes appear under Installed sources.
       await client.invalidateQueries({ queryKey: queryKeys.sources });
-      toast({
-        description: `${extension.name} ${action === 'install' ? 'installed' : action === 'update' ? 'updated' : 'removed'}.`,
-      });
+      if (!options?.silent) {
+        toast({
+          description: `${extension.name} ${action === 'install' ? 'installed' : action === 'update' ? 'updated' : 'removed'}.`,
+        });
+      }
+      return true;
     } catch (error) {
-      toast({ description: engineErrorText(error, `Couldn't change ${extension.name}.`) });
+      if (!options?.silent) {
+        toast({ description: engineErrorText(error, `Couldn't change ${extension.name}.`) });
+      }
+      return false;
     } finally {
       activePkgs.current.delete(extension.pkg_name);
       setBusy((current) => {

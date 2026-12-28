@@ -1478,3 +1478,239 @@ fn library_and_details_expose_cover_cache_hash_and_immutable_cache_control() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn non_library_history_thumbnail_persists_across_restarts_and_inherits_url() {
+    use crate::migrations;
+    use crate::raster_image::{RasterImage, RasterKind};
+
+    let dir = temp_dir("history-cover-cache");
+    let db_path = dir.join("pm.db");
+    let conn = db::open_db(&db_path).unwrap();
+    migrations::ensure_schema(&conn).unwrap();
+
+    // First read of a non-library manga records its cover URL.
+    let first = db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-1",
+            "manga_slug": "solo-slug",
+            "source_manga_id": "42",
+            "title": "Solo Reader",
+            "thumbnail_url": "https://cdn.example/solo.png",
+            "pages_read": 3,
+            "time_read": 1000
+        }),
+    )
+    .unwrap();
+    assert_eq!(first["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(first["source_manga_id"], "42");
+
+    // Subsequent write omitting thumbnail_url inherits it instead of blanking the cover.
+    let second = db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-1",
+            "manga_slug": "solo-slug",
+            "title": "Solo Reader",
+            "pages_read": 4,
+            "time_read": 500
+        }),
+    )
+    .unwrap();
+    assert_eq!(second["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(second["source_manga_id"], "42");
+
+    let rows = db::list_history(&conn, 10, 0).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(rows[1]["thumbnail_url"], "https://cdn.example/solo.png");
+
+    // Disk cache stores the cover in thumbnails/history and serves it on next launch even
+    // when the upstream URL is unreachable.
+    let history_dir = dir.join("thumbnails").join("history");
+    let key = crate::history_thumbnail_key("suwayomi-1", "solo-slug");
+    assert!(crate::find_cached_history_thumbnail(&history_dir, &key, None).is_none());
+
+    let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    let img = RasterImage {
+        kind: RasterKind::Png,
+        bytes: png_bytes.clone(),
+    };
+    let written = crate::write_cached_history_thumbnail(&history_dir, &key, &img)
+        .await
+        .expect("write history cover");
+    assert!(written.is_file());
+
+    let found = crate::find_cached_history_thumbnail(&history_dir, &key, None)
+        .expect("cached history cover found on disk");
+    assert_eq!(found, written);
+
+    // Replacing with a different format removes the old extension file.
+    let jpg_bytes: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+    let img2 = RasterImage {
+        kind: RasterKind::Jpeg,
+        bytes: jpg_bytes.clone(),
+    };
+    let written2 = crate::write_cached_history_thumbnail(&history_dir, &key, &img2)
+        .await
+        .expect("replace history cover");
+    assert!(written2.is_file());
+    assert!(!written.exists());
+
+    // End-to-end HTTP test via bound loopback server: serves cached cover directly from disk
+    // across restarts without reaching out to the upstream source.
+    let cfg = crate::ServerConfig {
+        data_dir: dir.clone(),
+        db_path: db_path.clone(),
+        extensions_dir: dir.join("extensions"),
+        thumbnails_dir: dir.join("thumbnails"),
+        web_spa_dir: dir.join("spa"),
+        sandbox_bin: dir.join("sandbox"),
+    };
+    let (handle, fut) = crate::bind_server_with_handle(cfg, 0).await.unwrap();
+    let server_task = tokio::spawn(fut);
+    let url = format!(
+        "http://127.0.0.1:{}/api/cache/history-thumbnail/suwayomi-1/solo-slug",
+        handle.port
+    );
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(&body[..], &jpg_bytes[..]);
+    server_task.abort();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prepare_flaresolverr_home_cleans_stale_chromedriver_and_skips_home_fallback_dirs() {
+    let dir = temp_dir("flaresolverr-home-prep");
+    let anime_dir = dir.join("anime-engine");
+    let root = anime_dir.join("flaresolverr");
+    let stale_uc = root
+        .join("home")
+        .join("appdata")
+        .join("roaming")
+        .join("undetected_chromedriver");
+    std::fs::create_dir_all(&stale_uc).unwrap();
+    let stale_driver = stale_uc.join("chromedriver.exe");
+    std::fs::write(&stale_driver, b"stale").unwrap();
+    let mut perms = std::fs::metadata(&stale_driver).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&stale_driver, perms).unwrap();
+
+    // Old fallback home-* directory should be pruned on next launch and ignored by finder.
+    let old_fallback = root.join("home-old123");
+    std::fs::create_dir_all(&old_fallback).unwrap();
+    let fake_in_home = old_fallback.join(if cfg!(windows) {
+        "flaresolverr.exe"
+    } else {
+        "flaresolverr"
+    });
+    std::fs::write(&fake_in_home, b"not-a-release").unwrap();
+
+    let mgr = crate::solver::ProMaSolverManager::new(
+        dir.clone(),
+        anime_dir.clone(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    assert!(mgr.find_installed_flaresolverr().is_none());
+
+    let home = crate::solver::prepare_flaresolverr_home(&root);
+    assert_eq!(home, root.join("home"));
+    assert!(!stale_uc.exists());
+    assert!(!old_fallback.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extension_version_comparison_and_lifecycle_status_resolution() {
+    use crate::engines::{
+        compare_extension_versions, extension_has_update, resolve_extension_lifecycle_status,
+    };
+    use std::cmp::Ordering;
+
+    assert_eq!(compare_extension_versions("1.4.10", "1.4.2"), Ordering::Greater);
+    assert_eq!(compare_extension_versions("v1.4.0", "1.4"), Ordering::Equal);
+    assert_eq!(compare_extension_versions("1.3.9", "1.4.0"), Ordering::Less);
+
+    // Older repo version must not falsely trigger an update over a newer local install.
+    assert!(extension_has_update("1.4.2", "1.4.10", None, None));
+    assert!(!extension_has_update("1.4.10", "1.4.2", None, None));
+    assert!(!extension_has_update("1.4.0", "v1.4.0", None, None));
+    assert!(extension_has_update("1.4.0", "1.4.0", Some(10), Some(11)));
+    assert!(!extension_has_update("1.4.0", "1.5.0", Some(12), Some(11)));
+
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, true, false, false),
+        "orphaned"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, true, false, true, false),
+        "obsolete"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, false, false, true),
+        "incompatible"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, true, false, false, false),
+        "update"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, false, false, false),
+        "installed"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(false, false, false, false, false),
+        "available"
+    );
+}
+
+#[tokio::test]
+#[ignore = "live test against locally installed FlareSolverr binary"]
+async fn live_managed_flaresolverr_cleans_orphans_and_starts() {
+    let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("apps")
+        .join("server")
+        .join("data");
+    let anime_dir = data_dir.join("anime-engine");
+    let mgr = crate::solver::ProMaSolverManager::new(
+        data_dir,
+        anime_dir,
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    assert!(
+        mgr.find_installed_flaresolverr().is_some(),
+        "FlareSolverr must be installed in apps/server/data/anime-engine/flaresolverr"
+    );
+    let url = mgr
+        .ensure_managed_flaresolverr_running()
+        .await
+        .expect("FlareSolverr should clean orphaned processes and start cleanly");
+    println!("Managed FlareSolverr started at {url}");
+    let test_res = mgr
+        .test_connection(Some("flaresolverr"), None)
+        .await
+        .expect("FlareSolverr /health check should pass");
+    println!("test_connection result: {test_res}");
+    assert_eq!(test_res["ok"], true);
+    mgr.stop_managed_flaresolverr().await;
+}

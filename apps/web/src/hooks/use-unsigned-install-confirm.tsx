@@ -22,8 +22,12 @@ export const WARN_UNSIGNED_REPOSITORIES = 'warnUnsignedRepositories';
 export interface UnsignedInstallConfirmOptions {
   /** Extension or package display name, when known. */
   name?: string;
-  /** `'apk'` shows the Mihon/Aniyomi APK warning copy; defaults to `'extension'`. */
+  /** `'apk'` shows the APK package warning copy; defaults to `'extension'`. */
   kind?: 'extension' | 'apk';
+  /** Number of items in a batch update for one unsigned author/repository. */
+  batchCount?: number;
+  /** Repository author or host label shown for batch updates. */
+  author?: string;
 }
 
 interface PendingConfirm {
@@ -101,12 +105,19 @@ export function useUnsignedInstallConfirm(): {
   );
 
   const isApk = prompt?.kind === 'apk';
+  const batchCount = prompt?.batchCount ?? 0;
   const title =
-    isApk && prompt?.name
-      ? `Install or update ${prompt.name} from an unsigned repository?`
-      : 'Install from an unsigned repository?';
+    batchCount > 1 && prompt?.author
+      ? `Update ${batchCount} extensions from ${prompt.author} (unsigned)?`
+      : isApk && prompt?.name
+        ? `Install or update ${prompt.name} from an unsigned repository?`
+        : prompt?.name
+          ? `Install or update ${prompt.name} from an unsigned repository?`
+          : 'Install from an unsigned repository?';
   const description = isApk
-    ? 'This APK extension comes from an unsigned repository and will run on your computer. Continue only if you trust its publisher.'
+    ? batchCount > 1
+      ? 'These APK extensions come from an unsigned repository and will run on your computer. Continue only if you trust this publisher.'
+      : 'This APK extension comes from an unsigned repository and will run on your computer. Continue only if you trust its publisher.'
     : 'This repository does not sign its sources, so nothing verifies who wrote this code. Only install it if you trust the repository.';
 
   const dialog = (

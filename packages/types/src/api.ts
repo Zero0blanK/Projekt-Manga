@@ -702,6 +702,17 @@ export interface SuwayomiConnectionTest {
   sources: number;
 }
 
+export type ExtensionLifecycleStatus =
+  'available' | 'installed' | 'update' | 'orphaned' | 'obsolete' | 'incompatible';
+
+export interface ExtensionSubSourceInfo {
+  id: string;
+  name: string;
+  lang: string;
+  base_url?: string | null;
+  is_nsfw?: boolean;
+}
+
 export interface SuwayomiExtension {
   pkg_name: string;
   name: string;
@@ -713,6 +724,28 @@ export interface SuwayomiExtension {
   has_update: boolean;
   obsolete: boolean;
   repo: string | null;
+  /** Version currently installed locally, when installed. */
+  installed_version?: string | null;
+  /** Latest version offered by an active repository, when available. */
+  available_version?: string | null;
+  /** Resolved lifecycle state computed by the server. */
+  status?: ExtensionLifecycleStatus;
+  /** Installed locally, all active repositories loaded cleanly, and none list this package. */
+  orphaned?: boolean;
+  /** Installed locally, missing from the current listing, but at least one repository failed to load. */
+  repo_offline?: boolean;
+  /** Extension's runtime API version is outside the engine's supported range. */
+  incompatible?: boolean;
+  /** Extension originates from an unsigned repository without cryptographic verification. */
+  unverified?: boolean;
+  /** Number of sub-sources bundled inside this extension package. */
+  source_count?: number;
+  /** Sub-source metadata for the extension details drawer. */
+  sources?: ExtensionSubSourceInfo[];
+  /** Originating repository URL recorded when the extension was installed. */
+  installed_repo?: string | null;
+  /** Additional repositories that also publish this same package ID. */
+  duplicate_repos?: string[];
 }
 
 export interface SyncPullResult {

@@ -51,14 +51,19 @@ export function useInstalledExtensions() {
   };
 }
 
-/** Installable source entry resolved against currently installed extensions. */
+/** Installable or installed source entry resolved against active repositories. */
 export interface CatalogEntry {
   repositoryId: string;
   repositoryName: string;
   entry: ExtensionListingEntry;
   installedId: string | null;
+  installedVersion: string | null;
   conflictsWithInstalled: boolean;
   updateAvailable: boolean;
+  orphaned: boolean;
+  repoOffline: boolean;
+  obsolete: boolean;
+  unverified: boolean;
 }
 
 export interface SourceCatalog {
@@ -78,24 +83,83 @@ export function useSourceCatalog(): SourceCatalog {
       installed.map((row) => [`${row.repository_id}:${row.source_key}`, row]),
     );
     const installedKeys = new Set(installed.map((row) => row.source_key));
+    const repositoryById = new Map(repositories.map((repo) => [repo.id, repo]));
+    const seenInstalledIds = new Set<string>();
 
-    return repositories.flatMap((repository) =>
+    const listed: CatalogEntry[] = repositories.flatMap((repository) =>
       repository.sources.map((entry) => {
         const installedRow = installedByRepoAndKey.get(`${repository.id}:${entry.source_key}`);
+        if (installedRow) seenInstalledIds.add(installedRow.id);
+        const rawEntry = entry as ExtensionListingEntry & {
+          obsolete?: boolean;
+          deprecated?: boolean;
+        };
         return {
           repositoryId: repository.id,
           repositoryName: repository.name || repository.url,
           entry,
           installedId: installedRow?.id ?? null,
+          installedVersion: installedRow?.version ?? null,
           conflictsWithInstalled: !installedRow && installedKeys.has(entry.source_key),
           updateAvailable: Boolean(
             installedRow &&
             entry.bundle?.sha256 &&
             entry.bundle.sha256 !== installedRow.source_code_hash,
           ),
+          orphaned: false,
+          repoOffline: false,
+          obsolete: rawEntry.obsolete === true || rawEntry.deprecated === true,
+          unverified: !repository.badge_label,
         };
       }),
     );
+
+    // Keep installed native extensions visible even when their repository was deleted,
+    // dropped them from its index, or failed to refresh.
+    const extras: CatalogEntry[] = [];
+    for (const row of installed) {
+      if (seenInstalledIds.has(row.id)) continue;
+      const repo = repositoryById.get(row.repository_id);
+      const repoOffline = Boolean(repo?.fetchError);
+      const orphaned = !repoOffline;
+      const syntheticEntry: ExtensionListingEntry = {
+        source_key: row.source_key,
+        name: row.name,
+        lang: row.lang,
+        version: row.version,
+        entry_url: row.entry_url,
+        base_url: row.base_url,
+        allowed_hosts: row.allowed_hosts,
+        isNSFW: row.is_nsfw,
+        content_rating:
+          row.content_rating === 'safe' ||
+          row.content_rating === 'mixed' ||
+          row.content_rating === 'nsfw'
+            ? row.content_rating
+            : undefined,
+        description: row.description ?? undefined,
+        homepage: row.homepage ?? undefined,
+        icon_url: row.icon_url ?? undefined,
+        api_version: row.api_version,
+        version_code: row.version_code ?? undefined,
+        bundle: { sha256: row.source_code_hash, size: 0 },
+      };
+      extras.push({
+        repositoryId: row.repository_id,
+        repositoryName: repo?.name || repo?.url || '',
+        entry: syntheticEntry,
+        installedId: row.id,
+        installedVersion: row.version,
+        conflictsWithInstalled: false,
+        updateAvailable: false,
+        orphaned,
+        repoOffline,
+        obsolete: false,
+        unverified: !repo?.badge_label,
+      });
+    }
+
+    return [...listed, ...extras];
   }, [repositories, installed]);
 
   const loading = reposLoading || installedLoading;

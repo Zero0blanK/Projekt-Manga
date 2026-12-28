@@ -3,20 +3,38 @@
 import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   CircleArrowUp,
   Download,
+  Loader2,
   PackageCheck,
   PackageOpen,
   RefreshCw,
 } from 'lucide-react';
-import { buildInstalledExtensionIconUrl, type SuwayomiExtension } from '@projekt-manga/api-client';
+import {
+  buildInstalledExtensionIconUrl,
+  type ExtensionSubSourceInfo,
+  type MangaListItem,
+  type SuwayomiExtension,
+} from '@projekt-manga/api-client';
 import { describeLoadError } from '@/lib/load-error';
 import { extensionActions, useSourceCatalog, type CatalogEntry } from '@/lib/extensions-store';
+import { queryClient, queryKeys } from '@/lib/query-client';
 import { Skeleton } from '@/components/ui/skeleton';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { repairSourceName, sourceLanguageGroup, sourceLanguageName } from '@/lib/source-language';
 import { compareLanguageGroups, type DiscoverFilters } from '@/lib/discover-filters';
+import {
+  buildExtensionStatusBadges,
+  formatExtensionVersion,
+  isNewerExtensionVersion,
+  matchesExtensionStatusFilter,
+  needsAttentionStatus,
+  resolveExtensionStatus,
+  unsignedBatchAuthorKey,
+  type ExtensionStatusFilter,
+} from '@/lib/extension-status';
 import { toast } from '@/hooks/use-toast';
 import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
 import { repositoryAuthor } from '@/lib/repository-url';
@@ -41,32 +59,61 @@ import { sourceIconUrl } from '@/lib/source-url';
 import {
   EmptyState,
   ExtensionCard,
-  type ExtensionBadge,
   type ExtensionPrimaryAction,
   type ExtensionSecondaryAction,
 } from '@/components/media';
+import { ExtensionDetailsDialog, type ExtensionDetailsModel } from './extension-details-dialog';
+import { ExtensionRemoveDialog, type ExtensionRemoveTarget } from './extension-remove-dialog';
 
 function errorMessage(error: unknown, fallback: string): string {
   const detail = describeLoadError(error);
   return detail ? `${fallback.replace(/\.$/, '')}: ${detail}` : fallback;
 }
 
-type SectionLabel = 'Updates' | 'Installed' | 'Available';
+type SectionLabel = 'Needs attention' | 'Updates' | 'Installed' | 'Available';
 
 type CatalogRow =
   | { kind: 'repository'; key: string; name: string; lang: string; item: CatalogEntry }
   | { kind: 'engine'; key: string; name: string; lang: string; extension: SuwayomiExtension };
 
-function sectionOf(row: CatalogRow): SectionLabel {
+function rowStatusOf(row: CatalogRow) {
   if (row.kind === 'repository') {
-    if (row.item.installedId === null) return 'Available';
-    return row.item.updateAvailable ? 'Updates' : 'Installed';
+    const installed = row.item.installedId !== null;
+    return resolveExtensionStatus({
+      installed,
+      hasUpdate: installed && row.item.updateAvailable,
+      orphaned: row.item.orphaned,
+      obsolete: row.item.obsolete,
+    });
   }
-  if (!row.extension.installed) return 'Available';
-  return row.extension.has_update ? 'Updates' : 'Installed';
+  const hasUpdate =
+    row.extension.installed &&
+    (row.extension.has_update ||
+      isNewerExtensionVersion(row.extension.installed_version, row.extension.available_version));
+  return resolveExtensionStatus({
+    status: row.extension.status,
+    installed: row.extension.installed,
+    hasUpdate,
+    orphaned: row.extension.orphaned,
+    obsolete: row.extension.obsolete,
+    incompatible: row.extension.incompatible,
+  });
 }
 
-const SECTIONS: Array<{ label: SectionLabel; Icon: typeof PackageOpen }> = [
+function sectionOf(row: CatalogRow): SectionLabel {
+  const status = rowStatusOf(row);
+  if (needsAttentionStatus(status)) return 'Needs attention';
+  if (status === 'update') return 'Updates';
+  if (status === 'installed') return 'Installed';
+  return 'Available';
+}
+
+const SECTIONS: Array<{
+  label: SectionLabel;
+  Icon: typeof PackageOpen;
+  iconClassName?: string;
+}> = [
+  { label: 'Needs attention', Icon: AlertTriangle, iconClassName: 'size-4 text-destructive' },
   { label: 'Updates', Icon: CircleArrowUp },
   { label: 'Installed', Icon: PackageCheck },
   { label: 'Available', Icon: PackageOpen },
@@ -78,6 +125,7 @@ const CARD_GRID_CLASS = 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3';
 export function SourceCatalog({
   filters = emptySourceFilters,
   language = '',
+  statusFilter = '',
   repositoryId = null,
   showRepositories = true,
   showEngine = false,
@@ -85,6 +133,7 @@ export function SourceCatalog({
 }: {
   filters?: SourceFiltersValue;
   language?: string;
+  statusFilter?: ExtensionStatusFilter;
   repositoryId?: string | null;
   showRepositories?: boolean;
   showEngine?: boolean;
@@ -100,6 +149,9 @@ export function SourceCatalog({
   );
   const [privacy] = useContentPrivacy();
   const { confirmUnsigned, dialog } = useUnsignedInstallConfirm();
+  const [inspectTarget, setInspectTarget] = useState<ExtensionDetailsModel | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<ExtensionRemoveTarget | null>(null);
+  const [updatingAll, setUpdatingAll] = useState<{ done: number; total: number } | null>(null);
   const activeLanguage = language || 'all';
   const visibleEntries = useMemo(
     () =>
@@ -110,7 +162,7 @@ export function SourceCatalog({
                 !isAdultSource(item.entry.content_rating, item.entry.isNSFW)) &&
               matchesSourceFilters(item.entry, item.installedId !== null, filters) &&
               (!repositoryId || item.repositoryId === repositoryId) &&
-              !repositoryById.get(item.repositoryId)?.fetchError,
+              (item.installedId !== null || !repositoryById.get(item.repositoryId)?.fetchError),
           )
         : [],
     [showRepositories, entries, privacy.hideAdult, filters, repositoryId, repositoryById],
@@ -152,33 +204,35 @@ export function SourceCatalog({
       })),
     ]
       .filter((row) => inLanguage(row.lang))
+      .filter((row) =>
+        matchesExtensionStatusFilter(
+          {
+            status: rowStatusOf(row),
+            installed:
+              row.kind === 'engine' ? row.extension.installed : row.item.installedId !== null,
+          },
+          statusFilter,
+        ),
+      )
       .sort((a, b) => a.name.localeCompare(b.name));
-  }, [visibleEntries, engineExtensions, activeLanguage]);
-  const sections = useMemo<ExtensionSectionGroup<CatalogRow>[]>(() => {
-    const grouped: ExtensionSectionGroup<CatalogRow>[] = [];
-    for (const { label, Icon } of SECTIONS) {
-      const sectionRows = rows.filter((row) => sectionOf(row) === label);
-      if (sectionRows.length === 0) continue;
-      const byLang = new Map<string, CatalogRow[]>();
-      for (const row of sectionRows) {
-        const group = sourceLanguageGroup(row.lang);
-        const bucket = byLang.get(group);
-        if (bucket) bucket.push(row);
-        else byLang.set(group, [row]);
-      }
-      const languages = [...byLang.keys()].sort(compareLanguageGroups).map((group) => ({
-        languageKey: group,
-        languageLabel: sourceLanguageName(group),
-        items: byLang.get(group)!,
-      }));
-      grouped.push({ label, Icon, totalCount: sectionRows.length, languages });
-    }
-    return grouped;
-  }, [rows]);
+  }, [visibleEntries, engineExtensions, activeLanguage, statusFilter]);
+
+  const updatableRows = useMemo(() => rows.filter((row) => sectionOf(row) === 'Updates'), [rows]);
+
+  const affectedTitlesFor = (sourceIds: string[]): string[] => {
+    if (sourceIds.length === 0) return [];
+    const idSet = new Set(sourceIds);
+    const cached = queryClient.getQueryData<MangaListItem[]>(queryKeys.mangaLibrary) ?? [];
+    return cached
+      .filter((title) => title.in_library !== false && idSet.has(title.source))
+      .map((title) => title.title);
+  };
+
   const resetKey = [
     filters.name,
     filters.rating,
     filters.status,
+    statusFilter,
     Array.isArray(filters.language) ? filters.language.join(',') : filters.language,
     activeLanguage,
     repositoryId ?? '',
@@ -243,7 +297,7 @@ export function SourceCatalog({
       }
     });
 
-  const handleUninstall = (item: CatalogEntry) =>
+  const performUninstallRepo = (item: CatalogEntry) =>
     runRow(`${item.repositoryId}:${item.entry.source_key}`, 'remove', async () => {
       if (!item.installedId) return;
       try {
@@ -255,6 +309,35 @@ export function SourceCatalog({
         });
       }
     });
+
+  const requestUninstallRepo = (item: CatalogEntry) => {
+    const affected = affectedTitlesFor([item.entry.source_key]);
+    if (affected.length > 0) {
+      setRemoveTarget({
+        name: repairSourceName(item.entry.name),
+        kind: 'manga',
+        affectedTitles: affected,
+        onConfirm: () => void performUninstallRepo(item),
+      });
+      return;
+    }
+    void performUninstallRepo(item);
+  };
+
+  const requestUninstallEngine = (extension: SuwayomiExtension) => {
+    const sourceIds = (extension.sources ?? []).map((src) => src.id);
+    const affected = affectedTitlesFor(sourceIds);
+    if (affected.length > 0) {
+      setRemoveTarget({
+        name: extension.name,
+        kind: 'manga',
+        affectedTitles: affected,
+        onConfirm: () => void engineActions.change(extension, 'uninstall'),
+      });
+      return;
+    }
+    void engineActions.change(extension, 'uninstall');
+  };
 
   const handleUpdate = (item: CatalogEntry) =>
     runRow(`${item.repositoryId}:${item.entry.source_key}`, 'update', async () => {
@@ -272,6 +355,155 @@ export function SourceCatalog({
         });
       }
     });
+
+  const handleUpdateAll = async () => {
+    if (updatingAll || updatableRows.length === 0) return;
+    const targets = [...updatableRows];
+    setUpdatingAll({ done: 0, total: targets.length });
+
+    // Count items per unsigned author/repository so each distinct publisher is prompted once.
+    const countByAuthorKey = new Map<
+      string,
+      { count: number; label: string; kind: 'apk' | 'extension' }
+    >();
+    const metaFor = (row: CatalogRow) => {
+      if (row.kind === 'engine') {
+        const author = engineAuthor(row.extension.repo) ?? row.extension.repo ?? 'this repository';
+        return {
+          key: unsignedBatchAuthorKey(author, row.extension.repo),
+          label: author,
+          kind: 'apk' as const,
+        };
+      }
+      const repo = repositoryById.get(row.item.repositoryId);
+      const author = (repo ? repositoryAuthor(repo) : null) ?? row.item.repositoryName;
+      return {
+        key: unsignedBatchAuthorKey(author, row.item.repositoryId),
+        label: author || 'this repository',
+        kind: 'extension' as const,
+      };
+    };
+    for (const row of targets) {
+      const m = metaFor(row);
+      const prev = countByAuthorKey.get(m.key);
+      if (prev) prev.count += 1;
+      else countByAuthorKey.set(m.key, { count: 1, label: m.label, kind: m.kind });
+    }
+
+    const approvedAuthors = new Set<string>();
+    const declinedAuthors = new Set<string>();
+    let updated = 0;
+    let failed = 0;
+    let skipped = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const row = targets[i];
+        const m = metaFor(row);
+        if (declinedAuthors.has(m.key)) {
+          skipped += 1;
+          setUpdatingAll({ done: i + 1, total: targets.length });
+          continue;
+        }
+        const batchInfo = countByAuthorKey.get(m.key)!;
+        const confirmForBatch = async () => {
+          if (approvedAuthors.has(m.key)) return true;
+          if (declinedAuthors.has(m.key)) return false;
+          const ok = await confirmUnsigned({
+            name: row.name,
+            kind: m.kind,
+            batchCount: batchInfo.count,
+            author: batchInfo.label,
+          });
+          if (ok) approvedAuthors.add(m.key);
+          else declinedAuthors.add(m.key);
+          return ok;
+        };
+
+        if (row.kind === 'engine') {
+          const ok = await engineActions.change(row.extension, 'update', confirmForBatch, {
+            silent: true,
+            preapprovedUnsigned: approvedAuthors.has(m.key),
+          });
+          if (ok) updated += 1;
+          else if (declinedAuthors.has(m.key)) skipped += 1;
+          else failed += 1;
+        } else if (row.item.installedId) {
+          try {
+            const changed = await extensionActions.checkForUpdate(
+              row.item.installedId,
+              confirmForBatch,
+            );
+            if (changed) updated += 1;
+          } catch {
+            if (declinedAuthors.has(m.key)) skipped += 1;
+            else failed += 1;
+          }
+        }
+        setUpdatingAll({ done: i + 1, total: targets.length });
+      }
+      const parts: string[] = [];
+      if (updated > 0) parts.push(`Updated ${updated}`);
+      if (failed > 0) parts.push(`${failed} failed`);
+      if (skipped > 0) parts.push(`${skipped} skipped`);
+      toast({
+        description:
+          parts.length > 0 ? parts.join(' · ') : 'All extensions are already up to date.',
+      });
+    } finally {
+      setUpdatingAll(null);
+    }
+  };
+
+  const sections = useMemo<ExtensionSectionGroup<CatalogRow>[]>(() => {
+    const grouped: ExtensionSectionGroup<CatalogRow>[] = [];
+    for (const { label, Icon, iconClassName } of SECTIONS) {
+      const sectionRows = rows.filter((row) => sectionOf(row) === label);
+      if (sectionRows.length === 0) continue;
+      const byLang = new Map<string, CatalogRow[]>();
+      for (const row of sectionRows) {
+        const group = sourceLanguageGroup(row.lang);
+        const bucket = byLang.get(group);
+        if (bucket) bucket.push(row);
+        else byLang.set(group, [row]);
+      }
+      const languages = [...byLang.keys()].sort(compareLanguageGroups).map((group) => ({
+        languageKey: group,
+        languageLabel: sourceLanguageName(group),
+        items: byLang.get(group)!,
+      }));
+      grouped.push({
+        label,
+        Icon,
+        iconClassName,
+        totalCount: sectionRows.length,
+        languages,
+        headerAction:
+          label === 'Updates' && sectionRows.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => void handleUpdateAll()}
+              disabled={updatingAll !== null}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400"
+            >
+              {updatingAll ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  Updating {updatingAll.done} / {updatingAll.total}…
+                </>
+              ) : (
+                <>
+                  <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />
+                  Update all ({sectionRows.length})
+                </>
+              )}
+            </button>
+          ) : undefined,
+      });
+    }
+    return grouped;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rows, updatingAll]);
 
   const handleRefreshRepo = (repositoryId: string, label: string) =>
     run(`repo:${repositoryId}`, async () => {
@@ -304,29 +536,42 @@ export function SourceCatalog({
 
   const renderRow = (row: CatalogRow) => {
     const repository = row.kind === 'repository' ? repositoryById.get(row.item.repositoryId) : null;
+    const status = rowStatusOf(row);
     const author =
       row.kind === 'engine'
-        ? engineAuthor(row.extension.repo)
+        ? engineAuthor(row.extension.repo ?? row.extension.installed_repo)
         : repository
           ? repositoryAuthor(repository)
-          : null;
+          : row.item.repositoryName || null;
     const isNsfw =
       row.kind === 'engine'
         ? row.extension.is_nsfw
         : (row.item.entry.content_rating ?? (row.item.entry.isNSFW ? 'nsfw' : null)) === 'nsfw';
     const isMixed = row.kind === 'repository' && row.item.entry.content_rating === 'mixed';
-    const updateAvailable =
+    const isInstalled =
+      row.kind === 'engine' ? row.extension.installed : row.item.installedId !== null;
+    const updateAvailable = status === 'update';
+    const installedVersion =
       row.kind === 'engine'
-        ? row.extension.installed && row.extension.has_update
-        : row.item.updateAvailable;
-    const badges: ExtensionBadge[] = [];
-    if (isMixed) badges.push({ label: 'Mixed', tone: 'primary' });
-    if (row.kind === 'engine' && row.extension.obsolete) {
-      badges.push({ label: 'Obsolete', tone: 'muted' });
-    }
-    if (repository?.badge_label) {
-      badges.push({ label: repository.badge_label, tone: 'muted' });
-    }
+        ? (row.extension.installed_version ??
+          (row.extension.installed ? row.extension.version : null))
+        : row.item.installedVersion;
+    const availableVersion =
+      row.kind === 'engine'
+        ? (row.extension.available_version ??
+          (!row.extension.orphaned ? row.extension.version : null))
+        : row.item.orphaned
+          ? null
+          : row.item.entry.version;
+    const badges = buildExtensionStatusBadges({
+      status,
+      repoOffline: row.kind === 'engine' ? row.extension.repo_offline : row.item.repoOffline,
+      conflictsWithInstalled: row.kind === 'repository' ? row.item.conflictsWithInstalled : false,
+      isMixed,
+      sourceCount: row.kind === 'engine' ? row.extension.source_count : undefined,
+      repositoryBadge: repository?.badge_label,
+      duplicateRepoCount: row.kind === 'engine' ? (row.extension.duplicate_repos?.length ?? 0) : 0,
+    });
 
     let primaryAction: ExtensionPrimaryAction | undefined;
     let secondaryAction: ExtensionSecondaryAction | undefined;
@@ -341,12 +586,12 @@ export function SourceCatalog({
             void engineActions.change(extension, 'install', () =>
               confirmUnsigned({ name: row.name, kind: 'apk' }),
             ),
-          disabled: extension.obsolete,
+          disabled: extension.obsolete || extension.incompatible,
           busy,
           tone: 'primary',
           icon: <Download className="h-3.5 w-3.5" aria-hidden />,
         };
-      } else if (extension.has_update) {
+      } else if (updateAvailable) {
         primaryAction = {
           label: busy ? 'Updating…' : 'Update',
           ariaLabel: `Update ${row.name}`,
@@ -362,7 +607,7 @@ export function SourceCatalog({
       if (extension.installed) {
         secondaryAction = {
           ariaLabel: `Remove ${row.name}`,
-          onClick: () => void engineActions.change(extension, 'uninstall'),
+          onClick: () => requestUninstallEngine(extension),
           busy,
           tone: 'destructive',
         };
@@ -375,7 +620,7 @@ export function SourceCatalog({
           label: rowActions[key] === 'install' ? 'Installing…' : 'Install',
           ariaLabel: `Install ${row.name}`,
           onClick: () => void handleInstall(item),
-          disabled: item.conflictsWithInstalled,
+          disabled: item.conflictsWithInstalled || item.obsolete,
           busy,
           tone: 'primary',
           icon: <Download className="h-3.5 w-3.5" aria-hidden />,
@@ -393,7 +638,7 @@ export function SourceCatalog({
       if (item.installedId !== null) {
         secondaryAction = {
           ariaLabel: `Remove ${row.name}`,
-          onClick: () => void handleUninstall(item),
+          onClick: () => requestUninstallRepo(item),
           busy,
           tone: 'destructive',
         };
@@ -407,6 +652,80 @@ export function SourceCatalog({
           ? buildInstalledExtensionIconUrl(row.item.installedId)
           : sourceIconUrl(row.item.entry.icon_url);
 
+    const openDetails = () => {
+      const subSources: ExtensionSubSourceInfo[] =
+        row.kind === 'engine'
+          ? (row.extension.sources ?? [])
+          : [
+              {
+                id: row.item.entry.source_key,
+                name: row.name,
+                lang: row.lang,
+                base_url: row.item.entry.base_url || null,
+                is_nsfw: isNsfw,
+              },
+            ];
+      setInspectTarget({
+        kind: 'manga',
+        name: row.name,
+        packageId: row.kind === 'engine' ? row.extension.pkg_name : row.item.entry.source_key,
+        iconUrl,
+        iconCacheKey: row.kind === 'repository' ? row.item.entry.source_key : undefined,
+        lang: row.lang,
+        nsfw: isNsfw,
+        status,
+        installed: isInstalled,
+        hasUpdate: updateAvailable,
+        installedVersion,
+        availableVersion,
+        repoOffline: row.kind === 'engine' ? row.extension.repo_offline : row.item.repoOffline,
+        repositoryLabel: author,
+        repositoryUrl: row.kind === 'engine' ? row.extension.repo : (repository?.url ?? null),
+        installedRepoUrl: row.kind === 'engine' ? row.extension.installed_repo : null,
+        duplicateRepos: row.kind === 'engine' ? row.extension.duplicate_repos : [],
+        description: row.kind === 'repository' ? row.item.entry.description : null,
+        sources: subSources,
+        badges,
+        affectedTitles: affectedTitlesFor(subSources.map((src) => src.id)),
+        busy:
+          row.kind === 'engine'
+            ? engineActions.busy.has(row.extension.pkg_name)
+            : busyKeys.has(row.key),
+        disableInstall:
+          row.kind === 'engine'
+            ? row.extension.obsolete || row.extension.incompatible
+            : row.item.conflictsWithInstalled || row.item.obsolete,
+        onInstall: !isInstalled
+          ? () => {
+              if (row.kind === 'engine') {
+                void engineActions.change(row.extension, 'install', () =>
+                  confirmUnsigned({ name: row.name, kind: 'apk' }),
+                );
+              } else {
+                void handleInstall(row.item);
+              }
+            }
+          : undefined,
+        onUpdate: updateAvailable
+          ? () => {
+              if (row.kind === 'engine') {
+                void engineActions.change(row.extension, 'update', () =>
+                  confirmUnsigned({ name: row.name, kind: 'apk' }),
+                );
+              } else {
+                void handleUpdate(row.item);
+              }
+            }
+          : undefined,
+        onRemove: isInstalled
+          ? () => {
+              if (row.kind === 'engine') requestUninstallEngine(row.extension);
+              else requestUninstallRepo(row.item);
+            }
+          : undefined,
+      });
+    };
+
     return (
       <ExtensionCard
         key={row.key}
@@ -415,14 +734,17 @@ export function SourceCatalog({
         iconUrl={iconUrl}
         iconCacheKey={row.kind === 'repository' ? row.item.entry.source_key : undefined}
         lang={sourceLanguageName(row.lang)}
-        version={row.kind === 'engine' ? row.extension.version : row.item.entry.version}
+        version={formatExtensionVersion(installedVersion, availableVersion, updateAvailable)}
         repository={author}
         nsfw={isNsfw}
         badges={badges}
         primaryAction={primaryAction}
         secondaryAction={secondaryAction}
+        onInspect={openDetails}
         note={
-          row.kind === 'repository' && row.item.conflictsWithInstalled ? (
+          status === 'orphaned' ? (
+            <>No active repository lists this extension — it won&apos;t receive updates.</>
+          ) : row.kind === 'repository' && row.item.conflictsWithInstalled ? (
             <>
               Another repository already provides{' '}
               <span className="text-foreground">{row.item.entry.source_key}</span>. Remove that one
@@ -547,6 +869,8 @@ export function SourceCatalog({
           );
         })}
       {dialog}
+      <ExtensionDetailsDialog details={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <ExtensionRemoveDialog target={removeTarget} onClose={() => setRemoveTarget(null)} />
     </section>
   );
 }
