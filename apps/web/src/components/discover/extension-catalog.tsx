@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -11,9 +11,11 @@ import {
   removeAnimeExtension,
   startAnimeEngine,
   type AvailableAnimeExtension,
+  type MangaListItem,
 } from '@projekt-manga/api-client';
 import type { ContentKind } from '@projekt-manga/types';
 import {
+  AlertTriangle,
   ArrowUpCircle,
   CircleArrowUp,
   Download,
@@ -36,15 +38,33 @@ import {
   repositoryOrigin,
   type DiscoverFilters,
 } from '@/lib/discover-filters';
+import {
+  buildExtensionStatusBadges,
+  formatExtensionVersion,
+  isNewerExtensionVersion,
+  matchesExtensionStatusFilter,
+  needsAttentionStatus,
+  resolveExtensionStatus,
+  unsignedBatchAuthorKey,
+} from '@/lib/extension-status';
+import { engineAuthor } from '@/lib/engine-extensions';
+import { repositoryAuthor } from '@/lib/repository-url';
 import { sourceLanguageGroup, sourceLanguageName } from '@/lib/source-language';
 import { SourceCatalog } from './source-catalog';
 import { DiscoverFilterBar } from './discover-filter-bar';
 import { emptySourceFilters } from './source-filters';
 import { InfiniteGroupedExtensions, type ExtensionSectionGroup } from './suwayomi-extensions';
+import { ExtensionDetailsDialog, type ExtensionDetailsModel } from './extension-details-dialog';
+import { ExtensionRemoveDialog, type ExtensionRemoveTarget } from './extension-remove-dialog';
 
-type SectionLabel = 'Updates' | 'Installed' | 'Available';
+type SectionLabel = 'Needs attention' | 'Updates' | 'Installed' | 'Available';
 
-const SECTIONS: Array<{ label: SectionLabel; Icon: typeof PackageOpen }> = [
+const SECTIONS: Array<{
+  label: SectionLabel;
+  Icon: typeof PackageOpen;
+  iconClassName?: string;
+}> = [
+  { label: 'Needs attention', Icon: AlertTriangle, iconClassName: 'size-4 text-destructive' },
   { label: 'Updates', Icon: CircleArrowUp },
   { label: 'Installed', Icon: PackageCheck },
   { label: 'Available', Icon: PackageOpen },
@@ -77,11 +97,13 @@ function MangaExtensionCatalog({ manga }: { manga?: MangaExtensionCatalogProps }
         onChange={manga.onFiltersChange}
         languages={manga.languages}
         origins={manga.origins}
+        showStatus
         filtered={false}
       />
       <SourceCatalog
         filters={{ ...emptySourceFilters, name: manga.name, rating: manga.filters.rating }}
         language={manga.filters.language}
+        statusFilter={manga.filters.status ?? ''}
         repositoryId={manga.repositoryId}
         showRepositories={manga.engineRepository === null}
         showEngine={!manga.repositoryId}
@@ -91,15 +113,44 @@ function MangaExtensionCatalog({ manga }: { manga?: MangaExtensionCatalogProps }
   );
 }
 
+function animeRepoAuthor(item: AvailableAnimeExtension): string | null {
+  const url = item.repository_url ?? item.installed_repo ?? '';
+  if (url) {
+    const byUrl = engineAuthor(url);
+    if (byUrl) return byUrl;
+  }
+  if (item.repository_name) {
+    return repositoryAuthor({ url: '', name: item.repository_name });
+  }
+  return null;
+}
+
+function animeStatusOf(item: AvailableAnimeExtension) {
+  const installed = item.installed_version !== null;
+  const hasUpdate =
+    installed && (item.has_update ?? isNewerExtensionVersion(item.installed_version, item.version));
+  return resolveExtensionStatus({
+    status: item.status,
+    installed,
+    hasUpdate,
+    orphaned: item.orphaned,
+    obsolete: item.obsolete,
+    incompatible: item.incompatible,
+  });
+}
+
 function animeSectionOf(item: AvailableAnimeExtension): SectionLabel {
-  if (!item.installed_version) return 'Available';
-  return item.installed_version !== item.version ? 'Updates' : 'Installed';
+  const status = animeStatusOf(item);
+  if (needsAttentionStatus(status)) return 'Needs attention';
+  if (status === 'update') return 'Updates';
+  if (status === 'installed') return 'Installed';
+  return 'Available';
 }
 
 /**
- * The anime extensions every Aniyomi repository in the list offers, installed into the anime
- * engine from here. Mirrors Manga Extensions (`SourceCatalog`): shared `DiscoverFilterBar`,
- * Updates / Installed / Available sections, language grouping, and `ExtensionCard` grid.
+ * The anime extensions offered by configured repositories (plus any orphaned installed
+ * packages). Shares the same DiscoverFilterBar, Needs attention / Updates / Installed /
+ * Available sections, status tags, and ExtensionCard grid as manga extensions.
  */
 function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterControlProps }) {
   const list = useQuery(
@@ -117,7 +168,11 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
   const filters = controls?.filters ?? localFilters;
   const onFiltersChange = controls?.onFiltersChange ?? setLocalFilters;
   const name = controls?.name ?? '';
-  const [busy, setBusy] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
+  const activeKeys = useRef(new Set<string>());
+  const [inspectTarget, setInspectTarget] = useState<ExtensionDetailsModel | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<ExtensionRemoveTarget | null>(null);
+  const [updatingAll, setUpdatingAll] = useState<{ done: number; total: number } | null>(null);
 
   const offered = useMemo(
     () => (list.data?.available ?? []).filter((item) => !privacy.hideAdult || !item.nsfw),
@@ -133,8 +188,9 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
   const origins = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of offered) {
+      if (!item.repository_id) continue;
       const value = repositoryOrigin(item.repository_id);
-      if (!map.has(value)) map.set(value, item.repository_name);
+      if (!map.has(value)) map.set(value, animeRepoAuthor(item) ?? item.repository_id);
     }
     return [...map.entries()]
       .map(([value, label]) => ({ value, label }))
@@ -147,7 +203,9 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
       offered
         .filter((item) => !filters.language || sourceLanguageGroup(item.lang) === filters.language)
         .filter(
-          (item) => !filters.origin || repositoryOrigin(item.repository_id) === filters.origin,
+          (item) =>
+            !filters.origin ||
+            (item.repository_id !== '' && repositoryOrigin(item.repository_id) === filters.origin),
         )
         .filter((item) => {
           if (!filters.rating) return true;
@@ -155,14 +213,189 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
           if (filters.rating === 'safe') return !item.nsfw;
           return false;
         })
+        .filter((item) =>
+          matchesExtensionStatusFilter(
+            {
+              status: animeStatusOf(item),
+              installed: item.installed_version !== null,
+            },
+            filters.status ?? '',
+          ),
+        )
         .filter((item) => !needle || item.name.toLocaleLowerCase().includes(needle))
         .sort((a, b) => a.name.localeCompare(b.name)),
-    [offered, filters.language, filters.origin, filters.rating, needle],
+    [offered, filters.language, filters.origin, filters.rating, filters.status, needle],
   );
+
+  const updatableItems = useMemo(
+    () => shown.filter((item) => animeSectionOf(item) === 'Updates'),
+    [shown],
+  );
+
+  const affectedTitlesFor = (item: AvailableAnimeExtension): string[] => {
+    const ids = new Set((item.sources ?? []).map((src) => src.id));
+    if (ids.size === 0) return [];
+    const cached = queryClient.getQueryData<MangaListItem[]>(queryKeys.mangaLibrary) ?? [];
+    return cached
+      .filter((title) => title.in_library !== false && ids.has(title.source))
+      .map((title) => title.title);
+  };
+
+  const resetKey = [
+    needle,
+    filters.language,
+    filters.origin,
+    filters.rating,
+    filters.status ?? '',
+    privacy.hideAdult ? '1' : '0',
+  ].join('|');
+
+  const rowKeyOf = (item: AvailableAnimeExtension) => `${item.repository_id}:${item.pkg}`;
+
+  const act = async (
+    item: AvailableAnimeExtension,
+    remove: boolean,
+    outdated = false,
+    options?: {
+      silent?: boolean;
+      preapprovedUnsigned?: boolean;
+      confirmOverride?: () => Promise<boolean>;
+    },
+  ): Promise<boolean> => {
+    const key = rowKeyOf(item);
+    if (activeKeys.current.has(key)) return false;
+    activeKeys.current.add(key);
+    setBusyKeys((current) => new Set(current).add(key));
+    try {
+      if (remove) {
+        await removeAnimeExtension(item.pkg);
+      } else if (options?.preapprovedUnsigned) {
+        await installAnimeExtension(item.repository_id, item.pkg, true);
+      } else {
+        await withUnsignedConsent(
+          (acknowledge) =>
+            acknowledge
+              ? installAnimeExtension(item.repository_id, item.pkg, true)
+              : installAnimeExtension(item.repository_id, item.pkg),
+          options?.confirmOverride ?? (() => confirmUnsigned({ name: item.name, kind: 'apk' })),
+        );
+      }
+      if (!options?.silent) {
+        toast({ title: `${item.name} ${remove ? 'removed' : outdated ? 'updated' : 'installed'}` });
+      }
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.sources }),
+      ]);
+      return true;
+    } catch (error) {
+      if (!options?.silent) {
+        reportError(
+          error,
+          `Couldn't ${remove ? 'remove' : outdated ? 'update' : 'install'} ${item.name}.`,
+        );
+      }
+      return false;
+    } finally {
+      activeKeys.current.delete(key);
+      setBusyKeys((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
+  const requestRemove = (item: AvailableAnimeExtension) => {
+    const affected = affectedTitlesFor(item);
+    if (affected.length > 0) {
+      setRemoveTarget({
+        name: item.name,
+        kind: 'anime',
+        affectedTitles: affected,
+        onConfirm: () => void act(item, true),
+      });
+      return;
+    }
+    void act(item, true);
+  };
+
+  const handleUpdateAll = async () => {
+    if (updatingAll || updatableItems.length === 0) return;
+    const targets = [...updatableItems];
+    setUpdatingAll({ done: 0, total: targets.length });
+
+    const countByAuthor = new Map<string, { count: number; label: string }>();
+    const authorOf = (item: AvailableAnimeExtension) => {
+      const label = animeRepoAuthor(item) ?? 'this repository';
+      return {
+        key: unsignedBatchAuthorKey(label, item.repository_id),
+        label,
+      };
+    };
+    for (const item of targets) {
+      const a = authorOf(item);
+      const prev = countByAuthor.get(a.key);
+      if (prev) prev.count += 1;
+      else countByAuthor.set(a.key, { count: 1, label: a.label });
+    }
+
+    const approvedAuthors = new Set<string>();
+    const declinedAuthors = new Set<string>();
+    let updated = 0;
+    let failed = 0;
+    let skipped = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        const a = authorOf(item);
+        if (declinedAuthors.has(a.key)) {
+          skipped += 1;
+          setUpdatingAll({ done: i + 1, total: targets.length });
+          continue;
+        }
+        const batchInfo = countByAuthor.get(a.key)!;
+        const confirmForBatch = async () => {
+          if (approvedAuthors.has(a.key)) return true;
+          if (declinedAuthors.has(a.key)) return false;
+          const ok = await confirmUnsigned({
+            name: item.name,
+            kind: 'apk',
+            batchCount: batchInfo.count,
+            author: batchInfo.label,
+          });
+          if (ok) approvedAuthors.add(a.key);
+          else declinedAuthors.add(a.key);
+          return ok;
+        };
+
+        const ok = await act(item, false, true, {
+          silent: true,
+          preapprovedUnsigned: approvedAuthors.has(a.key),
+          confirmOverride: confirmForBatch,
+        });
+        if (ok) updated += 1;
+        else if (declinedAuthors.has(a.key)) skipped += 1;
+        else failed += 1;
+        setUpdatingAll({ done: i + 1, total: targets.length });
+      }
+      const parts: string[] = [];
+      if (updated > 0) parts.push(`Updated ${updated}`);
+      if (failed > 0) parts.push(`${failed} failed`);
+      if (skipped > 0) parts.push(`${skipped} skipped`);
+      toast({
+        description:
+          parts.length > 0 ? parts.join(' · ') : 'All extensions are already up to date.',
+      });
+    } finally {
+      setUpdatingAll(null);
+    }
+  };
 
   const sections = useMemo<ExtensionSectionGroup<AvailableAnimeExtension>[]>(() => {
     const grouped: ExtensionSectionGroup<AvailableAnimeExtension>[] = [];
-    for (const { label, Icon } of SECTIONS) {
+    for (const { label, Icon, iconClassName } of SECTIONS) {
       const sectionItems = shown.filter((item) => animeSectionOf(item) === label);
       if (sectionItems.length === 0) continue;
       const byLang = new Map<string, AvailableAnimeExtension[]>();
@@ -177,43 +410,38 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
         languageLabel: sourceLanguageName(group),
         items: byLang.get(group)!,
       }));
-      grouped.push({ label, Icon, totalCount: sectionItems.length, languages });
+      grouped.push({
+        label,
+        Icon,
+        iconClassName,
+        totalCount: sectionItems.length,
+        languages,
+        headerAction:
+          label === 'Updates' && sectionItems.length > 1 ? (
+            <button
+              type="button"
+              onClick={() => void handleUpdateAll()}
+              disabled={updatingAll !== null || !list.data?.engine}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-amber-500/15 px-2.5 py-1 text-xs font-medium text-amber-700 transition hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-50 dark:text-amber-400"
+            >
+              {updatingAll ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+                  Updating {updatingAll.done} / {updatingAll.total}…
+                </>
+              ) : (
+                <>
+                  <ArrowUpCircle className="h-3.5 w-3.5" aria-hidden />
+                  Update all ({sectionItems.length})
+                </>
+              )}
+            </button>
+          ) : undefined,
+      });
     }
     return grouped;
-  }, [shown]);
-
-  const resetKey = [
-    needle,
-    filters.language,
-    filters.origin,
-    filters.rating,
-    privacy.hideAdult ? '1' : '0',
-  ].join('|');
-
-  const act = async (item: AvailableAnimeExtension, remove: boolean) => {
-    setBusy(item.pkg);
-    try {
-      if (remove) await removeAnimeExtension(item.pkg);
-      else {
-        await withUnsignedConsent(
-          (acknowledge) =>
-            acknowledge
-              ? installAnimeExtension(item.repository_id, item.pkg, true)
-              : installAnimeExtension(item.repository_id, item.pkg),
-          () => confirmUnsigned({ name: item.name, kind: 'apk' }),
-        );
-      }
-      toast({ title: `${item.name} ${remove ? 'removed' : 'installed'}` });
-    } catch (error) {
-      reportError(error, `Couldn't ${remove ? 'remove' : 'install'} ${item.name}.`);
-    } finally {
-      setBusy(null);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.sources }),
-      ]);
-    }
-  };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, updatingAll, list.data?.engine]);
 
   if (list.isPending) {
     return (
@@ -254,31 +482,91 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     );
   }
   const engineRunning = list.data.engine;
-  const isFiltered = Boolean(needle || filters.language || filters.origin || filters.rating);
+  const isFiltered = Boolean(
+    needle || filters.language || filters.origin || filters.rating || filters.status,
+  );
 
   const renderAnimeRow = (item: AvailableAnimeExtension) => {
-    const outdated = item.installed_version !== null && item.installed_version !== item.version;
-    const rowBusy = busy === item.pkg;
-    const rowDisabled = busy !== null || !engineRunning;
+    const key = rowKeyOf(item);
+    const status = animeStatusOf(item);
+    const isInstalled = item.installed_version !== null;
+    const outdated = status === 'update';
+    const rowBusy = busyKeys.has(key);
+    const rowDisabled = rowBusy || !engineRunning;
+    const repoLabel = animeRepoAuthor(item);
+    const badges = buildExtensionStatusBadges({
+      status,
+      repoOffline: item.repo_offline,
+      sourceCount: item.source_count,
+      duplicateRepoCount: item.duplicate_repos?.length ?? 0,
+    });
+    const iconUrl = item.icon_url ? buildImageProxyUrl(item.icon_url) : null;
+
+    const openDetails = () => {
+      setInspectTarget({
+        kind: 'anime',
+        name: item.name,
+        packageId: item.pkg,
+        iconUrl,
+        lang: item.lang,
+        nsfw: item.nsfw,
+        status,
+        installed: isInstalled,
+        hasUpdate: outdated,
+        installedVersion: item.installed_version,
+        availableVersion: item.available_version ?? (!item.orphaned ? item.version : null),
+        repoOffline: item.repo_offline,
+        repositoryLabel: repoLabel,
+        repositoryUrl: item.installed_repo ?? null,
+        installedRepoUrl: item.installed_repo ?? null,
+        duplicateRepos: item.duplicate_repos ?? [],
+        sources: item.sources ?? [],
+        badges,
+        affectedTitles: affectedTitlesFor(item),
+        busy: rowBusy,
+        disableInstall: rowDisabled || item.obsolete || item.incompatible || !item.repository_id,
+        onInstall: !isInstalled ? () => void act(item, false, false) : undefined,
+        onUpdate: outdated ? () => void act(item, false, true) : undefined,
+        onRemove: isInstalled ? () => requestRemove(item) : undefined,
+      });
+    };
+
     return (
       <ExtensionCard
-        key={item.pkg}
+        key={key}
         headingLevel="h5"
         name={item.name}
-        iconUrl={item.icon_url ? buildImageProxyUrl(item.icon_url) : null}
+        iconUrl={iconUrl}
         lang={sourceLanguageName(item.lang)}
-        version={item.installed_version ?? item.version}
-        repository={item.repository_name}
+        version={formatExtensionVersion(
+          item.installed_version,
+          item.available_version ?? (!item.orphaned ? item.version : null),
+          outdated,
+        )}
+        repository={repoLabel}
         nsfw={item.nsfw}
+        badges={badges}
+        onInspect={openDetails}
+        note={
+          status === 'orphaned' ? (
+            <>No active repository lists this extension — it won&apos;t receive updates.</>
+          ) : undefined
+        }
         primaryAction={
-          !item.installed_version || outdated
+          !isInstalled || outdated
             ? {
-                label: outdated ? 'Update' : 'Install',
+                label: rowBusy
+                  ? outdated
+                    ? 'Updating…'
+                    : 'Installing…'
+                  : outdated
+                    ? 'Update'
+                    : 'Install',
                 ariaLabel: outdated
                   ? `Update ${item.name} to v${item.version}`
                   : `Install ${item.name}`,
-                onClick: () => void act(item, false),
-                disabled: rowDisabled,
+                onClick: () => void act(item, false, outdated),
+                disabled: rowDisabled || item.obsolete || item.incompatible || !item.repository_id,
                 busy: rowBusy,
                 tone: outdated ? 'amber' : 'primary',
                 icon: outdated ? (
@@ -290,10 +578,10 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
             : undefined
         }
         secondaryAction={
-          item.installed_version
+          isInstalled
             ? {
                 ariaLabel: `Remove ${item.name}`,
-                onClick: () => void act(item, true),
+                onClick: () => requestRemove(item),
                 disabled: rowDisabled,
                 busy: rowBusy,
                 tone: 'destructive',
@@ -318,6 +606,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
         onChange={onFiltersChange}
         languages={filterLanguages}
         origins={origins}
+        showStatus
         filtered={isFiltered}
       />
 
@@ -363,6 +652,8 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
         </div>
       </section>
       {unsignedDialog}
+      <ExtensionDetailsDialog details={inspectTarget} onClose={() => setInspectTarget(null)} />
+      <ExtensionRemoveDialog target={removeTarget} onClose={() => setRemoveTarget(null)} />
     </div>
   );
 }
@@ -442,7 +733,7 @@ const CATALOG_BY_KIND: Record<
   anime: ({ shared }) => <AnimeExtensionCatalogBody controls={shared} />,
 };
 
-/** Extensions catalogue for a single media kind (JS + Mihon for manga, Aniyomi for anime). */
+/** Extensions catalog for a single media kind (manga or anime). */
 export function ExtensionCatalog({
   kind,
   manga,

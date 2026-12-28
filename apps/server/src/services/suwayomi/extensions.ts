@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import type { ExtensionLifecycleStatus, ExtensionSubSourceInfo } from '@projekt-manga/types';
+import {
+  extensionHasUpdate,
+  resolveExtensionLifecycleStatus,
+} from '../../utils/extensionVersion.js';
 import { assertPublicHttpUrl, UnsafeUrlError } from '../../utils/ssrfGuard.js';
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
 import { fetchApkIndex, normalizeRepositoryUrl } from '../extensionRepository.service.js';
@@ -35,6 +40,16 @@ export interface SuwayomiExtension {
   obsolete: boolean;
   /** The repository it came from (its index address), when the server says. */
   repo: string | null;
+  installed_version?: string | null;
+  available_version?: string | null;
+  status?: ExtensionLifecycleStatus;
+  orphaned?: boolean;
+  repo_offline?: boolean;
+  incompatible?: boolean;
+  unverified?: boolean;
+  source_count?: number;
+  sources?: ExtensionSubSourceInfo[];
+  duplicate_repos?: string[];
 }
 
 export type SuwayomiExtensionAction = 'install' | 'update' | 'uninstall';
@@ -151,7 +166,7 @@ interface ProMaMangaExtDto {
 
 const APK_FILENAME = /^[\w.-]+\.apk$/;
 
-function shouldUseProMaForManga(): boolean {
+export function shouldUseProMaForManga(): boolean {
   const settings = getSuwayomiSettings();
   if (settings?.mode === 'external' && settings.url) return false;
   if (readSuwayomiConnection() || isBuiltInEngineStandby()) return false;
@@ -168,54 +183,136 @@ async function listProMaMangaExtensions(): Promise<SuwayomiExtension[]> {
       // Fall back to repository catalog without installed status if engine is offline/legacy.
     }
   }
-  const installedVersion = new Map(installed.map((ext) => [ext.pkg, String(ext.version ?? '')]));
+  const installedByPkg = new Map(installed.map((ext) => [ext.pkg, ext]));
   const repos = (await extensionRepositoryRepository.getAllRepositories()).filter(
     (repo) => repo.format === 'mihon' && repo.enabled !== false,
   );
+  let repoFetchFailed = false;
+  const offersByPkg = new Map<
+    string,
+    Array<{ repoUrl: string; entry: Awaited<ReturnType<typeof fetchApkIndex>>[number] }>
+  >();
+  const pkgOrder: string[] = [];
+
+  for (const repo of repos) {
+    let entries: Awaited<ReturnType<typeof fetchApkIndex>>;
+    try {
+      entries = await fetchApkIndex(repo.url);
+    } catch {
+      repoFetchFailed = true;
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.pkg) continue;
+      if (!offersByPkg.has(entry.pkg)) {
+        pkgOrder.push(entry.pkg);
+        offersByPkg.set(entry.pkg, []);
+      }
+      offersByPkg.get(entry.pkg)!.push({ repoUrl: repo.url, entry });
+    }
+  }
+
   const seen = new Set<string>();
   const out: SuwayomiExtension[] = [];
-  for (const repo of repos) {
-    const entries = await fetchApkIndex(repo.url).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.pkg || seen.has(entry.pkg)) continue;
-      seen.add(entry.pkg);
-      const name = String(entry.name ?? entry.pkg).replace(/^Tachiyomi:\s*/i, '');
-      const version = String(entry.version ?? '');
-      const instVer = installedVersion.get(entry.pkg);
-      const isInstalled = instVer !== undefined;
-      const hasUpdate = Boolean(isInstalled && instVer && version && instVer !== version);
-      let iconUrl: string | null = entry.icon_url ? normalizeRepositoryUrl(entry.icon_url) : null;
-      if (!iconUrl) {
-        iconUrl = fallbackRepoIcon(repo.url, entry.pkg);
-      }
-      out.push({
-        pkg_name: entry.pkg,
-        name,
-        lang: String(entry.lang ?? 'all'),
-        version: instVer ?? version,
-        icon_url: iconUrl,
-        is_nsfw: entry.nsfw === true || entry.nsfw === 1,
-        installed: isInstalled,
-        has_update: hasUpdate,
-        obsolete: false,
-        repo: repo.url,
-      });
+  for (const pkg of pkgOrder) {
+    if (seen.has(pkg)) continue;
+    seen.add(pkg);
+    const offers = offersByPkg.get(pkg);
+    if (!offers || offers.length === 0) continue;
+    const primary = offers[0];
+    const duplicateRepos = offers.slice(1).map((o) => o.repoUrl);
+    const entry = primary.entry as typeof primary.entry & {
+      obsolete?: boolean;
+      deprecated?: boolean;
+      incompatible?: boolean;
+      code?: number;
+      sources?: Array<{ id?: string | number; name?: string; lang?: string; baseUrl?: string }>;
+    };
+    const name = String(entry.name ?? entry.pkg).replace(/^Tachiyomi:\s*/i, '');
+    const availableVer = String(entry.version ?? '');
+    const installedExt = installedByPkg.get(pkg);
+    const instVer = installedExt ? String(installedExt.version ?? '') : null;
+    const isInstalled = installedExt !== undefined;
+    const hasUpdate =
+      isInstalled && extensionHasUpdate(instVer, availableVer, undefined, entry.code);
+    const obsolete = entry.obsolete === true || entry.deprecated === true;
+    const incompatible = entry.incompatible === true;
+    let iconUrl: string | null = entry.icon_url ? normalizeRepositoryUrl(entry.icon_url) : null;
+    if (!iconUrl) {
+      iconUrl = fallbackRepoIcon(primary.repoUrl, entry.pkg);
     }
+    const rawSources = entry.sources ?? [];
+    const sources: ExtensionSubSourceInfo[] = rawSources
+      .filter((s) => Boolean(s?.name))
+      .map((s) => ({
+        id: String(s.id ?? s.name).startsWith('suwayomi-')
+          ? String(s.id ?? s.name)
+          : `suwayomi-${String(s.id ?? s.name)}`,
+        name: String(s.name ?? ''),
+        lang: String(s.lang ?? entry.lang ?? 'all'),
+        base_url: typeof s.baseUrl === 'string' ? s.baseUrl : null,
+      }));
+    out.push({
+      pkg_name: entry.pkg,
+      name,
+      lang: String(entry.lang ?? 'all'),
+      version: instVer ?? availableVer,
+      installed_version: instVer,
+      available_version: availableVer || null,
+      icon_url: iconUrl,
+      is_nsfw: entry.nsfw === true || entry.nsfw === 1,
+      installed: isInstalled,
+      has_update: hasUpdate,
+      obsolete,
+      orphaned: false,
+      repo_offline: false,
+      incompatible,
+      unverified: true,
+      status: resolveExtensionLifecycleStatus({
+        installed: isInstalled,
+        hasUpdate,
+        orphaned: false,
+        obsolete,
+        incompatible,
+      }),
+      source_count: sources.length,
+      sources,
+      repo: primary.repoUrl,
+      duplicate_repos: duplicateRepos,
+    });
   }
   for (const ext of installed) {
     if (!ext.pkg || seen.has(ext.pkg)) continue;
     seen.add(ext.pkg);
+    const orphaned = !repoFetchFailed;
+    const ver = String(ext.version ?? '');
     out.push({
       pkg_name: ext.pkg,
       name: ext.name ?? ext.pkg,
       lang: ext.sources?.[0]?.lang ?? 'all',
-      version: String(ext.version ?? ''),
+      version: ver,
+      installed_version: ver || null,
+      available_version: null,
       icon_url: null,
       is_nsfw: ext.nsfw === true,
       installed: true,
       has_update: false,
       obsolete: false,
+      orphaned,
+      repo_offline: repoFetchFailed,
+      incompatible: false,
+      unverified: true,
+      status: resolveExtensionLifecycleStatus({
+        installed: true,
+        hasUpdate: false,
+        orphaned,
+        obsolete: false,
+        incompatible: false,
+      }),
+      source_count: ext.sources?.length ?? 0,
+      sources: [],
       repo: null,
+      duplicate_repos: [],
     });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));

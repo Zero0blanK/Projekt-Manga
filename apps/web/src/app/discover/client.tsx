@@ -63,7 +63,9 @@ import {
   type MangaExtensionCatalogProps,
 } from '@/components/discover/extension-catalog';
 import { EmptyState } from '@/components/media';
-import { Pin, Search, X } from 'lucide-react';
+import { Pin, Search, SlidersHorizontal, X } from 'lucide-react';
+import { GlobalSearchSourcesDialog } from '@/components/discover/global-search-sources-dialog';
+import { selectGlobalSearchSources, useGlobalSearchSources } from '@/lib/global-search-sources';
 import {
   EMPTY_DISCOVER_FILTERS,
   engineOrigin,
@@ -272,7 +274,17 @@ function InstalledSourcesBrowse({
   const authorOf = (source: DisplaySource) => {
     if (source.provider === 'anime-engine') {
       return (
-        engineAuthor(source.repo) ?? animeFallbackOf(source)?.repository_name ?? 'Anime repository'
+        engineAuthor(source.repo) ??
+        (() => {
+          const fallback = animeFallbackOf(source);
+          if (!fallback) return 'Anime repository';
+          return (
+            engineAuthor(fallback.repository_url ?? fallback.installed_repo) ??
+            (fallback.repository_name
+              ? repositoryAuthor({ url: '', name: fallback.repository_name })
+              : 'Anime repository')
+          );
+        })()
       );
     }
     if (isEngineProvider(source.provider)) return engineAuthor(source.repo);
@@ -366,7 +378,16 @@ function InstalledSourcesBrowse({
       if (!engineOrigins.has(value)) {
         const fallbackLabel =
           source.provider === 'anime-engine'
-            ? (animeFallbackOf(source)?.repository_name ?? 'Anime repository')
+            ? (() => {
+                const fallback = animeFallbackOf(source);
+                if (!fallback) return 'Anime repository';
+                return (
+                  engineAuthor(fallback.repository_url ?? fallback.installed_repo) ??
+                  (fallback.repository_name
+                    ? repositoryAuthor({ url: '', name: fallback.repository_name })
+                    : 'Anime repository')
+                );
+              })()
             : 'Extension engine';
         engineOrigins.set(value, engineAuthor(repo) ?? fallbackLabel);
       }
@@ -574,6 +595,12 @@ function CrossSourceSearch({ kind, query }: { kind: ContentKind; query: string }
 
   const resultsFirst = useSetting(GLOBAL_SEARCH_RESULTS_FIRST, true) === true;
   const hideEmpty = useSetting(GLOBAL_SEARCH_HIDE_EMPTY, false) === true;
+  const [selectedSourceIds, setSelectedSourceIds] = useGlobalSearchSources(kind);
+  const [sourcesDialogOpen, setSourcesDialogOpen] = useState(false);
+  const { sources: activeSources, isCustom: hasCustomSourceOrder } = useMemo(
+    () => selectGlobalSearchSources(visible, selectedSourceIds),
+    [visible, selectedSourceIds],
+  );
   // Tagged with the query so a new search starts from a clean slate instead of last
   // search's counts.
   const [outcomes, setOutcomes] = useState<{
@@ -590,23 +617,49 @@ function CrossSourceSearch({ kind, query }: { kind: ContentKind; query: string }
     [query],
   );
   const currentOutcomes = outcomes.query === query ? outcomes.bySource : {};
-  const ordered = orderSearchSources(visible, currentOutcomes, { resultsFirst, hideEmpty });
-  const hiddenEmpty = visible.length - ordered.length;
+  const ordered = orderSearchSources(activeSources, currentOutcomes, {
+    resultsFirst,
+    hideEmpty,
+    preserveRank: hasCustomSourceOrder,
+  });
+  const hiddenEmpty = activeSources.length - ordered.length;
 
   return (
     <div className={PAGE_FRAME}>
       <PageHeader
         title={`Results for “${query}”`}
         description={
-          <span className="flex flex-wrap items-center gap-4">
+          <span className="flex flex-wrap items-center gap-3">
             <span>
-              Searching {visible.length} {KIND_META[kind].label.toLowerCase()} sources
+              {hasCustomSourceOrder
+                ? `Searching ${activeSources.length} of ${visible.length} ${KIND_META[kind].label.toLowerCase()} sources`
+                : `Searching ${activeSources.length} ${KIND_META[kind].label.toLowerCase()} sources`}
             </span>
+            {visible.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSourcesDialogOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full border border-border/60 bg-surface/50 px-2.5 py-0.5 text-xs font-medium text-foreground transition hover:border-primary/50 hover:text-primary"
+              >
+                <SlidersHorizontal className="h-3 w-3" aria-hidden />
+                {hasCustomSourceOrder
+                  ? `Sources (${activeSources.length}/${visible.length})`
+                  : 'Choose & rank sources'}
+              </button>
+            )}
             <Link href={`/discover?kind=${encodeURIComponent(kind)}`} className="text-primary">
               Clear search
             </Link>
           </span>
         }
+      />
+      <GlobalSearchSourcesDialog
+        open={sourcesDialogOpen}
+        onOpenChange={setSourcesDialogOpen}
+        kind={kind}
+        sources={visible}
+        value={selectedSourceIds}
+        onChange={setSelectedSourceIds}
       />
       {ordered.map((source) => (
         <SourceSearchCarousel

@@ -27,14 +27,12 @@ export default function Loading() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  const status = (
+  const status = slow ? (
     <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
-      {slow
-        ? 'Still loading. The source or your connection is slow…'
-        : 'Loading anime details from the source…'}
+      Still loading. The source or your connection is slow…
     </p>
-  );
+  ) : undefined;
 
   return (
     <div className="relative">

@@ -47,7 +47,7 @@ export function NavSearch({
   onSelectSetting?: (section: SectionId, label: string) => void;
 }) {
   return (
-    <div className="group relative mx-1 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-border/60 bg-secondary/70 px-3 focus-within:border-primary/60 focus-within:bg-secondary">
+    <div className="group relative mx-1 flex h-11 min-w-0 flex-1 items-center gap-2 rounded-full border border-border/60 bg-secondary/70 px-3 focus-within:border-primary/60 focus-within:bg-secondary nav-sidebar:mx-0 nav-sidebar:h-10 nav-sidebar:rounded-xl">
       <Search
         size={16}
         className="shrink-0 text-muted-foreground group-focus-within:text-primary"
@@ -105,7 +105,7 @@ export function NavSearch({
       )}
 
       {open && scope === 'library' && search.trim() && (
-        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl">
+        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] nav-sidebar:top-[52px] nav-sidebar:nav-labels:left-[calc(100%+0.75rem)] nav-sidebar:nav-labels:right-auto nav-sidebar:nav-labels:top-0 nav-sidebar:nav-labels:w-80 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl">
           {results.length === 0 ? (
             <div className="px-4 py-5 text-center text-xs text-muted-foreground">
               No titles match “{search}”.
@@ -158,7 +158,7 @@ export function NavSearch({
         </div>
       )}
       {open && scope === 'settings' && search.trim() && onSelectSetting && (
-        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] overflow-hidden rounded-2xl border border-border/70 bg-popover shadow-lg">
+        <div className="absolute left-0 right-0 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] nav-sidebar:top-[52px] nav-sidebar:nav-labels:left-[calc(100%+0.75rem)] nav-sidebar:nav-labels:right-auto nav-sidebar:nav-labels:top-0 nav-sidebar:nav-labels:w-80 overflow-hidden rounded-2xl border border-border/70 bg-popover shadow-lg">
           <SettingsSearch query={search} onSelect={onSelectSetting} />
         </div>
       )}

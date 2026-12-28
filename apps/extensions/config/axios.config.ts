@@ -20,6 +20,7 @@ import {
   updateCloudflareClearanceFromSetCookie,
 } from '../features/CloudflareClearance.js';
 import { getUserAgentManager } from '../features/UserAgentManager.js';
+import { buildBrowserRequestHeaders } from '../features/FingerprintManager.js';
 
 type AgentCtor = new (proxyUrl: string) => Agent;
 
@@ -102,6 +103,26 @@ function writeCookieHeader(headers: unknown, cookieHeader: string): void {
   h['Cookie'] = cookieHeader;
 }
 
+function readHeaderValue(headers: unknown, name: string): string | undefined {
+  if (!headers || typeof headers !== 'object') {
+    return undefined;
+  }
+  const withGet = headers as { get?: (key: string) => unknown };
+  if (typeof withGet.get === 'function') {
+    const value = withGet.get(name);
+    if (typeof value === 'string') {
+      return value;
+    }
+  }
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+    if (key.toLowerCase() === lower && typeof value === 'string') {
+      return value;
+    }
+  }
+  return undefined;
+}
+
 function syncCloudflareFromResponse(
   response: Pick<AxiosResponse, 'config' | 'headers'> | undefined,
   fallbackBaseUrl?: string,
@@ -120,6 +141,7 @@ function syncCloudflareFromResponse(
     targetUrl,
     response.headers?.['set-cookie'],
     requestConfig._proxyUrl || null,
+    readHeaderValue(requestConfig.headers, 'user-agent'),
   );
 }
 
@@ -204,6 +226,7 @@ export function createAxiosInstance(
         const clearanceCookie = getCloudflareCookieHeader(
           targetUrl,
           requestConfig._proxyUrl || null,
+          readHeaderValue(requestConfig.headers, 'user-agent'),
         );
         if (clearanceCookie) {
           const existingCookieHeader = readCookieHeader(requestConfig.headers);
@@ -270,7 +293,11 @@ export function createAxiosInstance(
 
         if (error.response.status === 403 || error.response.status === 503) {
           if (targetUrl) {
-            clearCloudflareClearance(targetUrl, requestConfig?._proxyUrl || null);
+            clearCloudflareClearance(
+              targetUrl,
+              requestConfig?._proxyUrl || null,
+              readHeaderValue(requestConfig?.headers, 'user-agent'),
+            );
           }
           logger.log(DetectionEvent.BAN_DETECTED, {
             source: 'Axios',
@@ -457,7 +484,14 @@ export function addAntiDetectionInterceptor(instance: AxiosInstance): AxiosInsta
     }
 
     config.headers = config.headers || {};
-    config.headers['User-Agent'] = context.fingerprint.userAgent;
+    const existingAccept = readHeaderValue(config.headers, 'accept') || '';
+    const coherentHeaders = buildBrowserRequestHeaders(context.fingerprint, {
+      navigation: !existingAccept || existingAccept.includes('text/html'),
+      accepts: existingAccept || undefined,
+    });
+    for (const [name, value] of Object.entries(coherentHeaders)) {
+      config.headers[name] = value;
+    }
     config._antiDetectionContext = context;
     if (!context.proxy) {
       config._proxyUrl = null;

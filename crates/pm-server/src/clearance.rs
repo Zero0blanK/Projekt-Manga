@@ -104,7 +104,7 @@ impl ClearanceServer {
         }
 
         let mut raw_token = [0u8; 24];
-        rand::RngCore::fill_bytes(&mut rand::rng(), &mut raw_token);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut raw_token);
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw_token);
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

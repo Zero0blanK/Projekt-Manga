@@ -47,13 +47,16 @@ type KindFilter = 'all' | ContentKind;
 type JoinedEntry = {
   source: string;
   id: string;
+  /** All underlying history row IDs represented by this entry (includes merged duplicates). */
+  ids: string[];
+  chapterKey: string | null;
   mangaId: string;
   kind: ContentKind;
   titleHref: string;
   resumeHref: string;
   title: string;
   thumbnailUrl: string | null;
-  chapter: number;
+  chapter: number | null;
   chapterTitle: string;
   readAt: string;
   progress: number;
@@ -109,9 +112,22 @@ function toJoined(
   const meta = KIND_META[kind];
   const mangaId = e.manga_id ?? `${e.source}\0${e.manga_slug}`;
   const { progress, progressLabel } = formatEntryProgress(e, kind);
+  const rawChapter =
+    typeof e.chapter_number === 'number' && Number.isFinite(e.chapter_number)
+      ? e.chapter_number
+      : null;
+  const chapter = rawChapter !== null && rawChapter >= 0 ? rawChapter : null;
+  const rawName = (
+    e.name ??
+    (e as ApiHistoryEntry & { chapter_name?: string | null }).chapter_name ??
+    ''
+  ).trim();
+  const chapterKey = e.chapter_id ?? e.source_chapter_key ?? null;
   return {
     source: e.source,
     id: e.id,
+    ids: [e.id],
+    chapterKey,
     mangaId,
     kind,
     titleHref: historyTitleHref(e, kind),
@@ -119,13 +135,41 @@ function toJoined(
     title: e.title ?? e.manga_slug,
     // The API already returns the source thumbnail; route it through the image proxy.
     thumbnailUrl: historyThumbnailUrl(e.thumbnail_url, e.source, e.manga_id, e.manga_slug),
-    chapter: e.chapter_number ?? 0,
-    chapterTitle: e.name ?? (e.chapter_number ? `${meta.unit} ${e.chapter_number}` : ''),
+    chapter,
+    chapterTitle: rawName || (chapter !== null ? `${meta.unit} ${chapter}` : meta.unit),
     readAt: e.last_read || e.read_at,
     progress,
     progressLabel,
     timeReadMs: e.time_read ?? 0,
   };
+}
+
+/** Collapses duplicate history rows for the same manga + chapter into a single entry,
+ * preserving the newest timestamp/progress, summing timeReadMs, and retaining all row IDs
+ * so deleting or undoing acts on every underlying duplicate row together. */
+function deduplicateJoinedEntries(entries: JoinedEntry[]): JoinedEntry[] {
+  const byChapter = new Map<string, JoinedEntry>();
+  const result: JoinedEntry[] = [];
+  for (const entry of entries) {
+    if (!entry.chapterKey) {
+      result.push(entry);
+      continue;
+    }
+    const key = `${entry.mangaId}\0${entry.chapterKey}`;
+    const existing = byChapter.get(key);
+    if (!existing) {
+      const copy: JoinedEntry = { ...entry, ids: [...entry.ids] };
+      byChapter.set(key, copy);
+      result.push(copy);
+    } else {
+      existing.ids.push(...entry.ids);
+      existing.timeReadMs += entry.timeReadMs;
+      if (!existing.thumbnailUrl && entry.thumbnailUrl) {
+        existing.thumbnailUrl = entry.thumbnailUrl;
+      }
+    }
+  }
+  return result;
 }
 
 /** How long a removed entry stays hidden-but-recoverable before the delete actually
@@ -149,7 +193,10 @@ function useHistoryEntries() {
     [sources],
   );
   const entries = useMemo(
-    () => (data ?? []).map((entry) => toJoined(entry, libraryKinds, sourceKinds)),
+    () =>
+      deduplicateJoinedEntries(
+        (data ?? []).map((entry) => toJoined(entry, libraryKinds, sourceKinds)),
+      ),
     [data, libraryKinds, sourceKinds],
   );
   const [hiddenIds, setHiddenIds] = useState<Set<string>>(new Set());
@@ -206,7 +253,10 @@ function useHistoryEntries() {
     });
   };
 
-  const visible = useMemo(() => entries.filter((e) => !hiddenIds.has(e.id)), [entries, hiddenIds]);
+  const visible = useMemo(
+    () => entries.filter((e) => !e.ids.every((id) => hiddenIds.has(id))),
+    [entries, hiddenIds],
+  );
 
   return {
     entries: visible,
@@ -290,9 +340,17 @@ function ProgressRow({ entry }: { entry: JoinedEntry }) {
   );
 }
 
-/** "Chapter 3 · The Duel" or "Episode 3 · The Duel", omitting duplicate titles. */
-function unitLine(unit: string, number: number | string, title: string) {
+/** Short label for one chapter/episode, gracefully handling unnumbered (-1 / null) chapters. */
+function unitShortLabel(unit: string, number: number | null, title: string) {
+  if (number !== null && number >= 0) return `${unit} ${number}`;
   const name = title.trim();
+  return name || unit;
+}
+
+/** "Chapter 3 · The Duel" or "Episode 3 · The Duel", omitting duplicate titles and -1 sentinels. */
+function unitLine(unit: string, number: number | null, title: string) {
+  const name = title.trim();
+  if (number === null || number < 0) return name || unit;
   const prefix = `${unit} ${number}`;
   return name && name !== prefix ? `${prefix} · ${name}` : prefix;
 }
@@ -376,7 +434,8 @@ function GroupedRow({
           {latest.title}
         </Link>
         <p className="mt-0.5 truncate text-xs text-muted-foreground">
-          {entries.length} {unitsLower} {pastVerbLower} · latest {meta.unit} {latest.chapter}
+          {entries.length} {unitsLower} {pastVerbLower} · latest{' '}
+          {unitShortLabel(meta.unit, latest.chapter, latest.chapterTitle)}
         </p>
         <ProgressRow entry={latest} />
       </div>
@@ -385,22 +444,51 @@ function GroupedRow({
       </div>
 
       <DropdownMenu modal={false}>
-        <DropdownMenuTrigger className="flex shrink-0 items-center gap-1 rounded-full border border-border/60 px-3 py-1.5 text-[11px] font-medium text-foreground transition hover:bg-accent">
+        <DropdownMenuTrigger className="flex shrink-0 items-center gap-1 rounded-full border border-border/60 bg-background/60 px-3 py-1.5 text-[11px] font-medium tabular-nums text-foreground transition-colors hover:bg-accent">
           {entries.length} {unitsLower} <ChevronDown className="h-3 w-3 opacity-60" />
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="max-h-80 w-72 overflow-auto">
-          {entries.map((e) => (
-            <div key={e.id}>
-              <DropdownMenuItem asChild>
-                <Link href={e.resumeHref} className="min-w-0 truncate text-xs">
-                  {unitLine(meta.unit, e.chapter, e.chapterTitle)} · {formatRelative(e.readAt)}
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => onRemove([e])} className="text-xs text-destructive">
-                <X className="h-3 w-3" /> Remove {meta.unit} {e.chapter}
-              </DropdownMenuItem>
-            </div>
-          ))}
+        <DropdownMenuContent align="end" className="w-80 overflow-hidden p-0">
+          <div className="flex items-center justify-between gap-2 border-b border-border/50 bg-surface/60 px-3 py-2">
+            <span className="text-xs font-semibold tabular-nums text-foreground">
+              {entries.length} {unitsLower}
+            </span>
+            <button
+              type="button"
+              onClick={() => onRemove(entries)}
+              className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-destructive"
+            >
+              Clear all
+            </button>
+          </div>
+          <div className="max-h-72 space-y-0.5 overflow-y-auto p-1.5">
+            {entries.map((e) => {
+              const label = unitLine(meta.unit, e.chapter, e.chapterTitle);
+              const shortLabel = unitShortLabel(meta.unit, e.chapter, e.chapterTitle);
+              return (
+                <div
+                  key={e.id}
+                  className="group/item flex items-center gap-1.5 rounded-lg px-2 py-1.5 transition-colors hover:bg-accent/60"
+                >
+                  <Link href={e.resumeHref} className="min-w-0 flex-1">
+                    <span className="block truncate text-xs font-medium text-foreground group-hover/item:text-primary">
+                      {label}
+                    </span>
+                    <span className="mt-0.5 block truncate text-[11px] tabular-nums text-muted-foreground">
+                      {e.progressLabel} · {formatRelative(e.readAt)}
+                    </span>
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => onRemove([e])}
+                    aria-label={`Remove ${shortLabel}`}
+                    className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground/60 transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </DropdownMenuContent>
       </DropdownMenu>
 
@@ -459,7 +547,7 @@ export function HistoryPageClient() {
 
   const removeWithUndo = (entries: JoinedEntry[]) => {
     if (entries.length === 0) return;
-    const ids = entries.map((e) => e.id);
+    const ids = entries.flatMap((e) => e.ids);
     scheduleRemove(ids);
     const kinds = new Set(entries.map((e) => e.kind));
     const singleMeta = kinds.size === 1 ? KIND_META[[...kinds][0]] : null;

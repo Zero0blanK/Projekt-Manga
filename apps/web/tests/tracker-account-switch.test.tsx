@@ -23,6 +23,7 @@ vi.mock('@projekt-manga/api-client', () => ({
   getConnectedTrackers: (...args: unknown[]) => getConnectedTrackers(...args),
   getAvailableTrackers: (...args: unknown[]) => getAvailableTrackers(...args),
   getMangaTrackerLinks: (...args: unknown[]) => getMangaTrackerLinks(...args),
+  searchTrackerMedia: vi.fn().mockResolvedValue([]),
 }));
 
 describe('tracker link account isolation', () => {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FilterValue, Mangas } from '@projekt-manga/types';
 import { searchSourceMangaPage } from '@projekt-manga/api-client';
 import type { DisplaySource } from '@/lib/manga-data';
@@ -14,6 +14,16 @@ import { scheduleSourceSearch } from '@/lib/source-search-queue';
 import { appendSourcePage } from '@/lib/source-pagination';
 import { useSourceFilters, useSourceCapabilities } from '@/lib/library-store';
 import { sourceLanguageValues, useSourceDisplayLanguage } from '@/lib/source-display-language';
+import {
+  clearCrossSourceSearchCache,
+  crossSourceSearchKey,
+  readCrossSourceSearchCache,
+  updateCrossSourceSearchScroll,
+  writeCrossSourceSearchCache,
+} from '@/lib/browse-state';
+import { onQueryClientClear } from '@/lib/query-client';
+
+onQueryClientClear(clearCrossSourceSearchCache);
 
 /** Settings for the global search across every source. */
 export const GLOBAL_SEARCH_RESULTS_FIRST = 'globalSearchResultsFirst';
@@ -23,14 +33,19 @@ export type SearchOutcome = number | 'failed' | null;
 
 /**
  * The order a global search shows its sources in. With `resultsFirst`, sources that found
- * something come first (most results first), then those still searching, then the empty
- * ones, then the failures; ties keep the user's source order. `hideEmpty` drops sources that
- * finished with nothing, but keeps failures so they can be retried.
+ * something come first (most results first, or in the user's custom rank order when
+ * `preserveRank` is true), then those still searching, then the empty ones, then the
+ * failures; ties keep the user's source order. `hideEmpty` drops sources that finished with
+ * nothing, but keeps failures so they can be retried.
  */
 export function orderSearchSources<T extends { id: string }>(
   sources: readonly T[],
   outcomes: Readonly<Record<string, SearchOutcome>>,
-  { resultsFirst, hideEmpty }: { resultsFirst: boolean; hideEmpty: boolean },
+  {
+    resultsFirst,
+    hideEmpty,
+    preserveRank = false,
+  }: { resultsFirst: boolean; hideEmpty: boolean; preserveRank?: boolean },
 ): T[] {
   const shown = hideEmpty ? sources.filter((source) => outcomes[source.id] !== 0) : [...sources];
   if (!resultsFirst) return shown;
@@ -46,7 +61,9 @@ export function orderSearchSources<T extends { id: string }>(
   return shown.sort((a, b) => {
     const left = outcomes[a.id];
     const right = outcomes[b.id];
-    return rank(left) - rank(right) || count(right) - count(left);
+    const groupDiff = rank(left) - rank(right);
+    if (groupDiff !== 0 || preserveRank) return groupDiff;
+    return count(right) - count(left);
   });
 }
 
@@ -89,14 +106,19 @@ export function SourceSearchCarousel({
     if (language) filters.language = language;
     return filters;
   }, [language]);
-  const [items, setItems] = useState<Mangas[]>([]);
+  const cacheKey = useMemo(
+    () => crossSourceSearchKey(source.id, query, languageFilters),
+    [source.id, query, languageFilters],
+  );
+  const initialCached = readCrossSourceSearchCache(cacheKey);
+  const [items, setItems] = useState<Mangas[]>(() => initialCached?.items ?? []);
   const { visible: visibleItems, hidden: hiddenCount } = useVisibleSourceResults(items, source.id);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCached);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [hasMore, setHasMore] = useState(false);
-  const [nextCursor, setNextCursor] = useState<string | undefined>();
-  const usedCursors = useRef(new Set<string>());
-  const currentItems = useRef<Mangas[]>([]);
+  const [hasMore, setHasMore] = useState(() => initialCached?.hasMore ?? false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>(() => initialCached?.nextCursor);
+  const usedCursors = useRef(new Set<string>(initialCached?.usedCursors ?? []));
+  const currentItems = useRef<Mangas[]>(initialCached?.items ?? []);
   const [loadMoreError, setLoadMoreError] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retryToken, setRetryToken] = useState(0);
@@ -121,9 +143,29 @@ export function SourceSearchCarousel({
   const requestId = useRef(0);
   const loadMoreController = useRef<AbortController | null>(null);
 
+  useLayoutEffect(() => {
+    const cached = readCrossSourceSearchCache(cacheKey);
+    if (cached && cached.scrollLeft > 0 && scrollRef.current) {
+      scrollRef.current.scrollLeft = cached.scrollLeft;
+    }
+  }, [cacheKey]);
+
   useEffect(() => {
     const id = ++requestId.current;
     const controller = new AbortController();
+    const cached = retryToken === 0 ? readCrossSourceSearchCache(cacheKey) : null;
+    if (cached) {
+      currentItems.current = cached.items;
+      usedCursors.current = new Set(cached.usedCursors);
+      setItems(cached.items);
+      setHasMore(cached.hasMore);
+      setNextCursor(cached.nextCursor);
+      setLoading(false);
+      setLoadingMore(false);
+      setLoadMoreError(false);
+      setFailed(false);
+      return () => controller.abort();
+    }
     setLoading(true);
     setLoadingMore(false);
     setItems([]);
@@ -150,6 +192,13 @@ export function SourceSearchCarousel({
         setItems(currentItems.current);
         setHasMore(result.hasMore);
         setNextCursor(result.nextCursor);
+        writeCrossSourceSearchCache(cacheKey, {
+          items: currentItems.current,
+          hasMore: result.hasMore,
+          nextCursor: result.nextCursor,
+          usedCursors: [...usedCursors.current],
+          scrollLeft: 0,
+        });
       })
       .catch(() => {
         if (id === requestId.current && !controller.signal.aborted) setFailed(true);
@@ -158,7 +207,7 @@ export function SourceSearchCarousel({
         if (id === requestId.current) setLoading(false);
       });
     return () => controller.abort();
-  }, [source.id, query, retryToken, languageFilters, capabilities, capabilitiesError]);
+  }, [source.id, query, retryToken, languageFilters, capabilities, capabilitiesError, cacheKey]);
 
   useEffect(
     () => () => {
@@ -206,6 +255,13 @@ export function SourceSearchCarousel({
           setHasMore(result.hasMore);
           setNextCursor(result.nextCursor);
           setLoadMoreError(false);
+          writeCrossSourceSearchCache(cacheKey, {
+            items: merged,
+            hasMore: result.hasMore,
+            nextCursor: result.nextCursor,
+            usedCursors: [...cursors],
+            scrollLeft: scrollRef.current?.scrollLeft ?? 0,
+          });
         })
         .catch((error) => {
           if (id !== requestId.current || controller.signal.aborted) return;
@@ -229,6 +285,7 @@ export function SourceSearchCarousel({
       loading,
       loadingMore,
       languageFilters,
+      cacheKey,
     ],
   );
 
@@ -236,7 +293,9 @@ export function SourceSearchCarousel({
   // they approach the end, so paging forward never stalls on a fetch.
   const onScroll = () => {
     const el = scrollRef.current;
-    if (!el || visibleItems.length === 0) return;
+    if (!el) return;
+    updateCrossSourceSearchScroll(cacheKey, el.scrollLeft);
+    if (visibleItems.length === 0) return;
     // Measured over the cards actually rendered; the prefetch threshold below still counts
     // against everything fetched, hidden library titles included.
     const cardWidth = el.scrollWidth / visibleItems.length;

@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { showWindowNotification } from '@/lib/window-notification';
+import {
+  defaultDesktopNotificationsEnabled,
+  hasNativeDesktopNotifications,
+  showWindowNotification,
+  showWindowNotificationAsync,
+} from '@/lib/window-notification';
 
 const originalPath = window.location.pathname;
 
@@ -75,5 +80,39 @@ describe('window notifications', () => {
       },
     );
     expect(showWindowNotification({ title: 'Alert', body: 'Body', tag: 'test' })).toBe(false);
+  });
+
+  it('uses native desktop notifications when window.desktop.notifications is present', async () => {
+    const show = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal('desktop', { notifications: { show } });
+    // Even if browser Notification permission is denied, native desktop alerts work.
+    vi.stubGlobal('Notification', { permission: 'denied' });
+
+    expect(hasNativeDesktopNotifications()).toBe(true);
+    expect(defaultDesktopNotificationsEnabled()).toBe(true);
+    expect(
+      showWindowNotification({
+        title: 'New in your library',
+        body: '3 new chapters',
+        tag: 'library-update',
+        destination: '/notifications',
+      }),
+    ).toBe(true);
+    expect(show).toHaveBeenCalledWith({
+      title: 'New in your library',
+      body: '3 new chapters',
+      tag: 'library-update',
+      destination: '/notifications',
+    });
+
+    show.mockRejectedValueOnce(new Error('os failed'));
+    expect(
+      await showWindowNotificationAsync({
+        title: 'Projekt Manga test',
+        body: 'Testing',
+        tag: 'test',
+        destination: '/notifications',
+      }),
+    ).toBe(false);
   });
 });

@@ -1,4 +1,6 @@
 import { useLatest } from '@/lib/use-latest';
+import { isChallengeRequired } from '@/lib/source-browser';
+import { ManualSourceCheck } from './manual-source-check';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Lenis from 'lenis';
 import { MangaPage } from '@/components/reader/manga-page';
@@ -7,7 +9,11 @@ import { READING_LINE, pageAtLine } from '@/lib/long-strip-position';
 import { useScrollBehavior } from '@/lib/scroll';
 import { useReaderInput } from '@/components/reader/use-reader-input';
 
-type ChapterPages = { status: 'loading' | 'loaded' | 'error'; urls: string[] };
+type ChapterPages = {
+  status: 'loading' | 'loaded' | 'error';
+  urls: string[];
+  needsCheck?: boolean;
+};
 
 const DIRECTION_THRESHOLD_PX = 24;
 // Scroll events fire asynchronously after scrollTop assignment, so ignore them for this window.
@@ -137,11 +143,11 @@ export function LongStripViewer({
             [chapterNum]: { status: urls.length > 0 ? 'loaded' : 'error', urls },
           }));
         })
-        .catch(() => {
+        .catch((error: unknown) => {
           if ((identityRef.current?.(chapterNum) ?? String(chapterNum)) !== identity) return;
           setPagesByChapter((prev) => ({
             ...prev,
-            [chapterNum]: { status: 'error', urls: [] },
+            [chapterNum]: { status: 'error', urls: [], needsCheck: isChallengeRequired(error) },
           }));
         });
     }
@@ -162,11 +168,20 @@ export function LongStripViewer({
     prevZoomRef.current = zoom;
   }, [zoom, jumpToRef]);
 
+  const startPageRef = useLatest(startPage);
+
   // Only reset when jumping to a chapter not already in the streamed strip.
   useEffect(() => {
     setActiveChapter(startChapter);
-    setLoadedChapters((prev) => (prev.includes(startChapter) ? prev : [startChapter]));
-  }, [manga.id, startChapter]);
+    setLoadedChapters((prev) => {
+      if (prev.includes(startChapter)) return prev;
+      jumpedTo.current = null;
+      lastReported.current = null;
+      lastMatchedKey.current = null;
+      pendingInitialJump.current = startPageRef.current > 1;
+      return [startChapter];
+    });
+  }, [manga.id, startChapter, startPageRef]);
 
   const jumpedTo = useRef<string | null>(null);
   // Suppress position reporting until the resume jump lands so skeletons don't overwrite startPage with 1.
@@ -177,7 +192,9 @@ export function LongStripViewer({
     const target = `${startChapter}:${startPage}`;
     if (jumpedTo.current === target) return;
     if ((pagesByChapter[startChapter]?.urls.length ?? 0) < startPage) {
-      if (pagesByChapter[startChapter]?.status === 'error') pendingInitialJump.current = false;
+      // Keep the resume target during failures. Only a loaded, shorter release
+      // proves the requested page no longer exists.
+      if (pagesByChapter[startChapter]?.status === 'loaded') pendingInitialJump.current = false;
       return;
     }
     const el = pageEls.current.get(target);
@@ -192,13 +209,16 @@ export function LongStripViewer({
     });
   }, [startChapter, startPage, pagesByChapter, jumpToRef]);
 
-  // Wait until the last chapter has rendered pages so an empty strip doesn't chain-append.
+  // Wait until the last chapter has rendered pages AND the reader has actually reached it
+  // so a slow/short/loading chapter can never chain-append and skip multiple chapters ahead.
   const lastLoaded = loadedChapters[loadedChapters.length - 1];
   const lastChapterHasPages = (pagesByChapter[lastLoaded]?.urls.length ?? 0) > 0;
+  const canAppendNext = ready && lastChapterHasPages && autoAdvance && activeChapter === lastLoaded;
 
   useEffect(() => {
-    if (!ready || !lastChapterHasPages || !autoAdvance) return;
+    if (!canAppendNext) return;
     const sentinel = sentinelRef.current;
+    const root = scrollRef.current;
     if (!sentinel) return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -209,11 +229,11 @@ export function LongStripViewer({
           return [...prev, next];
         });
       },
-      { rootMargin: '800px' },
+      { root, rootMargin: '600px' },
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [ready, lastChapterHasPages, loadedChapters.length, autoAdvance, nextChapterRef]);
+  }, [canAppendNext, loadedChapters.length, nextChapterRef]);
 
   // Ref avoids stale closure in the scroll listener, which only rebinds when loadedChapters changes.
   const onPositionChangeRef = useRef(onPositionChange);
@@ -221,6 +241,7 @@ export function LongStripViewer({
   const onVisiblePageUrlRef = useLatest(onVisiblePageUrl);
 
   const lastReported = useRef<string | null>(null);
+  const lastMatchedKey = useRef<string | null>(null);
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -232,10 +253,33 @@ export function LongStripViewer({
         if (height > 0) chapterHeights.current.set(chapterNum, height);
       }
     };
+    measureMountedChapters();
+
+    // Observe chapter container size changes (e.g. images finishing decode) instead of
+    // forcing offsetHeight layout queries on every scroll frame.
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const target = entry.target as HTMLElement;
+          if (target.dataset.virtualizedChapter) continue;
+          const chapterNum = Number(target.dataset.chapterNum);
+          const height = entry.contentRect.height || target.offsetHeight;
+          if (Number.isFinite(chapterNum) && height > 0) {
+            chapterHeights.current.set(chapterNum, height);
+          }
+        }
+      });
+      for (const [chapterNum, node] of chapterEls.current) {
+        if (node.dataset.virtualizedChapter) continue;
+        node.dataset.chapterNum = String(chapterNum);
+        resizeObserver.observe(node);
+      }
+    }
+
     const report = () => {
       frame = 0;
       if (pendingInitialJump.current) return;
-      measureMountedChapters();
       const box = el.getBoundingClientRect();
       const lineY = box.top + el.clientHeight * READING_LINE;
       for (const [chapterNum, node] of chapterEls.current) {
@@ -246,31 +290,56 @@ export function LongStripViewer({
           return;
         }
       }
-      const key = pageAtLine(pageEls.current, lineY);
+      // Fast O(1) path: on 95%+ of scroll frames the reading line is still on the same page.
+      let key: string | null = null;
+      const prevKey = lastMatchedKey.current;
+      if (prevKey) {
+        const prevEl = pageEls.current.get(prevKey);
+        if (prevEl) {
+          const r = prevEl.getBoundingClientRect();
+          if (r.top <= lineY && r.bottom > lineY) {
+            key = prevKey;
+          }
+        }
+      }
+      if (!key) {
+        key = pageAtLine(pageEls.current, lineY);
+      }
       if (!key) return;
+      lastMatchedKey.current = key;
       const [chapterStr, pageStr] = key.split(':');
       const visibleChapter = Number(chapterStr);
       const visiblePage = Number(pageStr);
-      setActiveChapter((prev) => (prev === visibleChapter ? prev : visibleChapter));
       const urls = pagesByChapter[visibleChapter]?.urls ?? [];
       const total = urls.length;
+      // Never advance activeChapter or report progress from unloaded placeholder skeletons.
+      if (total === 0) return;
+      setActiveChapter((prev) => (prev === visibleChapter ? prev : visibleChapter));
       const visibleUrl = urls[visiblePage - 1];
       const signature = `${key}:${total}:${visibleUrl ?? ''}`;
       if (signature === lastReported.current) return;
       lastReported.current = signature;
+      // Record self-emitted position so the parent echoing startChapter/startPage back
+      // never triggers a programmatic resume jump.
+      jumpedTo.current = key;
       onVisiblePageUrlRef.current?.(visibleUrl);
       onPositionChangeRef.current(visibleChapter, visiblePage, total);
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(report);
     };
+    const onResize = () => {
+      measureMountedChapters();
+      schedule();
+    };
     scheduleReport.current = schedule;
     schedule();
     el.addEventListener('scroll', schedule, { passive: true });
-    window.addEventListener('resize', schedule);
+    window.addEventListener('resize', onResize, { passive: true });
     return () => {
+      resizeObserver?.disconnect();
       el.removeEventListener('scroll', schedule);
-      window.removeEventListener('resize', schedule);
+      window.removeEventListener('resize', onResize);
       if (frame) cancelAnimationFrame(frame);
     };
   }, [loadedChapters, pagesByChapter, onVisiblePageUrlRef]);
@@ -371,10 +440,10 @@ export function LongStripViewer({
   });
 
   return (
-    <div ref={scrollRef} className="flex-1 overflow-y-auto">
+    <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto [overflow-anchor:none]">
       <div
         ref={contentRef}
-        className="mx-auto flex flex-col"
+        className="mx-auto flex flex-col [overflow-anchor:none]"
         style={{ maxWidth: `${36 * zoom}rem` }}
       >
         {loadedChapters.map((chapterNum, chapterIdx) => {
@@ -416,6 +485,7 @@ export function LongStripViewer({
               {entry?.status === 'error' && pages.length === 0 ? (
                 <div className="px-6 py-12 text-center text-sm text-white/50">
                   Couldn&apos;t load this chapter&apos;s pages.
+                  {entry.needsCheck && <ManualSourceCheck sourceId={manga.source} />}
                   <button
                     type="button"
                     className="ml-2 text-primary hover:underline"
@@ -430,6 +500,17 @@ export function LongStripViewer({
                   >
                     Try again
                   </button>
+                </div>
+              ) : chapterIdx > 0 && pages.length === 0 ? (
+                <div
+                  role="status"
+                  aria-label={`Loading ${getChapterLabel(chapterNum)}`}
+                  className="flex items-center justify-center py-12 [overflow-anchor:none]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="size-6 animate-spin rounded-full border-2 border-white/15 border-t-primary motion-reduce:animate-none"
+                  />
                 </div>
               ) : (
                 Array.from({ length: pageCount }, (_, i) => i + 1).map((p) => {
@@ -463,9 +544,9 @@ export function LongStripViewer({
             </div>
           );
         })}
-        <div ref={sentinelRef} className="h-1" />
+        <div ref={sentinelRef} className="h-1 [overflow-anchor:none]" />
         {completionActions && (
-          <div className="flex flex-wrap justify-center gap-3 p-6 text-white">
+          <div className="flex flex-wrap justify-center gap-3 p-6 text-white [overflow-anchor:none]">
             {completionActions}
           </div>
         )}

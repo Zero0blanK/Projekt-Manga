@@ -17,7 +17,10 @@ import { runLibraryUpdate, useLibraryUpdateProgress } from '@/lib/run-library-up
 import { kindOf, newUnitsLabel } from '@/lib/content-kinds';
 import type { ContentKind } from '@projekt-manga/types';
 import { RefreshCw } from 'lucide-react';
-import { showWindowNotification } from '@/lib/window-notification';
+import {
+  defaultDesktopNotificationsEnabled,
+  showWindowNotification,
+} from '@/lib/window-notification';
 
 /**
  * "Update library": the button below, the command palette, and the desktop tray and app
@@ -35,7 +38,7 @@ export function useUpdateLibrary(kind?: ContentKind) {
   // Settings > Library > Library updates. Smart update is for scheduled runs only:
   // pressing the button means "check everything now".
   const updateRules = useGlobalUpdateRules();
-  const showDesktop = useSetting('notifyDesktop', false) as boolean;
+  const showDesktop = useSetting('notifyDesktop', defaultDesktopNotificationsEnabled()) as boolean;
   const reportErrors = useSetting('notifyUpdateErrors', true) as boolean;
   const refreshCovers = useSetting('refreshCoversOnUpdate', false) as boolean;
   const quietHoursEnabled = useSetting('quietHoursEnabled', false) as boolean;

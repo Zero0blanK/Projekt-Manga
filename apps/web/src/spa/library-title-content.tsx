@@ -33,13 +33,15 @@ export function LibraryTitleContent({ manga }: { manga: Manga }) {
 export function LibraryMigrationContent({ manga }: { manga: Manga }) {
   return (
     <PageShell>
-      <PageHeader
-        back={<BackLink href={titleHref(manga)}>Back to {manga.title}</BackLink>}
-        title={`Migrate ${metaOf(manga).label.toLowerCase()}`}
-        description="Move this title to another source and keep what you choose."
-      />
-      <div className="mt-8">
-        <SourceMigration manga={manga} />
+      <div className="mx-auto w-full max-w-5xl">
+        <PageHeader
+          back={<BackLink href={titleHref(manga)}>Back to {manga.title}</BackLink>}
+          title={`Migrate ${metaOf(manga).label.toLowerCase()}`}
+          description="Move this title to another source and keep what you choose."
+        />
+        <div className="mt-6">
+          <SourceMigration manga={manga} />
+        </div>
       </div>
     </PageShell>
   );

@@ -2,6 +2,11 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { Cover, forgetSeenCoversForTests } from '@/components/cover';
 
+const triggerCacheSync = vi.fn();
+
+vi.mock('@projekt-manga/api-client', () => ({
+  triggerCacheSync: (...args: unknown[]) => triggerCacheSync(...args),
+}));
 vi.mock('@/components/discover/content-privacy', () => ({
   useContentPrivacy: () => [{ blurAdult: false }],
   isAdultSource: () => false,
@@ -21,8 +26,20 @@ describe('Cover', () => {
     vi.useFakeTimers();
     window.localStorage.clear();
     forgetSeenCoversForTests();
+    triggerCacheSync.mockReset();
+    triggerCacheSync.mockResolvedValue({ updated: false });
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
   });
-  afterEach(() => vi.useRealTimers());
+  afterEach(() => {
+    vi.useRealTimers();
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+  });
 
   it('shows the placeholder when there is no cover URL', () => {
     render(<Cover src={null} alt="No cover" />);
@@ -167,5 +184,74 @@ describe('Cover', () => {
     fireEvent.load(img);
     expect(img.className).not.toContain('transition-opacity');
     expect(container.querySelector('img[aria-hidden="true"]')).toBeNull();
+  });
+
+  it('does not refetch or call triggerCacheSync when a library cover loads normally', () => {
+    render(
+      <Cover
+        src="http://localhost:4000/api/cache/thumbnail/m1?v=hash1"
+        mangaId="m1"
+        alt="Cached"
+      />,
+    );
+    fireEvent.load(screen.getByRole('img', { name: 'Cached' }));
+    expect(triggerCacheSync).not.toHaveBeenCalled();
+  });
+
+  it('refetches a failed library cover once via cache sync and swaps to the new version hash', async () => {
+    triggerCacheSync.mockResolvedValueOnce({ updated: true, sha256: 'freshhash123' });
+    render(
+      <Cover
+        src="http://localhost:4000/api/cache/thumbnail/m1?v=oldhash"
+        mangaId="m1"
+        alt="Stale"
+      />,
+    );
+
+    fireEvent.error(screen.getByRole('img', { name: 'Stale' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(triggerCacheSync).toHaveBeenCalledTimes(1);
+    expect(triggerCacheSync).toHaveBeenCalledWith('m1');
+    expect(sourceOf('Stale')).toContain('/api/cache/thumbnail/m1?v=freshhash123');
+
+    // A second failure for the same title does not spam triggerCacheSync again.
+    fireEvent.error(screen.getByRole('img', { name: 'Stale' }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(triggerCacheSync).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows fallback immediately when offline without retrying or syncing, then reloads once online', () => {
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    });
+    render(
+      <Cover
+        src="http://localhost:4000/api/cache/thumbnail/m-offline?v=abc"
+        mangaId="m-offline"
+        alt="Offline title"
+      />,
+    );
+
+    fireEvent.error(screen.getByRole('img', { name: 'Offline title' }));
+    act(() => vi.advanceTimersByTime(30_000));
+
+    expect(triggerCacheSync).not.toHaveBeenCalled();
+    expect(screen.queryByRole('img', { name: 'Offline title' })).not.toBeInTheDocument();
+
+    Object.defineProperty(window.navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    });
+    act(() => {
+      window.dispatchEvent(new Event('online'));
+    });
+
+    expect(screen.getByRole('img', { name: 'Offline title' })).toBeInTheDocument();
   });
 });

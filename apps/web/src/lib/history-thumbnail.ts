@@ -3,11 +3,11 @@ import { buildApiUrl, buildImageProxyUrl } from '@projekt-manga/api-client';
 /**
  * The cover a history row shows.
  *
- * A title the server has a row for is shown through its cover cache: the stored copy, at
- * the size the row needs, once there is one, and the source's cover (stored for next time)
- * until then. Going to the source each time left History's covers blank for seconds while
- * the Library showed the same titles straight away. A title read only from a source has
- * no row, so its cover still comes through the image proxy.
+ * A title the server has a manga row for is shown through `/cache/thumbnail/:mangaId`.
+ * A title read directly from a source (not in the library) is shown through
+ * `/cache/history-thumbnail/:source/:slug`, which serves the cover persisted on disk
+ * (and warms/refreshes it from the source on cache miss) so it still loads immediately
+ * on the next app launch — even offline or before an extension engine finishes starting.
  */
 export function historyThumbnailUrl(
   thumbnailUrl: string | null | undefined,
@@ -15,14 +15,20 @@ export function historyThumbnailUrl(
   mangaId: string | null | undefined,
   mangaSlug?: string | null,
 ): string | null {
-  if (!thumbnailUrl) return null;
   if (mangaId) return buildApiUrl(`/cache/thumbnail/${encodeURIComponent(mangaId)}`);
-  if (thumbnailUrl.startsWith('/extension/thumbnails/')) {
-    return mangaSlug
+  if (thumbnailUrl?.startsWith('/extension/thumbnails/')) {
+    return source && mangaSlug
       ? buildApiUrl(
           `/cache/legacy-thumbnail/${encodeURIComponent(source)}/${encodeURIComponent(mangaSlug)}`,
         )
       : null;
   }
-  return /^https?:\/\//i.test(thumbnailUrl) ? buildImageProxyUrl(thumbnailUrl, source) : null;
+  if (source && mangaSlug && source !== 'local') {
+    return buildApiUrl(
+      `/cache/history-thumbnail/${encodeURIComponent(source)}/${encodeURIComponent(mangaSlug)}`,
+    );
+  }
+  return thumbnailUrl && /^https?:\/\//i.test(thumbnailUrl)
+    ? buildImageProxyUrl(thumbnailUrl, source)
+    : null;
 }

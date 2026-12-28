@@ -36,6 +36,7 @@ import { useReaderInput } from '@/components/reader/use-reader-input';
 import { useReaderChrome } from '@/components/reader/use-reader-chrome';
 import { ReaderShortcuts } from '@/components/reader/reader-shortcuts';
 import { ReaderContextMenu } from '@/components/reader/reader-context-menu';
+import { extractSeedRawThumbnailUrl, sourcePreviewSeed } from '@/lib/source-preview-seed';
 
 function positiveNumberParam(params: URLSearchParams, key: string): number | undefined {
   const raw = Number(params.get(key));
@@ -69,7 +70,6 @@ export function SourceReaderClient({
     effectiveLayout,
     readingDirection,
     immersiveMode: immersiveSetting,
-    hideChromeOnScroll,
     pagePrefetchAhead,
     offsetFirstPage,
     showPageNumber,
@@ -97,7 +97,6 @@ export function SourceReaderClient({
     interaction: chromeInteraction,
   } = useReaderChrome({
     immersive,
-    hideChromeOnScroll,
     longStrip: effectiveLayout === 'Long strip',
   });
   const chromeHidden = immersive && !chromeShown;
@@ -196,6 +195,9 @@ export function SourceReaderClient({
   // Same key as the library reader's, so translations follow the title once it's added.
   const translationScopeOf = (record?: { id: string }) =>
     record && !incognito ? `ch:${sourceId}:${details.slug}:${record.id}` : undefined;
+  const previewSeed =
+    sourcePreviewSeed(sourceId, details.id) ?? sourcePreviewSeed(sourceId, details.slug);
+  const historyThumbnail = details.thumbnail_url || extractSeedRawThumbnailUrl(previewSeed);
   // chapter.manga_id and history.manga_id are both nullable, so these persist against the
   // slug alone. The title and cover are sent because there's no manga row to join to.
   const { flushProgress: flush } = useReaderProgress(
@@ -205,7 +207,7 @@ export function SourceReaderClient({
       history: {
         source_manga_id: details.id,
         title: details.title,
-        thumbnail_url: details.thumbnail_url || undefined,
+        thumbnail_url: historyThumbnail || undefined,
       },
     },
     canSave && !invalidChapterId
@@ -383,9 +385,7 @@ export function SourceReaderClient({
           className={
             immersive
               ? `${chromeWrap} top-0 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl`
-              : chromeShown
-                ? 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
-                : 'hidden'
+              : 'relative z-30 flex h-14 shrink-0 items-center gap-4 border-b border-white/10 bg-black/80 px-4 backdrop-blur-xl'
           }
         >
           <ExitReaderButton
@@ -590,9 +590,7 @@ export function SourceReaderClient({
           {...chromeInteraction}
           inert={chromeHidden}
           aria-hidden={chromeHidden || undefined}
-          className={
-            immersive ? `${chromeWrap} bottom-0` : chromeShown ? 'relative z-30 shrink-0' : 'hidden'
-          }
+          className={immersive ? `${chromeWrap} bottom-0` : 'relative z-30 shrink-0'}
         >
           <ReaderProgressBar
             page={page}

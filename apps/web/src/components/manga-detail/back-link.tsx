@@ -10,6 +10,7 @@ import {
   isPlayerOrReaderPath,
   type PreviousLocation,
 } from '@/lib/nav-history';
+import { stopPageScrollInertia } from '@/lib/scroll-to-top';
 
 /**
  * Returns to wherever the reader actually came from — the Popular grid, Latest, search
@@ -45,6 +46,7 @@ export function MangaDetailBackLink({
   }
 
   const handleBack = () => {
+    stopPageScrollInertia();
     const lastVisited = getLastVisitedPath();
     if (isPlayerOrReaderPath(lastVisited)) {
       router.push(previous.href);

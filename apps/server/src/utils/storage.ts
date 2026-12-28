@@ -1,9 +1,12 @@
+import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
 import { resolveSharedDataDir } from '../configs/env.js';
 import { THUMBNAIL_WIDTHS } from './thumbnailResize.js';
 
 const thumbnailsPath = () => path.join(resolveSharedDataDir(), 'thumbnails');
+const historyThumbnailsPath = () => path.join(thumbnailsPath(), 'history');
+const HISTORY_THUMB_EXTENSIONS = ['jpg', 'png', 'webp', 'avif', 'gif'] as const;
 const legacyThumbnailsPath = path.resolve(process.cwd(), 'public', 'extension', 'thumbnails');
 const PRIVATE_PREFIX = '/cache-assets/';
 const LEGACY_PREFIX = '/extension/thumbnails/';
@@ -79,9 +82,65 @@ export const pruneOrphanedThumbnails = async (referencedUrls: Set<string>): Prom
   return removed;
 };
 
+export const historyThumbnailKey = (sourceId: string, mangaSlug: string): string =>
+  crypto.createHash('sha256').update(`history-cover\0${sourceId}\0${mangaSlug}`).digest('hex');
+
+export const findHistoryThumbnail = async (
+  sourceId: string,
+  mangaSlug: string,
+): Promise<string | null> => {
+  const dir = historyThumbnailsPath();
+  const key = historyThumbnailKey(sourceId, mangaSlug);
+  for (const ext of HISTORY_THUMB_EXTENSIONS) {
+    const candidate = path.join(dir, `${key}.${ext}`);
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // Try next extension.
+    }
+  }
+  return null;
+};
+
+export const saveHistoryThumbnail = async (
+  sourceId: string,
+  mangaSlug: string,
+  buf: Buffer,
+  ext: string,
+): Promise<string> => {
+  if (!/^(?:jpg|png|gif|webp|avif)$/.test(ext)) {
+    throw new Error('Invalid thumbnail extension');
+  }
+  const dir = historyThumbnailsPath();
+  await fs.mkdir(dir, { recursive: true });
+  const key = historyThumbnailKey(sourceId, mangaSlug);
+  const dest = path.join(dir, `${key}.${ext}`);
+  const tmp = path.join(dir, `${key}.${crypto.randomUUID()}.${ext}.tmp`);
+  await fs.writeFile(tmp, buf);
+  try {
+    await fs.rename(tmp, dest);
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => undefined);
+    throw error;
+  }
+  await Promise.all(
+    HISTORY_THUMB_EXTENSIONS.filter((other) => other !== ext).flatMap((other) => {
+      const stale = path.join(dir, `${key}.${other}`);
+      return [stale, ...THUMBNAIL_WIDTHS.map((width) => `${stale}.w${width}.webp`)].map((target) =>
+        fs.rm(target, { force: true }).catch(() => undefined),
+      );
+    }),
+  );
+  return dest;
+};
+
 export default {
   uploadBuffer,
   resolveCachedThumbnail,
   removeCachedThumbnail,
   pruneOrphanedThumbnails,
+  historyThumbnailKey,
+  findHistoryThumbnail,
+  saveHistoryThumbnail,
 };

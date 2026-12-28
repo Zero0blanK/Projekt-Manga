@@ -1,6 +1,7 @@
 'use client';
 
 import type { ReactNode } from 'react';
+import Link from 'next/link';
 import { ExternalLink, Film } from 'lucide-react';
 import type { AnimeMetadata } from '@projekt-manga/api-client';
 import type { Manga } from '@/lib/manga-data';
@@ -14,6 +15,7 @@ import {
   MangaSourceBadges,
   MangaStatTiles,
   GenrePills,
+  discoverSearchHref,
 } from '@/components/manga-detail/manga-info';
 import { MangaSynopsis } from '@/components/manga-detail/synopsis';
 import { DETAIL_FRAME } from '@/components/manga-detail/detail-frame';
@@ -113,7 +115,17 @@ export function MangaDetailLayout({
             <section className="overflow-hidden rounded-2xl border border-border/50 bg-card/60 max-md:order-2">
               <div className="p-5 sm:p-6">
                 <h1 className="text-display break-words [overflow-wrap:anywhere] text-2xl leading-[1.05] text-foreground sm:text-4xl">
-                  {manga.title}
+                  {manga.title.trim() ? (
+                    <Link
+                      href={discoverSearchHref(manga.title, kind)}
+                      title={`Search "${manga.title}" across all sources in Discover`}
+                      className="inline-block rounded-sm transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {manga.title}
+                    </Link>
+                  ) : (
+                    manga.title
+                  )}
                 </h1>
                 {altTitle && (
                   <p className="mt-1 truncate text-sm text-muted-foreground">{altTitle}</p>

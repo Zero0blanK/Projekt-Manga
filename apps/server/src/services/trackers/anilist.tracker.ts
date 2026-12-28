@@ -135,28 +135,65 @@ const exchangeCode = async (code: string, _codeVerifier: string): Promise<Tracke
 const mediaTypeOf = (kind: ContentKind = 'manga'): 'ANIME' | 'MANGA' =>
   kind === 'anime' ? 'ANIME' : 'MANGA';
 
+const ANILIST_BRACKET_NOISE = /\[[^\]]{1,48}\]/g;
+const ANILIST_PAREN_NOISE =
+  /\((?:official|colored|color|full\s*color|digital|webtoon|manga|manhwa|manhua|tv|dub|sub|dubbed|subbed|uncensored|censored|bd|blu-?ray|hd|web|raw|ona|ova|movie|special|dual\s+audio|english(?:\s+(?:dub|sub))?|jp|en|1080p|720p|480p|4k)\)/gi;
+const ANILIST_TRAILING_NOISE =
+  /(?:\s*[-–—|:]\s*|\s+)(?:(?:final|the\s+final|\d+(?:st|nd|rd|th))\s+season|season\s+\d+|part\s+\d+|cour\s+\d+|s\d{1,2}|(?:official\s+)?colored|(?:english\s+)?(?:dub|sub|dubbed|subbed)|uncensored|censored)$/gi;
+
+/** Builds progressive fallback queries when AniList's strict full-text index returns 0 hits for long/noisy titles. */
+export function buildAniListSearchQueries(raw: string): string[] {
+  const candidates: string[] = [];
+  const push = (value: string) => {
+    const normalized = value.replace(/\s+/g, ' ').trim();
+    if (normalized.length < 2) return;
+    if (!candidates.some((c) => c.toLowerCase() === normalized.toLowerCase())) {
+      candidates.push(normalized);
+    }
+  };
+
+  const trimmed = raw.trim();
+  if (!trimmed) return candidates;
+  push(trimmed);
+
+  const cleaned = trimmed
+    .replace(/[\u2018\u2019\u2032]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014]/g, ' - ')
+    .replace(ANILIST_BRACKET_NOISE, ' ')
+    .replace(ANILIST_PAREN_NOISE, ' ')
+    .replace(ANILIST_TRAILING_NOISE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned) push(cleaned);
+
+  const base = cleaned || trimmed;
+  // Primary clause before subtitle delimiters (":", " - ", " | ", " ~ ", " / ").
+  const clauseMatch = /^(.+?)(?:\s*:\s+|\s+[-|~/]\s+)/.exec(base);
+  if (clauseMatch?.[1] && clauseMatch[1].trim().length >= 3) {
+    push(clauseMatch[1]);
+  }
+
+  // Long multi-word titles (light novels / manhwa) often fail AniList's strict search index
+  // unless shortened to the leading phrase.
+  const words = base.split(/\s+/).filter(Boolean);
+  if (words.length > 5) {
+    const half = Math.max(3, Math.min(6, Math.ceil(words.length / 2)));
+    push(words.slice(0, half).join(' '));
+  }
+  if (words.length > 3) {
+    push(words.slice(0, 3).join(' '));
+  }
+
+  return candidates;
+}
+
 const searchMedia = async (
   accessToken: string,
   query: string,
   kind: ContentKind = 'manga',
 ): Promise<TrackerMediaSearchResult[]> => {
-  const data = await graphqlRequest<{
-    Page: {
-      media: {
-        id: number;
-        title: { romaji: string; english: string | null };
-        coverImage: { medium: string | null };
-        format?: string | null;
-        status?: string | null;
-        chapters?: number | null;
-        episodes?: number | null;
-        startDate?: { year: number | null } | null;
-        nextAiringEpisode?: { episode: number } | null;
-      }[];
-    };
-  }>(
-    accessToken,
-    `query ($search: String, $type: MediaType) {
+  const gql = `query ($search: String, $type: MediaType) {
       Page(perPage: 10) {
         media(search: $search, type: $type) {
           id
@@ -167,20 +204,42 @@ const searchMedia = async (
           nextAiringEpisode { episode }
         }
       }
-    }`,
-    { search: query, type: mediaTypeOf(kind) },
-  );
+    }`;
+  const mediaType = mediaTypeOf(kind);
+  const queries = buildAniListSearchQueries(query);
 
-  return data.Page.media.map((m) => ({
-    tracker_media_id: String(m.id),
-    title: m.title.english || m.title.romaji,
-    cover_image_url: m.coverImage?.medium ?? null,
-    format: m.format,
-    status: m.status,
-    start_year: m.startDate?.year,
-    total_units: kind === 'anime' ? m.episodes : m.chapters,
-    latest_unit: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : undefined,
-  }));
+  for (const candidate of queries) {
+    const data = await graphqlRequest<{
+      Page: {
+        media: {
+          id: number;
+          title: { romaji: string; english: string | null };
+          coverImage: { medium: string | null };
+          format?: string | null;
+          status?: string | null;
+          chapters?: number | null;
+          episodes?: number | null;
+          startDate?: { year: number | null } | null;
+          nextAiringEpisode?: { episode: number } | null;
+        }[];
+      };
+    }>(accessToken, gql, { search: candidate, type: mediaType });
+
+    if (data.Page.media.length > 0) {
+      return data.Page.media.map((m) => ({
+        tracker_media_id: String(m.id),
+        title: m.title.english || m.title.romaji,
+        cover_image_url: m.coverImage?.medium ?? null,
+        format: m.format,
+        status: m.status,
+        start_year: m.startDate?.year,
+        total_units: kind === 'anime' ? m.episodes : m.chapters,
+        latest_unit: m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : undefined,
+      }));
+    }
+  }
+
+  return [];
 };
 
 function parseAniListMediaId(mediaId: string): number {

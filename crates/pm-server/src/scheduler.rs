@@ -225,7 +225,7 @@ fn scan_orphan_downloads(root: &Path, references: &[PathBuf]) -> Vec<OrphanDownl
             hash.update(path.as_os_str().as_encoded_bytes());
             hash.update(format!("{modified:?}"));
             orphans.push(OrphanDownload {
-                id: format!("{:x}", hash.finalize()),
+                id: crate::crypto::hex_lower(&hash.finalize()),
                 path,
                 title: title.file_name().to_string_lossy().into_owned(),
                 chapter: label,

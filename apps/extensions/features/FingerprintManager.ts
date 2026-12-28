@@ -323,6 +323,41 @@ export function buildUserAgentMetadata(fp: BrowserFingerprint): BrowserUserAgent
   };
 }
 
+/**
+ * Builds HTTP headers that are coherent with the browser fingerprint and its client
+ * hints. Used by non-browser requests so TLS-terminating proxies and challenge checks
+ * never see a mismatched UA / Sec-CH-UA / Accept-Language tuple.
+ */
+export function buildBrowserRequestHeaders(
+  fp: BrowserFingerprint,
+  options: { navigation?: boolean; accepts?: string } = {},
+): Record<string, string> {
+  const metadata = buildUserAgentMetadata(fp);
+  const secChUa = metadata.brands
+    .map((brand) => `"${brand.brand}";v="${brand.version}"`)
+    .join(', ');
+  const headers: Record<string, string> = {
+    'User-Agent': fp.userAgent,
+    Accept:
+      options.accepts ??
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7',
+    'Accept-Language': buildAcceptLanguage(fp.languages),
+    'Sec-CH-UA': secChUa,
+    'Sec-CH-UA-Mobile': metadata.mobile ? '?1' : '?0',
+    'Sec-CH-UA-Platform': `"${metadata.platform}"`,
+  };
+
+  if (options.navigation !== false) {
+    headers['Upgrade-Insecure-Requests'] = '1';
+    headers['Sec-Fetch-Dest'] = 'document';
+    headers['Sec-Fetch-Mode'] = 'navigate';
+    headers['Sec-Fetch-Site'] = 'none';
+    headers['Sec-Fetch-User'] = '?1';
+  }
+
+  return headers;
+}
+
 /** Default desktop fingerprint used when anti-detection did not supply one. */
 export function createFallbackFingerprint(): BrowserFingerprint {
   return {

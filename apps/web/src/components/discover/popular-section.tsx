@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { reportError } from '@/lib/report-error';
 import { useLinkStatus } from 'next/link';
 import { toast } from '@/hooks/use-toast';
@@ -44,32 +44,19 @@ function OpeningOverlay({ opening }: { opening: boolean }) {
     return () => window.clearTimeout(timer);
   }, [opening]);
 
+  if (!opening) return null;
+
   return (
-    <div
-      className={`link-pending pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-xl bg-background/70 p-3 text-center backdrop-blur-[2px] ${
-        opening ? 'is-pending' : ''
-      }`}
-    >
-      {opening && (
-        <>
-          <Loader2 className="h-6 w-6 animate-spin text-foreground" aria-hidden />
-          <span role="status" className="text-xs font-medium text-foreground">
-            {slow ? 'Slow connection, still opening…' : 'Opening…'}
-          </span>
-        </>
-      )}
+    <div className="link-pending is-pending pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 rounded-xl bg-background/80 p-3 text-center">
+      <Loader2 className="h-6 w-6 animate-spin text-foreground" aria-hidden />
+      <span role="status" className="text-xs font-medium text-foreground">
+        {slow ? 'Slow connection, still opening…' : 'Opening…'}
+      </span>
     </div>
   );
 }
 
-export function SourceResultCard({
-  sourceId,
-  item,
-  kind = 'manga',
-  rank,
-  priority = false,
-  libraryEntry: preindexedLibraryEntry,
-}: {
+type SourceResultCardProps = {
   sourceId: string;
   item: Mangas;
   kind?: ContentKind;
@@ -77,27 +64,27 @@ export function SourceResultCard({
   priority?: boolean;
   /** Optional pre-indexed library match from the parent grid (`null` = verified absent). */
   libraryEntry?: Manga | null;
+};
+
+const SourceResultCardInner = memo(function SourceResultCardInner({
+  sourceId,
+  item,
+  kind = 'manga',
+  rank,
+  priority = false,
+  libraryEntry,
+  alreadyInLibrary,
+}: Omit<SourceResultCardProps, 'libraryEntry'> & {
+  libraryEntry: Manga | undefined;
+  alreadyInLibrary: boolean;
 }) {
   const [adding, setAdding] = useState(false);
   const [justAdded, setJustAdded] = useState(false);
   const [opening, setOpening] = useState(false);
-  const { manga: library } = useMangaLibrary();
   // Routed through the duplicate check rather than adding straight away — the same guard
   // the preview page uses, so it can't be present on one add path and missing here.
   const { requestAdd, dialog } = useDuplicateCheckedAdd(() => setJustAdded(true));
 
-  // A title added in an earlier session (or from its preview page) must read as "In
-  // library" here too, so this is derived from the library rather than local add state.
-  const hasPreindexedEntry = preindexedLibraryEntry !== undefined;
-  const libraryEntry = useMemo(() => {
-    if (hasPreindexedEntry) return preindexedLibraryEntry ?? undefined;
-    return library.find(
-      (m) => m.source === sourceId && m.inLibrary && (m.slug === item.slug || m.slug === item.id),
-    );
-  }, [hasPreindexedEntry, preindexedLibraryEntry, library, sourceId, item.slug, item.id]);
-  const alreadyInLibrary = hasPreindexedEntry
-    ? Boolean(libraryEntry)
-    : Boolean(libraryEntry) || isInLibrary(library, sourceId, item);
   const added = alreadyInLibrary || justAdded;
 
   // Stays put rather than navigating away — adding from a grid shouldn't cost you your
@@ -151,10 +138,10 @@ export function SourceResultCard({
             aria-label={
               added ? `"${item.title}" is in your library` : `Add "${item.title}" to library`
             }
-            className={`pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium backdrop-blur transition focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${
+            className={`pointer-events-none absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium shadow-sm transition-opacity focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100 ${
               added
-                ? 'bg-primary/90 text-primary-foreground opacity-100'
-                : 'bg-background/85 text-foreground opacity-0 hover:bg-background'
+                ? 'bg-primary text-primary-foreground opacity-100'
+                : 'bg-background/95 text-foreground opacity-0 hover:bg-background'
             }`}
           >
             {added ? (
@@ -171,4 +158,53 @@ export function SourceResultCard({
       />
     </>
   );
+});
+
+function SourceResultCardWithLibrary(props: Omit<SourceResultCardProps, 'libraryEntry'>) {
+  const { manga: library } = useMangaLibrary();
+  const libraryEntry = useMemo(
+    () =>
+      library.find(
+        (m) =>
+          m.source === props.sourceId &&
+          m.inLibrary &&
+          (m.slug === props.item.slug || m.slug === props.item.id),
+      ),
+    [library, props.sourceId, props.item.slug, props.item.id],
+  );
+  const alreadyInLibrary =
+    Boolean(libraryEntry) || isInLibrary(library, props.sourceId, props.item);
+  return (
+    <SourceResultCardInner
+      {...props}
+      libraryEntry={libraryEntry}
+      alreadyInLibrary={alreadyInLibrary}
+    />
+  );
 }
+
+export const SourceResultCard = memo(function SourceResultCard(props: SourceResultCardProps) {
+  if (props.libraryEntry !== undefined) {
+    const entry = props.libraryEntry ?? undefined;
+    return (
+      <SourceResultCardInner
+        sourceId={props.sourceId}
+        item={props.item}
+        kind={props.kind}
+        rank={props.rank}
+        priority={props.priority}
+        libraryEntry={entry}
+        alreadyInLibrary={Boolean(entry)}
+      />
+    );
+  }
+  return (
+    <SourceResultCardWithLibrary
+      sourceId={props.sourceId}
+      item={props.item}
+      kind={props.kind}
+      rank={props.rank}
+      priority={props.priority}
+    />
+  );
+});

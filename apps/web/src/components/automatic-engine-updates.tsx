@@ -9,7 +9,10 @@ import { toast } from '@/hooks/use-toast';
 import { useSetting } from '@/lib/app-store';
 import { isQuietHours } from '@/lib/notification-preferences';
 import { queryClient, queryKeys } from '@/lib/query-client';
-import { showWindowNotification } from '@/lib/window-notification';
+import {
+  defaultDesktopNotificationsEnabled,
+  showWindowNotification,
+} from '@/lib/window-notification';
 
 const STORAGE_KEY = 'pm:notified-engine-updates';
 /** Fallback poll when SSE is unavailable; live updates arrive immediately via LibraryLiveUpdates. */
@@ -59,7 +62,10 @@ export function AutomaticEngineUpdates() {
   routerRef.current = router;
   const notifiedRef = useRef<Set<string>>(new Set());
 
-  const notifyOutsideApp = useSetting('notifyDesktop', false) as boolean;
+  const notifyOutsideApp = useSetting(
+    'notifyDesktop',
+    defaultDesktopNotificationsEnabled(),
+  ) as boolean;
   const quietHoursEnabled = useSetting('quietHoursEnabled', false) as boolean;
   const quietHoursStart = useSetting('quietHoursStart', '22:00') as string;
   const quietHoursEnd = useSetting('quietHoursEnd', '07:00') as string;

@@ -5,7 +5,7 @@ import { MangaGrid } from '@/components/manga-grid';
 import { LibraryListHeader, LibraryListRow } from '@/components/library/library-list-row';
 import { EmptyState, RowList } from '@/components/page-shell';
 import type { Manga } from '@/lib/manga-data';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { LibraryTitleContextMenu } from './library-title-context-menu';
 import { useMangaLibrary } from '@/lib/library-store';
 import { useDownloadCounts } from '@/components/downloads/row-data';
@@ -58,6 +58,21 @@ export function LibraryGrid({
     return () => observer.disconnect();
   }, [more, revealed]);
   const downloadCounts = useDownloadCounts();
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const selectionMode = selected.length > 0;
+  // Stable per-id callbacks so toggling selection or unrelated updates don't bust MangaCard's React.memo.
+  const onSelectRef = useRef(onSelect);
+  onSelectRef.current = onSelect;
+  const selectHandlersRef = useRef(new Map<string, () => void>());
+  const getSelectHandler = (id: string) => {
+    if (!onSelect) return undefined;
+    let handler = selectHandlersRef.current.get(id);
+    if (!handler) {
+      handler = () => onSelectRef.current?.(id);
+      selectHandlersRef.current.set(id, handler);
+    }
+    return handler;
+  };
   if (!manga.length)
     return (
       <EmptyState>
@@ -69,11 +84,10 @@ export function LibraryGrid({
         </div>
       </EmptyState>
     );
-  const selectedIds = new Set(selected);
   const selection = (item: Manga) => ({
     selected: selectedIds.has(item.id),
-    selectionMode: selected.length > 0,
-    onSelect: onSelect ? () => onSelect(item.id) : undefined,
+    selectionMode,
+    onSelect: getSelectHandler(item.id),
   });
   return (
     <LibraryTitleContextMenu

@@ -1,6 +1,11 @@
+import type { ExtensionLifecycleStatus, ExtensionSubSourceInfo } from '@projekt-manga/types';
+import {
+  extensionHasUpdate,
+  resolveExtensionLifecycleStatus,
+} from '../../utils/extensionVersion.js';
 import extensionRepositoryRepository from '../../repositories/extensionRepository.repository.js';
 import { fetchApkIndex, normalizeRepositoryUrl } from '../extensionRepository.service.js';
-import { repositoryNameFromUrl } from '../../utils/repositoryName.js';
+import { normalizeRepositoryDisplayName } from '../../utils/repositoryName.js';
 import { NotFoundError, ValidationError } from '../../utils/customErrors.js';
 import { assertPublicHttpUrl, UnsafeUrlError } from '../../utils/ssrfGuard.js';
 import { animeEngineConnection, animeEngineRequest } from './client.js';
@@ -15,7 +20,7 @@ import {
   type AnimeEngineExtension,
 } from './registry.js';
 
-/** One package an Aniyomi repository offers, and whether the engine has it. */
+/** One package an anime extension repository offers, or an orphaned installed package. */
 export interface AvailableAnimeExtension {
   repository_id: string;
   pkg: string;
@@ -29,6 +34,18 @@ export interface AvailableAnimeExtension {
   icon_url: string;
   /** The repository's name, for grouping and attribution. */
   repository_name: string;
+  repository_url?: string | null;
+  available_version?: string | null;
+  has_update?: boolean;
+  status?: ExtensionLifecycleStatus;
+  orphaned?: boolean;
+  obsolete?: boolean;
+  repo_offline?: boolean;
+  incompatible?: boolean;
+  unverified?: boolean;
+  source_count?: number;
+  sources?: ExtensionSubSourceInfo[];
+  duplicate_repos?: string[];
 }
 
 /** APK file names as repositories publish them; anything else could step out of `apk/`. */
@@ -48,34 +65,161 @@ const listAnimeExtensions = async (): Promise<{
     (repository) => repository.format === 'aniyomi',
   );
   const installed = await getAnimeEngineExtensions();
-  const installedVersion = new Map(
-    installed.map((extension) => [extension.pkg, extension.version]),
-  );
-  const lists = await Promise.all(
+  const installedByPkg = new Map(installed.map((extension) => [extension.pkg, extension]));
+  let repoFetchFailed = false;
+  const offersByPkg = new Map<
+    string,
+    Array<{
+      repoId: string;
+      repoName: string;
+      repoUrl: string;
+      entry: Awaited<ReturnType<typeof fetchApkIndex>>[number];
+    }>
+  >();
+  const pkgOrder: string[] = [];
+
+  await Promise.all(
     repositories.map(async (repository) => {
-      // A repository that can't be read costs only its own list.
-      const entries = await fetchApkIndex(repository.url).catch(() => []);
-      return entries.map((entry) => ({
-        repository_id: repository.id,
-        repository_name: repository.name ?? repositoryNameFromUrl(repository.url) ?? repository.url,
-        icon_url: entry.icon_url
-          ? normalizeRepositoryUrl(entry.icon_url)
-          : new URL(
-              `icon/${encodeURIComponent(entry.pkg)}.png`,
-              normalizeRepositoryUrl(repository.url),
-            ).href,
-        pkg: entry.pkg,
-        name: entry.name.replace(/^Aniyomi:\s*/, ''),
-        version: String(entry.version ?? ''),
-        lang: String(entry.lang ?? ''),
-        nsfw: entry.nsfw === 1 || entry.nsfw === true,
-        installed_version: installedVersion.get(entry.pkg) ?? null,
-      }));
+      const repoName =
+        normalizeRepositoryDisplayName(repository.name, repository.url) ?? repository.url;
+      let entries: Awaited<ReturnType<typeof fetchApkIndex>>;
+      try {
+        entries = await fetchApkIndex(repository.url);
+      } catch {
+        repoFetchFailed = true;
+        return;
+      }
+      for (const entry of entries) {
+        if (!entry.pkg) continue;
+        if (!offersByPkg.has(entry.pkg)) {
+          pkgOrder.push(entry.pkg);
+          offersByPkg.set(entry.pkg, []);
+        }
+        offersByPkg.get(entry.pkg)!.push({
+          repoId: repository.id,
+          repoName,
+          repoUrl: repository.url,
+          entry,
+        });
+      }
     }),
   );
+
+  const seen = new Set<string>();
+  const available: AvailableAnimeExtension[] = [];
+  for (const pkg of pkgOrder) {
+    if (seen.has(pkg)) continue;
+    seen.add(pkg);
+    const offers = offersByPkg.get(pkg);
+    if (!offers || offers.length === 0) continue;
+    const primary = offers[0];
+    const duplicateRepos = offers.slice(1).map((o) => o.repoUrl);
+    const entry = primary.entry as typeof primary.entry & {
+      obsolete?: boolean;
+      deprecated?: boolean;
+      incompatible?: boolean;
+      code?: number;
+      sources?: Array<{ id?: string | number; name?: string; lang?: string; baseUrl?: string }>;
+    };
+    const installedExt = installedByPkg.get(pkg);
+    const installedVer = installedExt?.version ?? null;
+    const availableVer = String(entry.version ?? '');
+    const isInstalled = installedExt !== undefined;
+    const hasUpdate =
+      isInstalled && extensionHasUpdate(installedVer, availableVer, undefined, entry.code);
+    const obsolete = entry.obsolete === true || entry.deprecated === true;
+    const incompatible = entry.incompatible === true;
+    const rawSources = installedExt?.sources ?? entry.sources ?? [];
+    const sources: ExtensionSubSourceInfo[] = rawSources
+      .filter((s) => Boolean(s?.name))
+      .map((s) => ({
+        id: String(s.id ?? s.name).startsWith('aniyomi-')
+          ? String(s.id ?? s.name)
+          : `aniyomi-${String(s.id ?? s.name)}`,
+        name: String(s.name ?? ''),
+        lang: String(s.lang ?? entry.lang ?? 'all'),
+        base_url: 'baseUrl' in s && typeof s.baseUrl === 'string' ? s.baseUrl : null,
+      }));
+    available.push({
+      repository_id: primary.repoId,
+      repository_name: primary.repoName,
+      repository_url: primary.repoUrl,
+      icon_url: entry.icon_url
+        ? normalizeRepositoryUrl(entry.icon_url)
+        : new URL(
+            `icon/${encodeURIComponent(entry.pkg)}.png`,
+            normalizeRepositoryUrl(primary.repoUrl),
+          ).href,
+      pkg: entry.pkg,
+      name: entry.name.replace(/^Aniyomi:\s*/, ''),
+      version: availableVer,
+      available_version: availableVer || null,
+      lang: String(entry.lang ?? ''),
+      nsfw: entry.nsfw === 1 || entry.nsfw === true,
+      installed_version: installedVer,
+      has_update: hasUpdate,
+      obsolete,
+      orphaned: false,
+      repo_offline: false,
+      incompatible,
+      unverified: true,
+      status: resolveExtensionLifecycleStatus({
+        installed: isInstalled,
+        hasUpdate,
+        orphaned: false,
+        obsolete,
+        incompatible,
+      }),
+      source_count: sources.length,
+      sources,
+      duplicate_repos: duplicateRepos,
+    });
+  }
+
+  for (const ext of installed) {
+    if (!ext.pkg || seen.has(ext.pkg)) continue;
+    seen.add(ext.pkg);
+    const orphaned = !repoFetchFailed;
+    const sources: ExtensionSubSourceInfo[] = (ext.sources ?? []).map((s) => ({
+      id: String(s.id).startsWith('aniyomi-') ? String(s.id) : `aniyomi-${String(s.id)}`,
+      name: s.name,
+      lang: s.lang ?? 'all',
+      base_url: null,
+    }));
+    available.push({
+      repository_id: '',
+      repository_name: '',
+      repository_url: null,
+      icon_url: '',
+      pkg: ext.pkg,
+      name: ext.name || ext.pkg,
+      version: ext.version || '',
+      available_version: null,
+      lang: ext.sources?.[0]?.lang ?? 'all',
+      nsfw: ext.nsfw === true,
+      installed_version: ext.version || '0',
+      has_update: false,
+      obsolete: false,
+      orphaned,
+      repo_offline: repoFetchFailed,
+      incompatible: false,
+      unverified: true,
+      status: resolveExtensionLifecycleStatus({
+        installed: true,
+        hasUpdate: false,
+        orphaned,
+        obsolete: false,
+        incompatible: false,
+      }),
+      source_count: sources.length,
+      sources,
+      duplicate_repos: [],
+    });
+  }
+
   return {
     engine: animeEngineConnection() !== null || isAnimeEngineStandby() || isAnimeEngineInstalled(),
-    available: lists.flat(),
+    available,
     installed,
   };
 };

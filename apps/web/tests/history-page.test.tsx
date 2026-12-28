@@ -13,6 +13,7 @@ vi.mock('@/lib/session-resource', () => ({
 vi.mock('@projekt-manga/api-client', () => ({
   getHistory,
   deleteHistory,
+  buildApiUrl: (path: string) => `/api${path}`,
   buildImageProxyUrl: (url: string) => url,
   ApiError: class ApiError extends Error {},
 }));
@@ -140,5 +141,124 @@ describe('History page', () => {
     } finally {
       vi.stubGlobal('IntersectionObserver', originalIO);
     }
+  });
+
+  it('deduplicates repeated chapter rows, hides -1 chapter numbers, and uses a compact single-row dropdown', async () => {
+    getHistory.mockResolvedValueOnce([
+      // 3 duplicate rows for the same unnumbered (-1) chapter on Tonari -> collapses to 1 SingleRow
+      {
+        ...historyRow,
+        id: 'tonari-3',
+        manga_id: null,
+        manga_slug: 'tonari',
+        title: 'Tonari',
+        chapter_id: 'ch-tonari',
+        source_chapter_key: '545',
+        chapter_number: -1,
+        name: 'Chapter',
+        last_page_read: 22,
+        page_count: 25,
+        read_at: '2026-01-02T12:03:00Z',
+        last_read: '2026-01-02T12:03:00Z',
+      },
+      {
+        ...historyRow,
+        id: 'tonari-2',
+        manga_id: null,
+        manga_slug: 'tonari',
+        title: 'Tonari',
+        chapter_id: 'ch-tonari',
+        source_chapter_key: '545',
+        chapter_number: -1,
+        name: 'Chapter',
+        last_page_read: 21,
+        page_count: 25,
+        read_at: '2026-01-02T12:02:00Z',
+        last_read: '2026-01-02T12:02:00Z',
+      },
+      {
+        ...historyRow,
+        id: 'tonari-1',
+        manga_id: null,
+        manga_slug: 'tonari',
+        title: 'Tonari',
+        chapter_id: 'ch-tonari',
+        source_chapter_key: '545',
+        chapter_number: -1,
+        name: 'Chapter',
+        last_page_read: 20,
+        page_count: 25,
+        read_at: '2026-01-02T12:01:00Z',
+        last_read: '2026-01-02T12:01:00Z',
+      },
+      // 4 rows across 2 distinct chapters for Taste -> collapses to 2 chapters read
+      {
+        ...historyRow,
+        id: 'taste-8b',
+        manga_id: null,
+        manga_slug: '836',
+        title: 'A Taste For Being Treated Roughly',
+        chapter_id: 'ch-8',
+        source_chapter_key: '760',
+        chapter_number: 8,
+        name: 'Chapter 8',
+        last_page_read: 5,
+        page_count: 10,
+        read_at: '2026-01-02T11:05:00Z',
+        last_read: '2026-01-02T11:05:00Z',
+      },
+      {
+        ...historyRow,
+        id: 'taste-8a',
+        manga_id: null,
+        manga_slug: '836',
+        title: 'A Taste For Being Treated Roughly',
+        chapter_id: 'ch-8',
+        source_chapter_key: '760',
+        chapter_number: 8,
+        name: 'Chapter 8',
+        last_page_read: 1,
+        page_count: 10,
+        read_at: '2026-01-02T11:01:00Z',
+        last_read: '2026-01-02T11:01:00Z',
+      },
+      {
+        ...historyRow,
+        id: 'taste-6b',
+        manga_id: null,
+        manga_slug: '836',
+        title: 'A Taste For Being Treated Roughly',
+        chapter_id: 'ch-6',
+        source_chapter_key: '758',
+        chapter_number: 6,
+        name: 'Chapter 6',
+        last_page_read: 10,
+        page_count: 10,
+        read_at: '2026-01-02T10:05:00Z',
+        last_read: '2026-01-02T10:05:00Z',
+      },
+      {
+        ...historyRow,
+        id: 'taste-6a',
+        manga_id: null,
+        manga_slug: '836',
+        title: 'A Taste For Being Treated Roughly',
+        chapter_id: 'ch-6',
+        source_chapter_key: '758',
+        chapter_number: 6,
+        name: 'Chapter 6',
+        last_page_read: 2,
+        page_count: 10,
+        read_at: '2026-01-02T10:01:00Z',
+        last_read: '2026-01-02T10:01:00Z',
+      },
+    ]);
+
+    render(<HistoryPageClient />);
+
+    expect(await screen.findByText('Tonari')).toBeInTheDocument();
+    expect(screen.queryByText(/Chapter -1/)).not.toBeInTheDocument();
+    expect(screen.getByText('2 chapters read · latest Chapter 8')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '2 chapters' })).toBeInTheDocument();
   });
 });

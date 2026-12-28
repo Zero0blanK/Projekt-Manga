@@ -24,6 +24,7 @@ const triggerSync = async (req: Request, res: Response, next: NextFunction) => {
       initiatedByUser: true,
       force: true,
       sourceId: manga.source,
+      slug: manga.slug,
     });
 
     return HTTPSuccessResponse(res, 200, 'Cache sync triggered', result);
@@ -115,7 +116,7 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
     let sourceUrl = manga.thumbnail_url;
     // Old releases stored a public-folder path in the manga row. Those files are no longer
     // shipped with the server, so recover the cover from the installed source on demand.
-    if (sourceUrl.startsWith('/extension/thumbnails/')) {
+    if (!sourceUrl || sourceUrl.startsWith('/extension/thumbnails/')) {
       sourceUrl = await sourceService.getMangaThumbnail(manga.source, manga.slug);
     }
     if (!/^https?:\/\//i.test(sourceUrl)) throw new NotFoundError('Thumbnail not found');
@@ -123,10 +124,30 @@ const getThumbnail = async (req: Request, res: Response, next: NextFunction) => 
     // from disk. Titles restored, imported or added before covers were cached have none.
     thumbnailQueue.cacheWhenShown(manga.id, sourceUrl, {
       sourceId: manga.source,
+      slug: manga.slug,
       force: cachedFileMissing,
     });
     const query = new URLSearchParams({ url: sourceUrl, source_id: manga.source });
     return res.redirect(302, `/api/source/image-proxy?${query}`);
+  } catch (error) {
+    return next(error);
+  }
+};
+
+const getHistoryThumbnail = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { source_id, manga_slug } = req.params as { source_id: string; manga_slug: string };
+    if (!source_id || !manga_slug || source_id.length > 128 || manga_slug.length > 512) {
+      throw new NotFoundError('Thumbnail not found');
+    }
+    const file = await cacheService.getOrCacheHistoryThumbnail(source_id, manga_slug);
+    if (!file) throw new NotFoundError('Thumbnail not found');
+    const width = thumbnailWidth(req.query.w);
+    res.setHeader('Cache-Control', 'private, no-cache');
+    const sized = width ? await resizedThumbnail(file, width) : file;
+    return res.sendFile(sized, { dotfiles: 'allow' }, (error) => {
+      if (error) next(error);
+    });
   } catch (error) {
     return next(error);
   }
@@ -147,6 +168,12 @@ const getLegacyThumbnail = async (req: Request, res: Response, next: NextFunctio
   }
 };
 
-const cacheController = { triggerSync, getStatus, getThumbnail, getLegacyThumbnail };
+const cacheController = {
+  triggerSync,
+  getStatus,
+  getThumbnail,
+  getHistoryThumbnail,
+  getLegacyThumbnail,
+};
 
 export default cacheController;

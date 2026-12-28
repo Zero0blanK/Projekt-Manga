@@ -97,12 +97,21 @@ export class AntiDetectionOrchestrator {
     await this.ensureSessionLoaded();
 
     const proxy = this.proxyManager.getNextProxy();
+    const proxyUrl = proxy?.url || null;
 
     const userAgentProfile = this.userAgentManager.getCurrentProfile();
 
-    const fingerprint = this.fingerprintManager.generateFingerprint(userAgentProfile);
-
-    const session = this.sessionManager.getOrCreateSession(proxy?.url || null, fingerprint);
+    // Reuse the existing session's fingerprint for this proxy+UA so persistent browser
+    // contexts, headers, and cf_clearance cookies stay bound to one coherent identity.
+    const existingSession = this.sessionManager.getSession(proxyUrl);
+    const fingerprint =
+      existingSession && existingSession.fingerprint?.userAgent === userAgentProfile.userAgent
+        ? existingSession.fingerprint
+        : this.fingerprintManager.generateFingerprint(userAgentProfile);
+    const session =
+      existingSession && existingSession.fingerprint?.userAgent === userAgentProfile.userAgent
+        ? existingSession
+        : this.sessionManager.createSession(proxyUrl, fingerprint);
 
     this.logger.debug('Created anti-detection context', {
       proxy: proxy?.url || 'direct',

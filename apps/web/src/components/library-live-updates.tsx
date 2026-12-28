@@ -8,6 +8,7 @@ import { useCurrentUser } from '@/lib/session-resource';
 /** Query keys that describe sources and extensions, not library data. */
 const NOT_LIBRARY = new Set([
   'sources',
+  'extensions',
   'installed-extensions',
   'extension-repositories',
   'source-browse',

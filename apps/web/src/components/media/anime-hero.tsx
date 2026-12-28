@@ -343,7 +343,7 @@ export function AnimeBackdrop({
     <div
       aria-hidden="true"
       data-testid="anime-top-backdrop"
-      className="pointer-events-none absolute inset-x-0 -top-24 h-[26rem] overflow-hidden nav-labels:-top-28 nav-bottom-phone:-top-6 sm:h-[30rem]"
+      className="pointer-events-none absolute inset-x-0 -top-24 h-[26rem] overflow-hidden nav-labels:-top-28 nav-bottom-phone:-top-6 nav-sidebar:-top-6 nav-sidebar:nav-labels:-top-6 sm:h-[30rem]"
     >
       {showBlurredPoster && (
         // Keep the blurred cover underneath while an AniList banner downloads so the backdrop

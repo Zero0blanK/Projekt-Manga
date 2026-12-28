@@ -267,6 +267,18 @@
           "markdownDescription": "Enables the desktop_lock_unlock command without any pre-configured scope."
         },
         {
+          "description": "Enables the desktop_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-notify",
+          "markdownDescription": "Enables the desktop_notify command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the desktop_open_oauth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-desktop-open-oauth-popup",
+          "markdownDescription": "Enables the desktop_open_oauth_popup command without any pre-configured scope."
+        },
+        {
           "description": "Enables the desktop_open_path command without any pre-configured scope.",
           "type": "string",
           "const": "allow-desktop-open-path",
@@ -517,6 +529,18 @@
           "type": "string",
           "const": "deny-desktop-lock-unlock",
           "markdownDescription": "Denies the desktop_lock_unlock command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_notify command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-notify",
+          "markdownDescription": "Denies the desktop_notify command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the desktop_open_oauth_popup command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-desktop-open-oauth-popup",
+          "markdownDescription": "Denies the desktop_open_oauth_popup command without any pre-configured scope."
         },
         {
           "description": "Denies the desktop_open_path command without any pre-configured scope.",

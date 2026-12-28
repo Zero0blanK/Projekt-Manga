@@ -7,21 +7,31 @@ use aes_gcm::{
 use base64::Engine;
 use hmac::Hmac;
 use pbkdf2::pbkdf2;
-use rand::RngCore;
+use rand::{Rng, RngExt};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 
 const PBKDF2_ITERS: u32 = 100_000;
 
+/// Encodes raw bytes (such as SHA-256 digests) as lowercase hexadecimal.
+pub fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 fn decode_hex_32(raw: &str) -> Option<[u8; 32]> {
     if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let mut out = [0u8; 32];
-    for i in 0..32 {
-        out[i] = u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
+    let bytes: Vec<u8> = (0..32)
+        .map(|i| u8::from_str_radix(&raw[i * 2..i * 2 + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    bytes.try_into().ok()
 }
 
 fn decode_raw_key(raw: &str) -> Option<[u8; 32]> {
@@ -33,11 +43,7 @@ fn decode_raw_key(raw: &str) -> Option<[u8; 32]> {
         return Some(hex);
     }
     if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(trimmed) {
-        if bytes.len() == 32 {
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&bytes);
-            return Some(key);
-        }
+        return bytes.try_into().ok();
     }
     None
 }
@@ -100,9 +106,7 @@ fn load_or_create_key(data_dir: &Path) -> Result<[u8; 32], String> {
             if let Some(decoded) = decode_raw_key(trimmed) {
                 return Ok(decoded);
             }
-            let digest = Sha256::digest(trimmed.as_bytes());
-            let mut key = [0u8; 32];
-            key.copy_from_slice(&digest);
+            let key: [u8; 32] = Sha256::digest(trimmed.as_bytes()).into();
             return Ok(key);
         }
     }
@@ -114,8 +118,7 @@ fn load_or_create_key(data_dir: &Path) -> Result<[u8; 32], String> {
     if let Some(existing) = load_pm_secret_key(data_dir) {
         return Ok(existing);
     }
-    let mut key = [0u8; 32];
-    rand::rng().fill_bytes(&mut key);
+    let key: [u8; 32] = rand::rng().random();
     let encoded = base64::engine::general_purpose::STANDARD.encode(key);
     write_secret_key_file(&data_dir.join("pm-secret.key"), &encoded)?;
     Ok(key)
@@ -129,9 +132,7 @@ fn candidate_decryption_keys(data_dir: &Path) -> Result<Vec<[u8; 32]>, String> {
     if let Ok(env_key) = std::env::var("TOKEN_ENCRYPTION_KEY") {
         let trimmed = env_key.trim();
         if !trimmed.is_empty() {
-            let digest = Sha256::digest(trimmed.as_bytes());
-            let mut legacy = [0u8; 32];
-            legacy.copy_from_slice(&digest);
+            let legacy: [u8; 32] = Sha256::digest(trimmed.as_bytes()).into();
             if !keys.contains(&legacy) {
                 keys.push(legacy);
             }
@@ -150,11 +151,10 @@ fn candidate_decryption_keys(data_dir: &Path) -> Result<Vec<[u8; 32]>, String> {
 pub fn encrypt_secret(data_dir: &Path, plaintext: &str) -> Result<String, String> {
     let key = load_or_create_key(data_dir)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| format!("Cipher init: {e}"))?;
-    let mut nonce_bytes = [0u8; 12];
-    rand::rng().fill_bytes(&mut nonce_bytes);
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce_bytes: [u8; 12] = rand::rng().random();
+    let nonce = Nonce::from(nonce_bytes);
     let ct_with_tag = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(&nonce, plaintext.as_bytes())
         .map_err(|e| format!("Encrypt failed: {e}"))?;
     if ct_with_tag.len() < 16 {
         return Err("Ciphertext shorter than GCM tag".to_string());
@@ -171,13 +171,10 @@ pub fn encrypt_secret(data_dir: &Path, plaintext: &str) -> Result<String, String
 }
 
 fn try_decrypt_gcm(key: &[u8; 32], nonce_bytes: &[u8], ct_with_tag: &[u8]) -> Option<String> {
-    if nonce_bytes.len() != 12 {
-        return None;
-    }
+    let nonce_arr: [u8; 12] = nonce_bytes.try_into().ok()?;
+    let nonce = Nonce::from(nonce_arr);
     let cipher = Aes256Gcm::new_from_slice(key).ok()?;
-    let pt = cipher
-        .decrypt(Nonce::from_slice(nonce_bytes), ct_with_tag)
-        .ok()?;
+    let pt = cipher.decrypt(&nonce, ct_with_tag).ok()?;
     String::from_utf8(pt).ok()
 }
 

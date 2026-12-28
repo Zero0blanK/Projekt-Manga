@@ -3,7 +3,7 @@
 use crate::{crypto, db};
 use axum::http::{header, HeaderMap, HeaderValue};
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -250,7 +250,13 @@ pub fn login(db_path: &Path, body: &Value, ua: Option<&str>) -> Result<(Value, S
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    let password = body.get("password").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(password) = body
+        .get("password")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return Err("Incorrect email or password.".to_string());
+    };
 
     let conn = db::open_db(db_path).map_err(|e| format!("DB error: {e}"))?;
     let row: Option<(String, String, Option<String>, String)> = conn

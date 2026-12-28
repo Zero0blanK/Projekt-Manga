@@ -8,6 +8,14 @@ const api = vi.hoisted(() => ({
   getAnimeEngine: vi.fn(),
 }));
 
+const capabilitiesMock = vi.hoisted(() => ({
+  value: {
+    capabilities: { latest: true, languageFilter: false } as
+      { latest: boolean; languageFilter: boolean } | undefined,
+    loading: false,
+  },
+}));
+
 vi.mock('@projekt-manga/api-client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@projekt-manga/api-client')>()),
   ...api,
@@ -16,7 +24,7 @@ vi.mock('@/lib/source-health-status', () => ({ useSourceHealthStatus: () => 'ok'
 vi.mock('@/lib/extensions-store', () => ({ extensionActions: { install: vi.fn() } }));
 vi.mock('@/hooks/use-toast', () => ({ toast: vi.fn() }));
 vi.mock('@/lib/library-store', () => ({
-  useSourceCapabilities: () => ({ capabilities: { latest: true, languageFilter: false } }),
+  useSourceCapabilities: () => capabilitiesMock.value,
   useSourceFilters: () => ({ filters: [] }),
 }));
 vi.mock('@/lib/source-display-language', () => ({
@@ -41,6 +49,10 @@ beforeEach(() => {
   api.getSuwayomiSettings.mockReset();
   api.getExtensionEngine.mockReset();
   api.getAnimeEngine.mockReset();
+  capabilitiesMock.value = {
+    capabilities: { latest: true, languageFilter: false },
+    loading: false,
+  };
 });
 
 afterEach(cleanup);
@@ -94,6 +106,51 @@ describe('InstalledSourceCard redesigned hierarchy & anime attribution', () => {
       'href',
       'https://hianime.example/',
     );
+  });
+
+  it('shows the Latest button label immediately while capabilities are still loading, and hides it only when explicitly unsupported', () => {
+    capabilitiesMock.value = { capabilities: undefined, loading: true };
+    const { rerender } = render(
+      <InstalledSourceCard
+        source={{
+          id: 'suwayomi-1',
+          name: 'Sample Source',
+          lang: 'en',
+          isNSFW: false,
+          accent: '#6366f1',
+        }}
+        pinned={false}
+        privateReading={false}
+        onTogglePin={vi.fn()}
+        onOpenOptions={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('link', { name: 'Latest' })).toHaveAttribute(
+      'href',
+      '/discover/latest?source=suwayomi-1&kind=manga',
+    );
+
+    capabilitiesMock.value = {
+      capabilities: { latest: false, languageFilter: false },
+      loading: false,
+    };
+    rerender(
+      <InstalledSourceCard
+        source={{
+          id: 'suwayomi-1',
+          name: 'Sample Source',
+          lang: 'en',
+          isNSFW: false,
+          accent: '#6366f1',
+        }}
+        pinned={false}
+        privateReading={false}
+        onTogglePin={vi.fn()}
+        onOpenOptions={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole('link', { name: 'Latest' })).toBeNull();
   });
 });
 

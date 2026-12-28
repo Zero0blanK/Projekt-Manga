@@ -19,7 +19,10 @@ import {
 } from '@/lib/run-library-update';
 import { newUnitsLabel } from '@/lib/content-kinds';
 import { actions, useAppState, useNumberSetting, useSetting } from '@/lib/app-store';
-import { showWindowNotification } from '@/lib/window-notification';
+import {
+  defaultDesktopNotificationsEnabled,
+  showWindowNotification,
+} from '@/lib/window-notification';
 import { isQuietHours } from '@/lib/notification-preferences';
 import { useCurrentUser } from '@/lib/session-resource';
 import {
@@ -51,7 +54,10 @@ export function AutomaticLibraryUpdates({ suspended = false }: { suspended?: boo
   const refreshCovers = useSetting('refreshCoversOnUpdate', false) as boolean;
   const notifyNewChapters = useSetting('notifyNewChapter', true) as boolean;
   const notifyErrors = useSetting('notifyUpdateErrors', true) as boolean;
-  const notifyOutsideApp = useSetting('notifyDesktop', false) as boolean;
+  const notifyOutsideApp = useSetting(
+    'notifyDesktop',
+    defaultDesktopNotificationsEnabled(),
+  ) as boolean;
   const quietHoursEnabled = useSetting('quietHoursEnabled', false) as boolean;
   const quietHoursStart = useSetting('quietHoursStart', '22:00') as string;
   const quietHoursEnd = useSetting('quietHoursEnd', '07:00') as string;

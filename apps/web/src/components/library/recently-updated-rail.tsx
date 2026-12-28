@@ -51,6 +51,7 @@ export function RecentlyUpdatedRail({ kind }: { kind?: ContentKind } = {}) {
                   >
                     <Cover
                       sourceId={m.source}
+                      mangaId={m.id}
                       src={m.thumbnailUrl}
                       alt={m.title}
                       className="h-14 w-10 shrink-0"

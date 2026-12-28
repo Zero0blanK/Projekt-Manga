@@ -5,8 +5,7 @@ import { useParams } from 'next/navigation';
 import { Loader2 } from 'lucide-react';
 import { Cover } from '@/components/cover';
 import { AnimeBackdrop } from '@/components/media';
-import { DETAIL_FRAME_X } from '@/components/manga-detail/detail-frame';
-import { PanelsTitleSkeleton, TitlePageSkeleton } from '@/components/layout-skeletons';
+import { PanelsTitleSkeleton } from '@/components/layout-skeletons';
 import { sourcePreviewSeed } from '@/lib/source-preview-seed';
 import { decodeSourceRouteId } from '@/lib/source-route-id';
 
@@ -20,12 +19,11 @@ export function LoadingStatus() {
     const timer = window.setTimeout(() => setSlow(true), SLOW_DETAILS_MS);
     return () => window.clearTimeout(timer);
   }, []);
+  if (!slow) return null;
   return (
     <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
       <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
-      {slow
-        ? 'Still loading. The source or your connection is slow; this can take up to a minute.'
-        : 'Loading details from the source…'}
+      Still loading. The source or your connection is slow; this can take up to a minute.
     </p>
   );
 }
@@ -45,14 +43,7 @@ export function SourcePreviewShell() {
   const mangaId = params?.mangaId ? decodeSourceRouteId(params.mangaId) : '';
   const seed = sourceId && mangaId ? sourcePreviewSeed(sourceId, mangaId) : null;
   if (!seed) {
-    return (
-      <>
-        <div className={`${DETAIL_FRAME_X} pt-4`}>
-          <LoadingStatus />
-        </div>
-        <TitlePageSkeleton />
-      </>
-    );
+    return <PanelsTitleSkeleton status={<LoadingStatus />} />;
   }
   return (
     <div className="relative">

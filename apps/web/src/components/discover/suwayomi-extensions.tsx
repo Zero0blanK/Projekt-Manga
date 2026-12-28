@@ -38,6 +38,10 @@ export interface ExtensionSectionGroup<T> {
   Icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean | 'true' | 'false' }>;
   totalCount: number;
   languages: ExtensionLanguageBucket<T>[];
+  /** Optional tone for the section header icon (e.g. destructive for Needs attention). */
+  iconClassName?: string;
+  /** Optional right-aligned header control (e.g. Update all button). */
+  headerAction?: ReactNode;
 }
 
 /**
@@ -128,11 +132,19 @@ export function InfiniteGroupedExtensions<T>({
           aria-label={`${section.label} extensions`}
           className="space-y-4"
         >
-          <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
-            <section.Icon aria-hidden="true" className="size-4 text-primary" />
-            {section.label}
-            <span className="text-xs font-normal text-muted-foreground">{section.totalCount}</span>
-          </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-2 text-base font-semibold text-foreground">
+              <section.Icon
+                aria-hidden="true"
+                className={section.iconClassName ?? 'size-4 text-primary'}
+              />
+              {section.label}
+              <span className="text-xs font-normal text-muted-foreground">
+                {section.totalCount}
+              </span>
+            </h3>
+            {section.headerAction}
+          </div>
           {section.languages.map((bucket) => (
             <section
               key={bucket.languageKey}

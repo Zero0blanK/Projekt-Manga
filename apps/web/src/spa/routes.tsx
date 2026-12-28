@@ -152,13 +152,17 @@ function BulkMigrationRoute() {
   const label = KIND_META[kind].label.toLowerCase();
   return (
     <PageShell>
-      <PageHeader
-        back={<BackLink href={kind === 'manga' ? '/' : `/?kind=${kind}`}>Back to library</BackLink>}
-        title="Migrate a source"
-        description={`Move every ${label} title from one source to others and keep what you choose.`}
-      />
-      <div className="mt-8">
-        <BulkMigration key={kind} kind={kind} initialSource={source} />
+      <div className="mx-auto w-full max-w-5xl">
+        <PageHeader
+          back={
+            <BackLink href={kind === 'manga' ? '/' : `/?kind=${kind}`}>Back to library</BackLink>
+          }
+          title="Migrate a source"
+          description={`Move every ${label} title from one source to others and keep what you choose.`}
+        />
+        <div className="mt-6">
+          <BulkMigration key={kind} kind={kind} initialSource={source} />
+        </div>
       </div>
     </PageShell>
   );

@@ -31,6 +31,7 @@ import { installedExtensionFor } from '@projekt-manga/types';
 import { useContentPrivacy, isAdultSource } from './content-privacy';
 import { sourceLanguageValues, useSourceDisplayLanguage } from '@/lib/source-display-language';
 import { BackLink, PAGE_FRAME, PageHeader } from '@/components/page-shell';
+import { resetPageScroll } from '@/lib/scroll-to-top';
 
 const SORT_FILTER_KEY = 'sortBy';
 
@@ -262,7 +263,8 @@ export function DiscoverBrowsePage({
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  // Two rAF frames let grid row heights settle before scrolling without fighting user input.
+  // Two rAF frames let grid row heights settle before scrolling; cancel immediately if the
+  // user starts scrolling so restoration never pulls the page back mid-scroll.
   const restoredScroll = useRef(false);
   useEffect(() => {
     if (!restorable || restoredScroll.current || items.length === 0) return;
@@ -271,18 +273,33 @@ export function DiscoverBrowsePage({
       restoredScroll.current = true;
       return;
     }
+    let cancelled = false;
+    let firstFrame = 0;
     let secondFrame = 0;
-    const firstFrame = requestAnimationFrame(() => {
-      window.scrollTo(0, target);
+    const cancel = () => {
+      cancelled = true;
+      restoredScroll.current = true;
+      if (firstFrame) cancelAnimationFrame(firstFrame);
+      if (secondFrame) cancelAnimationFrame(secondFrame);
+      window.removeEventListener('wheel', cancel, true);
+      window.removeEventListener('touchstart', cancel, true);
+      window.removeEventListener('pointerdown', cancel, true);
+    };
+    window.addEventListener('wheel', cancel, { capture: true, passive: true, once: true });
+    window.addEventListener('touchstart', cancel, { capture: true, passive: true, once: true });
+    window.addEventListener('pointerdown', cancel, { capture: true, passive: true, once: true });
+    firstFrame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      resetPageScroll(target);
       secondFrame = requestAnimationFrame(() => {
-        window.scrollTo(0, target);
-        restoredScroll.current = true;
+        if (cancelled) return;
+        if (Math.abs(window.scrollY - target) > 1) {
+          resetPageScroll(target);
+        }
+        cancel();
       });
     });
-    return () => {
-      cancelAnimationFrame(firstFrame);
-      cancelAnimationFrame(secondFrame);
-    };
+    return cancel;
   }, [items.length, restorable]);
 
   const writeSnapshot = useRef<() => void>(() => {});

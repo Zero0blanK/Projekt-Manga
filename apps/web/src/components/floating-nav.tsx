@@ -10,7 +10,7 @@ import { useMangaLibrary, useSources } from '@/lib/library-store';
 import { useInstalledExtensions } from '@/lib/extensions-store';
 import { isAdultSource, useContentPrivacy } from '@/components/discover/content-privacy';
 import { DISCOVER_KIND_EVENT, readRememberedDiscoverKind } from '@/components/discover/kind-shell';
-import { NavButton, NavLabel, type NavItem } from '@/components/nav/nav-button';
+import { NAV_TOOLTIP, NavButton, NavLabel, type NavItem } from '@/components/nav/nav-button';
 import { NavSearch, type SearchScope } from '@/components/nav/nav-search';
 import { NavNotifications } from '@/components/nav/nav-notifications';
 import { NavDownloads } from '@/components/nav/nav-downloads';
@@ -187,6 +187,7 @@ export function FloatingNav() {
       }
       if (e.key === 'Escape') {
         setActivePanel(null);
+        setMobileSearch(false);
         inputRef.current?.blur();
       }
     };
@@ -196,6 +197,7 @@ export function FloatingNav() {
 
   const go = (id: string) => {
     setActivePanel(null);
+    setMobileSearch(false);
     setSearch('');
     const target =
       results.find((item) => item.id === id) ?? mangaLibrary.find((item) => item.id === id);
@@ -205,7 +207,7 @@ export function FloatingNav() {
   return (
     <nav
       aria-label="Primary"
-      className="pointer-events-none fixed inset-x-0 top-3 z-50 mx-auto w-full max-w-4xl px-3 sm:px-4 nav-bottom-phone:top-auto nav-bottom-phone:bottom-3"
+      className="pointer-events-none fixed inset-x-0 top-3 z-50 mx-auto w-full max-w-4xl px-3 sm:px-4 nav-bottom-phone:top-auto nav-bottom-phone:bottom-3 nav-sidebar:inset-y-3 nav-sidebar:left-3 nav-sidebar:right-auto nav-sidebar:mx-0 nav-sidebar:w-16 nav-sidebar:max-w-none nav-sidebar:px-0 nav-sidebar:nav-labels:w-56"
       data-tucked={tucked || undefined}
       onMouseEnter={autoHide ? () => setRevealed(true) : undefined}
       onMouseLeave={autoHide ? () => setRevealed(false) : undefined}
@@ -218,25 +220,27 @@ export function FloatingNav() {
           : undefined
       }
     >
-      {/* Pointing at the top edge brings the tucked bar back. */}
+      {/* Pointing at the top edge (or left edge in Sidebar mode) brings the tucked bar back. */}
       {autoHide && (
         <div
           aria-hidden
-          className="pointer-events-auto fixed inset-x-0 top-0 hidden h-[18px] sm:pointer-fine:block"
+          className="pointer-events-auto fixed inset-x-0 top-0 hidden h-[18px] sm:pointer-fine:block nav-sidebar:inset-y-0 nav-sidebar:left-0 nav-sidebar:right-auto nav-sidebar:h-auto nav-sidebar:w-[18px]"
         />
       )}
       <div
         className={cn(
-          'pointer-events-auto flex flex-wrap items-center justify-between gap-1 rounded-2xl border border-border/70 bg-popover/85 p-1.5 shadow-lg shadow-black/20 transition-[translate,opacity] duration-200 dark:shadow-black/40 backdrop-blur-xl sm:h-14 sm:flex-nowrap sm:justify-normal sm:rounded-full nav-labels:sm:h-auto nav-labels:sm:rounded-2xl',
-          tucked && 'sm:pointer-fine:-translate-y-[calc(100%+1.5rem)] sm:pointer-fine:opacity-0',
+          'pointer-events-auto relative flex flex-wrap items-center justify-between gap-1 rounded-2xl border border-border/70 bg-popover/85 p-1.5 shadow-lg shadow-black/20 transition-[translate,opacity] duration-200 dark:shadow-black/40 backdrop-blur-xl sm:h-14 sm:flex-nowrap sm:justify-normal sm:rounded-full nav-labels:sm:h-auto nav-labels:sm:rounded-2xl nav-sidebar:h-full nav-sidebar:w-full nav-sidebar:flex-col nav-sidebar:items-stretch nav-sidebar:justify-start nav-sidebar:gap-1.5 nav-sidebar:rounded-2xl nav-sidebar:p-2',
+          tucked &&
+            'sm:pointer-fine:-translate-y-[calc(100%+1.5rem)] sm:pointer-fine:opacity-0 nav-sidebar:pointer-fine:translate-y-0 nav-sidebar:pointer-fine:-translate-x-[calc(100%+1.5rem)]',
         )}
       >
         {leftItems.map((item) => (
           <NavButton key={item.to} item={item} active={isActive(item.to)} />
         ))}
 
-        {/* On a phone the search field would take a second row above every page, so it
-            waits behind this button; from sm up it sits in the bar as always. */}
+        {/* On a phone (and in the compact icon-only sidebar rail) the search field waits behind
+            this button so the rail stays slim; on desktop top bar and expanded sidebar it sits
+            inline in the bar. */}
         <button
           type="button"
           aria-label="Search"
@@ -245,16 +249,25 @@ export function FloatingNav() {
             setMobileSearch((open) => !open);
             if (!mobileSearch) requestAnimationFrame(() => inputRef.current?.focus());
           }}
-          className={`grid h-11 min-w-0 flex-1 place-items-center rounded-full transition sm:hidden nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl ${
-            mobileSearch ? 'bg-accent text-foreground' : 'text-muted-foreground'
+          className={`group relative grid h-11 min-w-0 flex-1 place-items-center rounded-full transition sm:hidden nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl nav-sidebar:mx-auto nav-sidebar:grid nav-sidebar:h-11 nav-sidebar:w-11 nav-sidebar:flex-none nav-sidebar:rounded-xl nav-sidebar:nav-labels:hidden ${
+            mobileSearch
+              ? 'bg-accent text-foreground'
+              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
           }`}
         >
           <Search className="h-5 w-5" />
           <NavLabel>Search</NavLabel>
+          <span className={NAV_TOOLTIP}>Search</span>
         </button>
 
         <div
-          className={`${mobileSearch ? 'order-last w-full' : 'hidden'} sm:order-none sm:block sm:w-auto sm:min-w-0 sm:flex-1`}
+          className={cn(
+            mobileSearch ? 'order-last w-full' : 'hidden',
+            'sm:order-none sm:block sm:w-auto sm:min-w-0 sm:flex-1',
+            mobileSearch
+              ? 'nav-sidebar:absolute nav-sidebar:left-[calc(100%+0.75rem)] nav-sidebar:top-2 nav-sidebar:z-50 nav-sidebar:block nav-sidebar:w-80 nav-sidebar:flex-none nav-sidebar:rounded-2xl nav-sidebar:border nav-sidebar:border-border/70 nav-sidebar:bg-popover/95 nav-sidebar:p-2 nav-sidebar:shadow-lg nav-sidebar:backdrop-blur-xl nav-sidebar:nav-labels:static nav-sidebar:nav-labels:w-full nav-sidebar:nav-labels:border-0 nav-sidebar:nav-labels:bg-transparent nav-sidebar:nav-labels:p-0 nav-sidebar:nav-labels:shadow-none nav-sidebar:nav-labels:backdrop-blur-none'
+              : 'nav-sidebar:hidden nav-sidebar:nav-labels:block nav-sidebar:nav-labels:w-full nav-sidebar:nav-labels:flex-none',
+          )}
         >
           <NavSearch
             inputRef={inputRef}
@@ -272,16 +285,26 @@ export function FloatingNav() {
             {...panel('search')}
             results={results}
             onSelect={go}
-            onSubmitSourceSearch={submitSourceSearch}
+            onSubmitSourceSearch={(value) => {
+              setMobileSearch(false);
+              submitSourceSearch(value);
+            }}
             onSelectSetting={(section, label) => {
               setSearch('');
               setActivePanel(null);
+              setMobileSearch(false);
               window.dispatchEvent(
                 new CustomEvent('projekt-manga:setting', { detail: { section, label } }),
               );
             }}
           />
         </div>
+
+        <div aria-hidden className="hidden nav-sidebar:block nav-sidebar:flex-1" />
+        <div
+          aria-hidden
+          className="hidden nav-sidebar:my-0.5 nav-sidebar:block nav-sidebar:border-t nav-sidebar:border-border/50"
+        />
 
         <NavNotifications {...panel('bell')} />
         <NavDownloads />
@@ -291,10 +314,13 @@ export function FloatingNav() {
         ))}
       </div>
 
-      {activePanel && (activePanel !== 'search' || search.trim()) ? (
+      {(activePanel && (activePanel !== 'search' || search.trim())) || mobileSearch ? (
         <div
           className="pointer-events-auto fixed inset-0 -z-10"
-          onClick={() => setActivePanel(null)}
+          onClick={() => {
+            setActivePanel(null);
+            setMobileSearch(false);
+          }}
         />
       ) : null}
     </nav>

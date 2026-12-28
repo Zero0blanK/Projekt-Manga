@@ -38,6 +38,7 @@ function apiIsLocalAddress(): boolean {
 }
 
 const STANDALONE = process.env.PROJEKT_MANGA_STANDALONE === '1';
+const IS_DEV = process.env.NODE_ENV !== 'production';
 
 function contentSecurityPolicy(): string {
   const connectSources = ["'self'"];
@@ -48,12 +49,16 @@ function contentSecurityPolicy(): string {
       // Ignore malformed API_URL at config time.
     }
   }
+  // React 19 dev mode uses eval() for callstack reconstruction; never allow it in production.
+  const scriptSrc = IS_DEV
+    ? "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval'"
+    : "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'";
   return [
     "default-src 'self'",
     "base-uri 'self'",
     "object-src 'none'",
     "frame-ancestors 'self'",
-    "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+    scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob: https: http:",
     "media-src 'self' blob: https: http:",

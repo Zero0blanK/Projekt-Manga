@@ -163,7 +163,7 @@ export function SplashIntro({ ready, onFinish }: { ready: boolean; onFinish?: ()
               alt=""
               width={256}
               height={256}
-              decoding="sync"
+              decoding="async"
               fetchPriority="high"
               draggable={false}
             />

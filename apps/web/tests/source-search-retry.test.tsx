@@ -86,4 +86,38 @@ describe('Source search retry', () => {
     expect(searchSourceMangaPage).toHaveBeenCalledTimes(2);
     expect(searchSourceMangaPage.mock.calls[0][1]).toEqual(searchSourceMangaPage.mock.calls[1][1]);
   });
+
+  it('reuses cached results and scroll offset when returning from a title preview without refetching', async () => {
+    searchSourceMangaPage.mockResolvedValueOnce({
+      items: [
+        { id: 'one', title: 'Cached Solo', source: 'source-a' },
+        { id: 'two', title: 'Cached Duo', source: 'source-a' },
+      ],
+      hasMore: true,
+      nextCursor: 'page-2',
+    });
+
+    const first = render(<SourceSearchCarousel source={source} query="solo" />);
+    expect(await screen.findByText('Cached Solo')).toBeInTheDocument();
+    expect(searchSourceMangaPage).toHaveBeenCalledTimes(1);
+
+    const rail = first.container.querySelector<HTMLDivElement>('.overflow-x-auto')!;
+    Object.defineProperties(rail, {
+      scrollWidth: { value: 900 },
+      clientWidth: { value: 300 },
+      scrollLeft: { value: 240, writable: true },
+    });
+    fireEvent.scroll(rail);
+
+    // Navigate away to preview (unmount) and come back (remount with the same query).
+    first.unmount();
+
+    const second = render(<SourceSearchCarousel source={source} query="solo" />);
+    expect(screen.getByText('Cached Solo')).toBeInTheDocument();
+    expect(screen.getByText('Cached Duo')).toBeInTheDocument();
+    expect(second.container.querySelector<HTMLDivElement>('.overflow-x-auto')!.scrollLeft).toBe(
+      240,
+    );
+    expect(searchSourceMangaPage).toHaveBeenCalledTimes(1);
+  });
 });

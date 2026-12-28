@@ -41,7 +41,7 @@ import {
 /** Where the engine's releases are published. */
 export const ANIME_ENGINE_REPOSITORY = 'Zero0blanK/ProMa-Engines';
 /** The release this build of Projekt Manga was tested with. */
-export const PINNED_ANIME_ENGINE = 'v0.4.1';
+export const PINNED_ANIME_ENGINE = 'v0.4.2';
 export const ANIME_ENGINE_LICENSES = [
   {
     name: 'ProMa-Engines',
@@ -151,6 +151,9 @@ function platformNativeAssetName(): string | null {
   if (process.platform === 'linux' && process.arch === 'x64') {
     return 'proma-engines-linux-x86_64';
   }
+  if (process.platform === 'linux' && process.arch === 'arm64') {
+    return 'proma-engines-linux-aarch64';
+  }
   if (process.platform === 'darwin' && process.arch === 'arm64') {
     return 'proma-engines-macos-aarch64';
   }
@@ -195,8 +198,13 @@ function findNativePromaBinary(): string | null {
     process.platform === 'win32'
       ? ['proma-engines-windows-x86_64.exe', 'proma-engines.exe', 'projektmanga-anime-engine.exe']
       : [
-          'proma-engines-linux-x86_64',
-          'proma-engines-macos-aarch64',
+          ...(process.platform === 'linux' && process.arch === 'arm64'
+            ? ['proma-engines-linux-aarch64']
+            : []),
+          ...(process.platform === 'linux' && process.arch === 'x64'
+            ? ['proma-engines-linux-x86_64']
+            : []),
+          ...(process.platform === 'darwin' ? ['proma-engines-macos-aarch64'] : []),
           'proma-engines',
           'projektmanga-anime-engine',
         ];
@@ -328,6 +336,10 @@ export function ensureAnimeEngineStartedInBackground(): void {
 
 export function animeEngineCacheFile(): string {
   return path.join(animeEngineRoot(), 'cached-extensions.json');
+}
+
+export function animeEngineMangaCacheFile(): string {
+  return path.join(animeEngineRoot(), 'cached-manga-sources.json');
 }
 
 export async function ensureAnimeEngineAwake(): Promise<{ url: string; token: string } | null> {
@@ -765,23 +777,8 @@ async function startAnimeEngineInner(): Promise<void> {
   if (activeSolver.url) {
     extraEnv.PROMA_ENGINES_SOLVER_URL = activeSolver.url;
   }
-  let launch: { command: string; args: string[] };
-
   const installedJar = resolveInstalledJar(record.version);
-  if (nativeBin && launcher === defaultLauncher) {
-    extraEnv.PROMA_ENGINES_JAVA_BIN = java;
-    extraEnv.ANIME_ENGINE_JAVA_BIN = java;
-    extraEnv.PROMA_ENGINES_WORKER_JAR = installedJar;
-    extraEnv.ANIME_ENGINE_WORKER_JAR = installedJar;
-    if (record.libsSha256) {
-      const libsJar = resolveInstalledLibs(record.libsSha256);
-      if (fs.existsSync(libsJar)) {
-        extraEnv.PROMA_ENGINES_LIBS_JAR = libsJar;
-        extraEnv.ANIME_ENGINE_LIBS_JAR = libsJar;
-      }
-    }
-    launch = { command: nativeBin, args: [] };
-  } else {
+  const buildJvmLaunch = (): { command: string; args: string[] } => {
     const javaArgs = [
       '-Xms32m',
       `-Xmx${record.memoryMb}m`,
@@ -804,76 +801,113 @@ async function startAnimeEngineInner(): Promise<void> {
     } else {
       javaArgs.push('-jar', installedJar);
     }
-    launch = launcher(java, javaArgs);
-  }
-  const proc = spawn(launch.command, launch.args, {
-    env: { ...engineEnvironment(token), ...extraEnv },
-    cwd: animeEngineRoot(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
-  });
-  child = proc;
-  state = 'starting';
-  error = null;
-  lastLines = [];
-  connection = null;
-  changed();
+    return launcher(java, javaArgs);
+  };
 
-  const started = new Promise<void>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error('The anime engine took too long to start'));
-      proc.kill();
-    }, START_TIMEOUT_MS);
-    const onLine = (line: string) => {
-      lastLines = [...lastLines, line].slice(-LAST_LINES);
-      const ready = LISTENING.exec(line);
-      if (ready && state === 'starting') {
-        clearTimeout(timer);
-        standby = false;
-        connection = { url: `http://127.0.0.1:${ready[1]}`, token };
-        state = 'running';
-        touchAnimeEngineActivity();
-        changed();
-        resolve();
+  const useNative = Boolean(nativeBin && launcher === defaultLauncher);
+  const buildNativeLaunch = (): { command: string; args: string[] } => {
+    extraEnv.PROMA_ENGINES_JAVA_BIN = java;
+    extraEnv.ANIME_ENGINE_JAVA_BIN = java;
+    extraEnv.PROMA_ENGINES_WORKER_JAR = installedJar;
+    extraEnv.ANIME_ENGINE_WORKER_JAR = installedJar;
+    if (record.libsSha256) {
+      const libsJar = resolveInstalledLibs(record.libsSha256);
+      if (fs.existsSync(libsJar)) {
+        extraEnv.PROMA_ENGINES_LIBS_JAR = libsJar;
+        extraEnv.ANIME_ENGINE_LIBS_JAR = libsJar;
       }
-    };
-    for (const stream of [proc.stdout, proc.stderr]) {
-      let buffered = '';
-      stream?.on('data', (chunk: Buffer) => {
-        log.write(chunk);
-        buffered += chunk.toString('utf8');
-        if (buffered.length > 65_536) {
-          buffered = buffered.slice(-65_536);
-        }
-        const lines = buffered.split(/\r?\n/);
-        buffered = lines.pop() ?? '';
-        lines.forEach(onLine);
-      });
     }
-    proc.on('exit', (code) => {
-      clearTimeout(timer);
-      clearIdleTimer();
-      log.end();
-      if (child === proc) child = null;
-      connection = null;
-      if (state !== 'stopped') {
-        state = 'error';
-        error = `The anime engine stopped unexpectedly (exit code ${code ?? 'none'})`;
+    return { command: nativeBin!, args: [] };
+  };
+
+  const spawnAndAwait = (launch: { command: string; args: string[] }) => {
+    const proc = spawn(launch.command, launch.args, {
+      env: { ...engineEnvironment(token), ...extraEnv },
+      cwd: animeEngineRoot(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    child = proc;
+    state = 'starting';
+    error = null;
+    lastLines = [];
+    connection = null;
+    changed();
+
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        reject(new Error('The anime engine took too long to start'));
+        proc.kill();
+      }, START_TIMEOUT_MS);
+      const onLine = (line: string) => {
+        lastLines = [...lastLines, line].slice(-LAST_LINES);
+        const ready = LISTENING.exec(line);
+        if (ready && state === 'starting') {
+          clearTimeout(timer);
+          standby = false;
+          connection = { url: `http://127.0.0.1:${ready[1]}`, token };
+          state = 'running';
+          touchAnimeEngineActivity();
+          changed();
+          resolve();
+        }
+      };
+      for (const stream of [proc.stdout, proc.stderr]) {
+        let buffered = '';
+        stream?.on('data', (chunk: Buffer) => {
+          log.write(chunk);
+          buffered += chunk.toString('utf8');
+          if (buffered.length > 65_536) {
+            buffered = buffered.slice(-65_536);
+          }
+          const lines = buffered.split(/\r?\n/);
+          buffered = lines.pop() ?? '';
+          lines.forEach(onLine);
+        });
       }
-      changed();
-      reject(new Error(error ?? 'The anime engine stopped'));
+      proc.on('exit', (code) => {
+        clearTimeout(timer);
+        clearIdleTimer();
+        if (child === proc) child = null;
+        connection = null;
+        if (state !== 'stopped') {
+          state = 'error';
+          error = `The anime engine stopped unexpectedly (exit code ${code ?? 'none'})`;
+        }
+        changed();
+        reject(new Error(error ?? 'The anime engine stopped'));
+      });
+      proc.on('error', (failure) => {
+        clearTimeout(timer);
+        if (child === proc) child = null;
+        connection = null;
+        reject(failure);
+      });
     });
-    proc.on('error', (failure) => {
-      clearTimeout(timer);
-      log.end();
-      if (child === proc) child = null;
-      connection = null;
-      reject(failure);
-    });
-  });
+  };
+
   try {
-    await started;
+    if (useNative) {
+      try {
+        await spawnAndAwait(buildNativeLaunch());
+      } catch (nativeFailure) {
+        // On Linux distros with incompatible glibc/loader, fall back to the bundled JVM host.
+        const currentState: string = state;
+        if (currentState !== 'stopped' && fs.existsSync(installedJar)) {
+          console.warn(
+            '[anime-engine] Native ProMa-Engines host failed to start; falling back to JVM host:',
+            nativeFailure instanceof Error ? nativeFailure.message : nativeFailure,
+          );
+          await spawnAndAwait(buildJvmLaunch());
+        } else {
+          throw nativeFailure;
+        }
+      }
+    } else {
+      await spawnAndAwait(buildJvmLaunch());
+    }
   } catch (failure) {
+    log.end();
     // Read afresh: stopAnimeEngine may have run while this waited.
     const now: string = state;
     if (now !== 'stopped') {

@@ -356,21 +356,27 @@ impl AniListClient {
         let query = format!(
             "query ($search: String, $type: MediaType) {{ Page(page: 1, perPage: 10) {{ media(search: $search, type: $type, sort: [SEARCH_MATCH, POPULARITY_DESC]) {{ {MEDIA_FIELDS} }} }} }}"
         );
-        let key = format!("search:{media_type}:{}", title.trim().to_lowercase());
-        let Some(data) = self
-            .query_cached(
-                &key,
-                &query,
-                json!({ "search": title.trim(), "type": media_type }),
-            )
-            .await
-        else {
-            return vec![];
-        };
-        data.pointer("/Page/media")
-            .and_then(|v| v.as_array())
-            .map(|arr| arr.iter().map(|m| map_media(m, media_type)).collect())
-            .unwrap_or_default()
+        for candidate in crate::trackers::anilist_search_fallbacks(title) {
+            let key = format!("search:{media_type}:{}", candidate.to_lowercase());
+            if let Some(data) = self
+                .query_cached(
+                    &key,
+                    &query,
+                    json!({ "search": candidate, "type": media_type }),
+                )
+                .await
+            {
+                let items: Vec<Value> = data
+                    .pointer("/Page/media")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| arr.iter().map(|m| map_media(m, media_type)).collect())
+                    .unwrap_or_default();
+                if !items.is_empty() {
+                    return items;
+                }
+            }
+        }
+        vec![]
     }
 
     pub async fn fetch_relations(&self, anilist_id: i64) -> Option<Value> {

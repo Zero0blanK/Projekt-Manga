@@ -1,6 +1,7 @@
 'use client';
 
 import { useLatest } from '@/lib/use-latest';
+import { isChallengeRequired } from '@/lib/source-browser';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const EMPTY_PAGES: string[] = [];
@@ -40,7 +41,7 @@ export function useChapterPages<R extends { id: string }>({
     chapterId: string;
     urls: string[];
   } | null>(null);
-  const [pagesError, setPagesError] = useState(false);
+  const [failure, setFailure] = useState<'load' | 'check' | null>(null);
   const [attempt, setAttempt] = useState(0);
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -74,19 +75,19 @@ export function useChapterPages<R extends { id: string }>({
     if (!enabled) return;
     const release = recordRef.current;
     if (!release || recordId === undefined) {
-      setPagesError(true);
+      setFailure('load');
       return;
     }
     let cancelled = false;
-    setPagesError(false);
+    setFailure(null);
     pagesFor(release)
       .then((urls) => {
         if (cancelled) return;
         setPagesData({ chapter, chapterId: recordId, urls });
-        setPagesError(urls.length === 0);
+        setFailure(urls.length === 0 ? 'load' : null);
       })
-      .catch(() => {
-        if (!cancelled) setPagesError(true);
+      .catch((error: unknown) => {
+        if (!cancelled) setFailure(isChallengeRequired(error) ? 'check' : 'load');
       });
     return () => {
       cancelled = true;
@@ -103,7 +104,7 @@ export function useChapterPages<R extends { id: string }>({
     setAttempt((value) => value + 1);
   }, [record]);
 
-  return { pageUrls, pagesError, pagesFor, retryPages };
+  return { pageUrls, pagesError: !!failure, needsCheck: failure === 'check', pagesFor, retryPages };
 }
 
 /** Pages remembered per session. Only the newest matter: a page scrolled past long ago can

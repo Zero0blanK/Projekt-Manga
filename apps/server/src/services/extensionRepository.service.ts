@@ -6,7 +6,7 @@ import { spawnSandboxedSource } from '@projekt-manga/extensions/sandbox';
 import type { Source } from '@projekt-manga/types';
 import { SUWAYOMI_PREFIX } from './suwayomi/source.js';
 import { syncEngineRepositoriesQuietly } from './engineRepositorySync.service.js';
-import { repositoryNameFromUrl } from '../utils/repositoryName.js';
+import { normalizeRepositoryDisplayName, repositoryNameFromUrl } from '../utils/repositoryName.js';
 import extensionRepositoryRepository, {
   type RepositoryMetadataInput,
 } from '../repositories/extensionRepository.repository.js';
@@ -309,7 +309,7 @@ const listRepositoriesWithListings = async () => {
   const stored = await extensionRepositoryRepository.getAllRepositories();
   const repositories = stored.map((repository) => ({
     ...repository,
-    name: repository.name ?? repositoryNameFromUrl(repository.url),
+    name: normalizeRepositoryDisplayName(repository.name, repository.url),
   }));
   return await Promise.all(
     repositories.map(async (repository) => {

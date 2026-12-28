@@ -121,16 +121,22 @@ async fn auth_change_password(
     };
     let uid = u["id"].as_str().unwrap_or("").to_string();
     let sid = u["session_id"].as_str().unwrap_or("").to_string();
-    let cur = body
+    let Some(cur) = body
         .get("current_password")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let next = body
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "Current password is required.", None, None);
+    };
+    let Some(next) = body
         .get("new_password")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "New password is required.", None, None);
+    };
     let ua = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
@@ -160,11 +166,14 @@ async fn auth_delete_account(
     let Some(uid) = current_user_id(&state, &headers) else {
         return err_json(StatusCode::UNAUTHORIZED, "Sign in required", None, None);
     };
-    let pw = body
+    let Some(pw) = body
         .get("password")
         .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    else {
+        return err_json(StatusCode::BAD_REQUEST, "Password is required.", None, None);
+    };
     let db_path = state.config.db_path.clone();
     let data_dir = state.config.data_dir.clone();
     let uid_for_backup = uid.clone();
@@ -1567,7 +1576,7 @@ async fn tracker_callback(
     AxumPath(tracker): AxumPath<String>,
     Query(q): Query<TrackerCallbackQuery>,
 ) -> Response {
-    let settings_url = |qs: &str| format!("http://127.0.0.1:{}/settings?{qs}#sync", state.port);
+    let settings_url = |qs: &str| format!("http://127.0.0.1:{}/settings#sync?{qs}", state.port);
     if let Some(err) = q.error.as_deref().filter(|s| !s.trim().is_empty()) {
         let msg = if err == "access_denied" {
             "Authorization was cancelled"

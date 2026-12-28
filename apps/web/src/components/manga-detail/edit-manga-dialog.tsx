@@ -37,6 +37,26 @@ const STATUS_OPTIONS = [
   { value: 'UNKNOWN', label: 'Unknown' },
 ] as const;
 
+/** Allows only blob, http(s), or same-origin relative URLs for the cover preview <img>. */
+function safePreviewImageUrl(raw: string | null | undefined): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol === 'blob:' ||
+      parsed.protocol === 'https:' ||
+      parsed.protocol === 'http:'
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 // The settings controls' look, so the dialog reads as part of the same app.
 const inputClass =
   'w-full rounded-lg border border-border/60 bg-background px-3 py-1.5 text-sm text-foreground outline-none focus:border-primary/60 disabled:opacity-60';
@@ -215,7 +235,9 @@ export function EditMangaDialog({ manga }: { manga: Manga }) {
     }
   };
 
-  const coverPreview = cover?.preview ?? (removeCover ? null : manga.thumbnailUrl);
+  const coverPreview = safePreviewImageUrl(
+    cover?.preview ?? (removeCover ? null : manga.thumbnailUrl),
+  );
   const hasCustomCover = !removeCover && (cover !== null || override?.has_cover === true);
 
   return (

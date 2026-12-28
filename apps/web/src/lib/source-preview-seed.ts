@@ -36,6 +36,25 @@ export function sourcePreviewSeed(sourceId: string, mangaId: string): SourcePrev
   return seeds.get(key(sourceId, mangaId)) ?? null;
 }
 
+/** Extracts the original upstream cover URL from a proxied or direct preview seed, if any. */
+export function extractSeedRawThumbnailUrl(seed: SourcePreviewSeed | null): string | undefined {
+  const raw = seed?.thumbnailUrl?.trim();
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw, 'http://localhost');
+    if (parsed.pathname.endsWith('/api/source/image-proxy')) {
+      const target = parsed.searchParams.get('url')?.trim();
+      return target && /^https?:\/\//i.test(target) ? target : undefined;
+    }
+    if (/^https?:\/\//i.test(raw) && !parsed.pathname.startsWith('/api/')) {
+      return raw;
+    }
+  } catch {
+    // Ignore malformed seed URLs.
+  }
+  return undefined;
+}
+
 /** For tests. */
 export function clearSourcePreviewSeeds(): void {
   seeds.clear();

@@ -23,13 +23,15 @@ export default async function MigrationPage({ params }: { params: Promise<{ id: 
   return (
     // PageShell is a <div>: the app layout already provides the page's single <main>.
     <PageShell>
-      <PageHeader
-        back={<BackLink href={titleHref(manga)}>Back to {manga.title}</BackLink>}
-        title={`Migrate ${metaOf(manga).label.toLowerCase()}`}
-        description="Move this title to another source and keep what you choose."
-      />
-      <div className="mt-8">
-        <SourceMigration manga={manga} />
+      <div className="mx-auto w-full max-w-5xl">
+        <PageHeader
+          back={<BackLink href={titleHref(manga)}>Back to {manga.title}</BackLink>}
+          title={`Migrate ${metaOf(manga).label.toLowerCase()}`}
+          description="Move this title to another source and keep what you choose."
+        />
+        <div className="mt-6">
+          <SourceMigration manga={manga} />
+        </div>
       </div>
     </PageShell>
   );

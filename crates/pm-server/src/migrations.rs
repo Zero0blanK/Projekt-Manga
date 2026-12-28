@@ -62,6 +62,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS chapters_source_manga_slug_source_chapter_key_
     ON chapters(source, manga_slug, source_chapter_key);
 CREATE INDEX IF NOT EXISTS chapters_manga_id_chapter_number_idx ON chapters(manga_id, chapter_number);
 CREATE INDEX IF NOT EXISTS chapters_manga_id_idx ON chapters(manga_id);
+CREATE INDEX IF NOT EXISTS chapters_manga_id_read_fetched_idx ON chapters(manga_id, is_read, fetched_at);
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY NOT NULL,
@@ -395,6 +396,132 @@ CREATE TABLE IF NOT EXISTS source_browser_sessions (
 );
 "#;
 
+/// Collapses duplicate active `histories` rows sharing `(user_id, source, manga_slug, chapter_id)`
+/// left behind by earlier builds that inserted a new row on every page turn. Keeps the newest
+/// row per chapter, sums `time_read`, preserves any non-empty metadata, and removes duplicates.
+pub fn deduplicate_history_rows(conn: &Connection) -> rusqlite::Result<usize> {
+    let has_dupes: bool = conn
+        .query_row(
+            "SELECT 1 FROM histories
+             WHERE deleted_at IS NULL AND chapter_id IS NOT NULL
+             GROUP BY COALESCE(user_id, ''), source, manga_slug, chapter_id
+             HAVING COUNT(*) > 1
+             LIMIT 1",
+            [],
+            |_| Ok(true),
+        )
+        .unwrap_or(false);
+    if !has_dupes {
+        return Ok(0);
+    }
+
+    conn.execute_batch("SAVEPOINT dedup_histories;")?;
+    let result = (|| -> rusqlite::Result<usize> {
+        let mut group_stmt = conn.prepare(
+            "SELECT user_id, source, manga_slug, chapter_id
+             FROM histories
+             WHERE deleted_at IS NULL AND chapter_id IS NOT NULL
+             GROUP BY COALESCE(user_id, ''), source, manga_slug, chapter_id
+             HAVING COUNT(*) > 1",
+        )?;
+        let groups: Vec<(Option<String>, String, String, String)> = group_stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .filter_map(Result::ok)
+            .collect();
+        drop(group_stmt);
+
+        let mut removed = 0usize;
+        let mut row_stmt = conn.prepare(
+            "SELECT id, time_read, manga_id, source_manga_id, title, thumbnail_url
+             FROM histories
+             WHERE user_id IS ?1 AND source = ?2 AND manga_slug = ?3 AND chapter_id = ?4
+               AND deleted_at IS NULL
+             ORDER BY last_read DESC, id DESC",
+        )?;
+
+        for (uid, source, slug, chapter_id) in groups {
+            type HistRow = (
+                String,
+                i64,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+            );
+            let rows: Vec<HistRow> = row_stmt
+                .query_map(
+                    rusqlite::params![uid.as_deref(), &source, &slug, &chapter_id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get::<_, i64>(1).unwrap_or(0),
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    },
+                )?
+                .filter_map(Result::ok)
+                .collect();
+            if rows.len() <= 1 {
+                continue;
+            }
+            let keep_id = &rows[0].0;
+            let total_time: i64 = rows
+                .iter()
+                .fold(0i64, |acc, r| acc.saturating_add(r.1.max(0)));
+            let best_manga_id = rows
+                .iter()
+                .find_map(|r| r.2.as_deref().filter(|s| !s.trim().is_empty()));
+            let best_source_manga_id = rows
+                .iter()
+                .find_map(|r| r.3.as_deref().filter(|s| !s.trim().is_empty()));
+            let best_title = rows
+                .iter()
+                .find_map(|r| r.4.as_deref().filter(|s| !s.trim().is_empty()));
+            let best_thumb = rows
+                .iter()
+                .find_map(|r| r.5.as_deref().filter(|s| !s.trim().is_empty()));
+
+            conn.execute(
+                "UPDATE histories
+                 SET time_read = ?1,
+                     manga_id = COALESCE(?2, manga_id),
+                     source_manga_id = COALESCE(?3, source_manga_id),
+                     title = COALESCE(?4, title),
+                     thumbnail_url = COALESCE(?5, thumbnail_url)
+                 WHERE id = ?6",
+                rusqlite::params![
+                    total_time,
+                    best_manga_id,
+                    best_source_manga_id,
+                    best_title,
+                    best_thumb,
+                    keep_id,
+                ],
+            )?;
+            for dup in &rows[1..] {
+                removed += conn.execute("DELETE FROM histories WHERE id = ?1", [&dup.0])?;
+            }
+        }
+        Ok(removed)
+    })();
+
+    match result {
+        Ok(n) => {
+            conn.execute_batch("RELEASE SAVEPOINT dedup_histories;")?;
+            Ok(n)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT dedup_histories; RELEASE SAVEPOINT dedup_histories;",
+            );
+            Err(err)
+        }
+    }
+}
+
 pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(SCHEMA_SQL)?;
     // Repair any anime rows previously saved without an explicit `kind` by `aniyomi-*` sources.
@@ -402,5 +529,6 @@ pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
         "UPDATE mangas SET kind = 'anime' WHERE source LIKE 'aniyomi-%' AND kind != 'anime'",
         [],
     );
+    let _ = deduplicate_history_rows(conn);
     Ok(())
 }

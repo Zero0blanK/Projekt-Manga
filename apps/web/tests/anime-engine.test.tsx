@@ -179,11 +179,18 @@ describe('AnimeEngine update check', () => {
     const testBtn = await screen.findByRole('button', { name: 'Test connection' });
     await user.click(testBtn);
 
-    expect(api.testAnimeEngineSolver).toHaveBeenCalledWith({
-      provider: 'byparr',
-      url: 'http://127.0.0.1:8191',
-    });
+    expect(api.testAnimeEngineSolver).toHaveBeenCalledWith(
+      { provider: 'byparr', url: 'http://127.0.0.1:8191' },
+      expect.objectContaining({ aborted: false }),
+    );
     const status = await screen.findByRole('status');
     expect(status).toHaveTextContent(/Connected to byparr v2\.1\.0/);
+
+    api.testAnimeEngineSolver.mockReturnValueOnce(new Promise(() => {}));
+    await user.click(testBtn);
+    const signal = api.testAnimeEngineSolver.mock.calls.at(-1)?.[1];
+    await user.click(await screen.findByRole('button', { name: 'Cancel test' }));
+    expect(signal.aborted).toBe(true);
+    expect(screen.queryByText(/Connected to byparr/)).toBeNull();
   });
 });

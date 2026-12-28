@@ -9,6 +9,7 @@ import {
   GLOBAL_SEARCH_HIDE_EMPTY,
   GLOBAL_SEARCH_RESULTS_FIRST,
 } from '@/components/discover/source-search-carousel';
+import { GlobalSearchSourcesSetting } from '@/components/discover/global-search-sources-dialog';
 import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
 import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
@@ -151,8 +152,14 @@ export function ExtensionsPanel() {
               <Toggle settingKey={GLOBAL_SEARCH_HIDE_EMPTY} />
             </Field>
             <Field
+              label="Global search sources"
+              hint="Pick which sources to search and drag to rank their order; leave empty to search all"
+            >
+              <GlobalSearchSourcesSetting />
+            </Field>
+            <Field
               label="Pass browser checks automatically"
-              hint="Desktop app: when a source asks for a Cloudflare check, pass it in the background. One that needs a click waits until you use the source"
+              hint="Turn this off to open checks manually. In the desktop reader, select Open source window, complete the check, then select Try again to resume."
             >
               <Toggle settingKey={AUTO_OPEN_CHALLENGE_SETTING} defaultOn />
             </Field>

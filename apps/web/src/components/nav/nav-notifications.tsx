@@ -1,6 +1,6 @@
 'use client';
 
-import { NAV_ITEM_SIZE, NavLabel } from '@/components/nav/nav-button';
+import { NAV_TOOLTIP, NAV_WRAPPER_SIZE, NavLabel } from '@/components/nav/nav-button';
 import Link from 'next/link';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
 import { formatRelative } from '@/lib/manga-data';
@@ -94,7 +94,7 @@ export function NavNotifications({
   const unreadMangaIds = useUnreadUpdateTitles();
 
   return (
-    <div className={`relative flex ${NAV_ITEM_SIZE}`}>
+    <div className={`relative flex ${NAV_WRAPPER_SIZE}`}>
       <button
         type="button"
         aria-label={
@@ -105,7 +105,7 @@ export function NavNotifications({
         aria-expanded={open}
         aria-controls="nav-notifications-panel"
         onClick={() => onOpenChange(!open)}
-        className={`relative grid h-11 w-full place-items-center rounded-full transition nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl focus-visible:outline-2 focus-visible:outline-primary ${
+        className={`group relative grid h-11 w-full place-items-center rounded-full transition nav-labels:h-14 nav-labels:content-center nav-labels:gap-1 nav-labels:rounded-xl nav-sidebar:h-11 nav-sidebar:rounded-xl nav-sidebar:nav-labels:flex! nav-sidebar:nav-labels:h-10 nav-sidebar:nav-labels:items-center nav-sidebar:nav-labels:justify-start nav-sidebar:nav-labels:gap-3 nav-sidebar:nav-labels:px-3 focus-visible:outline-2 focus-visible:outline-primary ${
           open
             ? 'bg-accent text-foreground'
             : 'text-muted-foreground hover:bg-accent hover:text-foreground'
@@ -114,15 +114,17 @@ export function NavNotifications({
         {alertsEnabled ? <Bell size={20} /> : <BellOff size={20} />}
         <NavLabel short="Alerts">Notifications</NavLabel>
         {unreadMangaIds.length > 0 && (
-          <span className="absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-primary" />
+          <span className="absolute right-2.5 top-2.5 h-1.5 w-1.5 rounded-full bg-primary nav-sidebar:nav-labels:static nav-sidebar:nav-labels:ml-auto" />
         )}
+        <span className={NAV_TOOLTIP}>Notifications</span>
       </button>
 
       {open && (
         <div
           id="nav-notifications-panel"
           // On a phone two more items follow the bell: reach past them, or the left side is cut off.
-          className="absolute right-0 max-sm:-right-24 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
+          // In Sidebar mode the panel opens to the right of the rail, anchored near the bottom.
+          className="absolute right-0 max-sm:-right-24 top-[52px] nav-labels:top-[68px] nav-bottom-phone:top-auto nav-bottom-phone:bottom-[52px] nav-labels:nav-bottom-phone:bottom-[68px] nav-sidebar:right-auto nav-sidebar:left-[calc(100%+0.75rem)] nav-sidebar:top-auto nav-sidebar:bottom-0 w-72 overflow-hidden rounded-2xl border border-border/70 bg-popover/95 shadow-lg shadow-black/40 backdrop-blur-xl"
         >
           <div className="flex min-h-11 items-center justify-between gap-2 border-b border-border/60 pl-4 pr-2">
             <span className="text-sm font-semibold text-foreground">New chapters</span>

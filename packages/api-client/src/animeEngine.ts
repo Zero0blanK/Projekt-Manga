@@ -131,9 +131,13 @@ export const installAnimeEngineSolver = () =>
 export const uninstallAnimeEngineSolver = () =>
   request<AnimeEngineStatus>('/anime-engine/solver', { method: 'DELETE' });
 
-export const testAnimeEngineSolver = (input?: { provider?: ProMaSolverProvider; url?: string }) =>
+export const testAnimeEngineSolver = (
+  input?: { provider?: ProMaSolverProvider; url?: string },
+  signal?: AbortSignal,
+) =>
   request<ProMaSolverTestResult>('/anime-engine/solver/test', {
     method: 'POST',
     body: input ?? {},
+    signal,
     timeoutMs: 15_000,
   });

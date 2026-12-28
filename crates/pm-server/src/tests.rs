@@ -1030,6 +1030,18 @@ async fn batch_1a_migration_notifications_and_download_restore_contracts() {
     assert_eq!(res1["relinked"], 0);
     assert_eq!(res1["titles"].as_array().unwrap().len(), 1);
 
+    // Re-scanning after restore must mark the already-tracked title as `nothing-to-restore`
+    // (not a non-standard `"already"` status that would trigger the restore banner).
+    let rescanned = parity::scan_downloads_to_restore(&db_path, &dl_root, None);
+    let rescanned_anime = rescanned["titles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["title"] == "Anime Show")
+        .expect("rescanned anime entry");
+    assert_eq!(rescanned_anime["status"], "nothing-to-restore");
+    assert_eq!(rescanned_anime["chapters"]["alreadyInApp"], 1);
+
     // Point the DB row to a missing path and run restore again -> must relink (not duplicate).
     {
         let conn = db::open_db(&db_path).unwrap();
@@ -1411,4 +1423,446 @@ fn mark_unread_with_bare_payload_keeps_chapter_number_and_url() {
     assert_eq!(url, "/c/12.5");
     assert!(!read);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn library_and_details_expose_cover_cache_hash_and_immutable_cache_control() {
+    use crate::migrations;
+    let dir = temp_dir("cover-cache-hash");
+    let db_path = dir.join("pm.db");
+    let conn = db::open_db(&db_path).unwrap();
+    migrations::ensure_schema(&conn).unwrap();
+
+    let (m, _) = db::add_or_upsert_manga(
+        &conn,
+        &json!({
+            "source": "s1",
+            "slug": "cover-hero",
+            "title": "Cover Hero",
+            "thumbnail_url": "https://cdn.example/cover.png",
+            "in_library": true
+        }),
+    )
+    .unwrap();
+    let mid = m["id"].as_str().unwrap();
+
+    // Before caching, cache is null.
+    let (items, _) = db::list_library_mangas(&conn, None, None, 20, 0).unwrap();
+    assert!(items[0]["cache"].is_null());
+
+    // After inserting a cache row, both library list and details expose `cache.sha256_url`.
+    conn.execute(
+        "INSERT INTO caches (manga_id, thumbnail_url, sha256_url, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![mid, "/cache-assets/deadbeef.png", "deadbeef1234", db::now_iso()],
+    )
+    .unwrap();
+
+    let (items, _) = db::list_library_mangas(&conn, None, None, 20, 0).unwrap();
+    assert_eq!(items[0]["cache"]["sha256_url"], "deadbeef1234");
+    let details = db::get_manga_details_by_id(&conn, mid).unwrap().unwrap();
+    assert_eq!(details["cache"]["sha256_url"], "deadbeef1234");
+
+    // Versioned requests matching the cached hash get immutable browser caching.
+    assert_eq!(
+        crate::cover_cache_control(Some("deadbeef1234"), "deadbeef1234"),
+        "private, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        crate::cover_cache_control(Some("stale"), "deadbeef1234"),
+        "private, max-age=86400"
+    );
+    assert_eq!(
+        crate::cover_cache_control(None, "deadbeef1234"),
+        "private, max-age=86400"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn non_library_history_thumbnail_persists_across_restarts_and_inherits_url() {
+    use crate::migrations;
+    use crate::raster_image::{RasterImage, RasterKind};
+
+    let dir = temp_dir("history-cover-cache");
+    let db_path = dir.join("pm.db");
+    let conn = db::open_db(&db_path).unwrap();
+    migrations::ensure_schema(&conn).unwrap();
+
+    // First read of a non-library manga records its cover URL.
+    let first = db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-1",
+            "manga_slug": "solo-slug",
+            "source_manga_id": "42",
+            "source_chapter_key": "ch-1",
+            "title": "Solo Reader",
+            "thumbnail_url": "https://cdn.example/solo.png",
+            "pages_read": 3,
+            "time_read": 1000
+        }),
+    )
+    .unwrap();
+    assert_eq!(first["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(first["source_manga_id"], "42");
+
+    // Subsequent chapter write omitting thumbnail_url inherits it instead of blanking the cover.
+    let second = db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-1",
+            "manga_slug": "solo-slug",
+            "source_chapter_key": "ch-2",
+            "title": "Solo Reader",
+            "pages_read": 4,
+            "time_read": 500
+        }),
+    )
+    .unwrap();
+    assert_eq!(second["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(second["source_manga_id"], "42");
+
+    let rows = db::list_history(&conn, 10, 0).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["thumbnail_url"], "https://cdn.example/solo.png");
+    assert_eq!(rows[1]["thumbnail_url"], "https://cdn.example/solo.png");
+
+    // Disk cache stores the cover in thumbnails/history and serves it on next launch even
+    // when the upstream URL is unreachable.
+    let history_dir = dir.join("thumbnails").join("history");
+    let key = crate::history_thumbnail_key("suwayomi-1", "solo-slug");
+    assert!(crate::find_cached_history_thumbnail(&history_dir, &key, None).is_none());
+
+    let png_bytes: Vec<u8> = vec![0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    let img = RasterImage {
+        kind: RasterKind::Png,
+        bytes: png_bytes.clone(),
+    };
+    let written = crate::write_cached_history_thumbnail(&history_dir, &key, &img)
+        .await
+        .expect("write history cover");
+    assert!(written.is_file());
+
+    let found = crate::find_cached_history_thumbnail(&history_dir, &key, None)
+        .expect("cached history cover found on disk");
+    assert_eq!(found, written);
+
+    // Replacing with a different format removes the old extension file.
+    let jpg_bytes: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+    let img2 = RasterImage {
+        kind: RasterKind::Jpeg,
+        bytes: jpg_bytes.clone(),
+    };
+    let written2 = crate::write_cached_history_thumbnail(&history_dir, &key, &img2)
+        .await
+        .expect("replace history cover");
+    assert!(written2.is_file());
+    assert!(!written.exists());
+
+    // End-to-end HTTP test via bound loopback server: serves cached cover directly from disk
+    // across restarts without reaching out to the upstream source.
+    let cfg = crate::ServerConfig {
+        data_dir: dir.clone(),
+        db_path: db_path.clone(),
+        extensions_dir: dir.join("extensions"),
+        thumbnails_dir: dir.join("thumbnails"),
+        web_spa_dir: dir.join("spa"),
+        sandbox_bin: dir.join("sandbox"),
+    };
+    let (handle, fut) = crate::bind_server_with_handle(cfg, 0).await.unwrap();
+    let server_task = tokio::spawn(fut);
+    let url = format!(
+        "http://127.0.0.1:{}/api/cache/history-thumbnail/suwayomi-1/solo-slug",
+        handle.port
+    );
+    let resp = reqwest::Client::new()
+        .get(&url)
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        resp.headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/jpeg")
+    );
+    let body = resp.bytes().await.unwrap();
+    assert_eq!(&body[..], &jpg_bytes[..]);
+    server_task.abort();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn prepare_flaresolverr_home_cleans_stale_chromedriver_and_skips_home_fallback_dirs() {
+    let dir = temp_dir("flaresolverr-home-prep");
+    let anime_dir = dir.join("anime-engine");
+    let root = anime_dir.join("flaresolverr");
+    let stale_uc = root
+        .join("home")
+        .join("appdata")
+        .join("roaming")
+        .join("undetected_chromedriver");
+    std::fs::create_dir_all(&stale_uc).unwrap();
+    let stale_driver = stale_uc.join("chromedriver.exe");
+    std::fs::write(&stale_driver, b"stale").unwrap();
+    let mut perms = std::fs::metadata(&stale_driver).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&stale_driver, perms).unwrap();
+
+    // Old fallback home-* directory should be pruned on next launch and ignored by finder.
+    let old_fallback = root.join("home-old123");
+    std::fs::create_dir_all(&old_fallback).unwrap();
+    let fake_in_home = old_fallback.join(if cfg!(windows) {
+        "flaresolverr.exe"
+    } else {
+        "flaresolverr"
+    });
+    std::fs::write(&fake_in_home, b"not-a-release").unwrap();
+
+    let mgr = crate::solver::ProMaSolverManager::new(
+        dir.clone(),
+        anime_dir.clone(),
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    assert!(mgr.find_installed_flaresolverr().is_none());
+
+    let home = crate::solver::prepare_flaresolverr_home(&root);
+    assert_eq!(home, root.join("home"));
+    assert!(!stale_uc.exists());
+    assert!(!old_fallback.exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn extension_version_comparison_and_lifecycle_status_resolution() {
+    use crate::engines::{
+        compare_extension_versions, extension_has_update, resolve_extension_lifecycle_status,
+    };
+    use std::cmp::Ordering;
+
+    assert_eq!(compare_extension_versions("1.4.10", "1.4.2"), Ordering::Greater);
+    assert_eq!(compare_extension_versions("v1.4.0", "1.4"), Ordering::Equal);
+    assert_eq!(compare_extension_versions("1.3.9", "1.4.0"), Ordering::Less);
+
+    // Older repo version must not falsely trigger an update over a newer local install.
+    assert!(extension_has_update("1.4.2", "1.4.10", None, None));
+    assert!(!extension_has_update("1.4.10", "1.4.2", None, None));
+    assert!(!extension_has_update("1.4.0", "v1.4.0", None, None));
+    assert!(extension_has_update("1.4.0", "1.4.0", Some(10), Some(11)));
+    assert!(!extension_has_update("1.4.0", "1.5.0", Some(12), Some(11)));
+
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, true, false, false),
+        "orphaned"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, true, false, true, false),
+        "obsolete"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, false, false, true),
+        "incompatible"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, true, false, false, false),
+        "update"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(true, false, false, false, false),
+        "installed"
+    );
+    assert_eq!(
+        resolve_extension_lifecycle_status(false, false, false, false, false),
+        "available"
+    );
+}
+
+#[test]
+fn repository_name_extracts_author_only_and_normalizes_legacy_slugs() {
+    use crate::extensions::{normalize_repository_display_name, repository_name_from_url};
+
+    // Community and personal repos across common code hosts extract only the author/owner.
+    assert_eq!(
+        repository_name_from_url(
+            "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
+        ),
+        "Yuzono"
+    );
+    assert_eq!(
+        repository_name_from_url("https://github.com/alice/my-personal-extensions/raw/main/index.json"),
+        "Alice"
+    );
+    assert_eq!(
+        repository_name_from_url("https://gitlab.com/bob-dev/custom-ext/-/raw/main/index.min.json"),
+        "Bob-dev"
+    );
+    assert_eq!(
+        repository_name_from_url("https://codeberg.org/carol/extensions/raw/branch/main/index.json"),
+        "Carol"
+    );
+    assert_eq!(
+        repository_name_from_url("https://bitbucket.org/dave/sources/raw/HEAD/index.json"),
+        "Dave"
+    );
+    assert_eq!(
+        repository_name_from_url("https://cdn.jsdelivr.net/gh/eve/personal-repo@main/index.min.json"),
+        "Eve"
+    );
+    assert_eq!(
+        repository_name_from_url("https://frank.github.io/extensions/index.min.json"),
+        "Frank"
+    );
+    assert_eq!(
+        repository_name_from_url("https://grace.gitlab.io/repo/index.json"),
+        "Grace"
+    );
+    assert_eq!(
+        repository_name_from_url("https://www.extensions.example.org/index.json"),
+        "extensions.example.org"
+    );
+
+    // Legacy `owner/repo` DB names are normalized to the author name; real titles stay intact.
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("yuzono/anime-repo"),
+            "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
+        ),
+        "Yuzono"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("alice/personal-repo"),
+            "https://github.com/alice/personal-repo/raw/main/index.json"
+        ),
+        "Alice"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            None,
+            "https://codeberg.org/carol/my-repo/raw/branch/main/index.json"
+        ),
+        "Carol"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("My Custom Extensions"),
+            "https://extensions.example.org/index.json"
+        ),
+        "My Custom Extensions"
+    );
+}
+
+#[test]
+fn add_history_upserts_per_chapter_and_migration_deduplicates_legacy_rows() {
+    let dir = temp_dir("history-upsert");
+    let db_path = dir.join("test.db");
+    let conn = db::open_db(&db_path).expect("open db");
+    migrations::ensure_schema(&conn).expect("ensure schema");
+
+    // Repeated page turns in the same chapter (even without a pre-existing chapter row)
+    // must upsert a single history row and accumulate time_read.
+    for page in 1..=10 {
+        db::add_history(
+            &conn,
+            &json!({
+                "source": "suwayomi-123",
+                "manga_slug": "836",
+                "source_manga_id": "836",
+                "source_chapter_key": "758",
+                "title": "A Taste For Being Treated Roughly",
+                "pages_read": page,
+                "time_read": 1000
+            }),
+        )
+        .expect("add history page turn");
+    }
+    db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-123",
+            "manga_slug": "836",
+            "source_manga_id": "836",
+            "source_chapter_key": "760",
+            "title": "A Taste For Being Treated Roughly",
+            "pages_read": 3,
+            "time_read": 2500
+        }),
+    )
+    .expect("add history second chapter");
+
+    let listed = db::list_history(&conn, 50, 0).expect("list history");
+    assert_eq!(listed.len(), 2, "expected 1 history row per distinct chapter");
+    let ch758 = listed
+        .iter()
+        .find(|h| h["source_chapter_key"].as_str() == Some("758"))
+        .expect("ch 758");
+    assert_eq!(ch758["pages_read"].as_i64(), Some(10));
+    assert_eq!(ch758["time_read"].as_i64(), Some(10_000));
+
+    // Simulate legacy duplicate rows already in SQLite and verify migration collapses them.
+    let ch_id = ch758["chapter_id"].as_str().expect("chapter_id").to_string();
+    for i in 0..4 {
+        conn.execute(
+            "INSERT INTO histories (id, source, manga_slug, title, chapter_id, read_at, last_read, pages_read, time_read)
+             VALUES (?1, 'suwayomi-123', '836', 'A Taste For Being Treated Roughly', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?3, 500)",
+            rusqlite::params![format!("legacy-dup-{i}"), &ch_id, i + 1],
+        )
+        .expect("insert legacy dup");
+    }
+    let removed = migrations::deduplicate_history_rows(&conn).expect("dedup");
+    assert_eq!(removed, 4);
+    assert_eq!(
+        migrations::deduplicate_history_rows(&conn).expect("idempotent dedup"),
+        0
+    );
+
+    let after = db::list_history(&conn, 50, 0).expect("list after dedup");
+    assert_eq!(after.len(), 2);
+    let merged = after
+        .iter()
+        .find(|h| h["source_chapter_key"].as_str() == Some("758"))
+        .expect("merged ch 758");
+    assert_eq!(merged["time_read"].as_i64(), Some(12_000));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+#[ignore = "live test against locally installed FlareSolverr binary"]
+async fn live_managed_flaresolverr_cleans_orphans_and_starts() {
+    let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("apps")
+        .join("server")
+        .join("data");
+    let anime_dir = data_dir.join("anime-engine");
+    let mgr = crate::solver::ProMaSolverManager::new(
+        data_dir,
+        anime_dir,
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+    );
+    assert!(
+        mgr.find_installed_flaresolverr().is_some(),
+        "FlareSolverr must be installed in apps/server/data/anime-engine/flaresolverr"
+    );
+    let url = mgr
+        .ensure_managed_flaresolverr_running()
+        .await
+        .expect("FlareSolverr should clean orphaned processes and start cleanly");
+    println!("Managed FlareSolverr started at {url}");
+    let test_res = mgr
+        .test_connection(Some("flaresolverr"), None)
+        .await
+        .expect("FlareSolverr /health check should pass");
+    println!("test_connection result: {test_res}");
+    assert_eq!(test_res["ok"], true);
+    mgr.stop_managed_flaresolverr().await;
 }

@@ -334,36 +334,22 @@ function enginesSection(
 ): string {
   const rows: Array<Array<string | number | boolean | null>> = [];
   const logs: string[] = [];
-
-  if (mangaEngine) {
-    const version = mangaEngine.installed
-      ? `${mangaEngine.installed.server} (Java ${mangaEngine.installed.runtime})`
-      : 'not installed';
-    const bypass = mangaEngine.cloudflareBypass;
-    rows.push([
-      'Manga engine',
-      mangaEngine.state,
-      version,
-      bypass?.installed ? `bypass ${bypass.running ? 'running' : 'stopped'}` : 'built-in',
-      mangaEngine.error ?? bypass?.error ?? null,
-    ]);
-    if (
-      mangaEngine.state === 'error' &&
-      Array.isArray(mangaEngine.lastLines) &&
-      mangaEngine.lastLines.length > 0
-    ) {
-      logs.push('#### Manga engine error tail', codeBlock(scrubLogs(mangaEngine.lastLines)));
-    }
-  } else {
-    rows.push(['Manga engine', 'unavailable', null, null, null]);
-  }
+  const promaActive = Boolean(
+    animeEngine && (animeEngine.external || animeEngine.state !== 'not-installed'),
+  );
 
   if (animeEngine) {
+    const runtimeLabel =
+      animeEngine.runtime === 'rust-proma-engines'
+        ? 'Rust host'
+        : animeEngine.runtime
+          ? `Java ${animeEngine.runtime}`
+          : null;
     const version = animeEngine.version
-      ? `${animeEngine.version}${animeEngine.runtime ? ` (Java ${animeEngine.runtime})` : ''}`
+      ? `${animeEngine.version}${runtimeLabel ? ` (${runtimeLabel})` : ''}`
       : 'not installed';
     rows.push([
-      'Anime engine',
+      'ProMa-Engines (Manga + Anime)',
       animeEngine.external ? 'external' : animeEngine.state,
       version,
       animeEngine.external ? 'external' : 'built-in',
@@ -374,10 +360,35 @@ function enginesSection(
       Array.isArray(animeEngine.lastLines) &&
       animeEngine.lastLines.length > 0
     ) {
-      logs.push('#### Anime engine error tail', codeBlock(scrubLogs(animeEngine.lastLines)));
+      logs.push('#### ProMa-Engines error tail', codeBlock(scrubLogs(animeEngine.lastLines)));
     }
   } else {
-    rows.push(['Anime engine', 'unavailable', null, null, null]);
+    rows.push(['ProMa-Engines (Manga + Anime)', 'unavailable', null, null, null]);
+  }
+
+  if (mangaEngine) {
+    const version = mangaEngine.installed
+      ? `${mangaEngine.installed.server} (Java ${mangaEngine.installed.runtime})`
+      : promaActive
+        ? 'not installed (handled by ProMa-Engines)'
+        : 'not installed';
+    const bypass = mangaEngine.cloudflareBypass;
+    rows.push([
+      'Legacy Suwayomi',
+      mangaEngine.state,
+      version,
+      bypass?.installed ? `bypass ${bypass.running ? 'running' : 'stopped'}` : 'built-in',
+      mangaEngine.error ?? bypass?.error ?? null,
+    ]);
+    if (
+      mangaEngine.state === 'error' &&
+      Array.isArray(mangaEngine.lastLines) &&
+      mangaEngine.lastLines.length > 0
+    ) {
+      logs.push('#### Legacy Suwayomi error tail', codeBlock(scrubLogs(mangaEngine.lastLines)));
+    }
+  } else {
+    rows.push(['Legacy Suwayomi', 'unavailable', null, null, null]);
   }
 
   const summary = table(['Engine', 'State', 'Version', 'Mode', 'Last error'], rows);

@@ -1148,3 +1148,56 @@ describe("MyAnimeList score conversion (0-10 native scale <-> this app's 0-100 s
     expect(patchBody.get('score')).toBe('7');
   });
 });
+
+describe('AniList progressive search fallbacks', () => {
+  it('falls back to cleaned and shortened queries when AniList returns empty for a long noisy title', async () => {
+    const { buildAniListSearchQueries } =
+      await import('../src/services/trackers/anilist.tracker.js');
+    const queries = buildAniListSearchQueries(
+      '[Official] I Was Reincarnated as the 7th Prince (Colored): Perfecting My Magical Ability',
+    );
+    expect(queries[0]).toContain('[Official]');
+    expect(queries).toContain(
+      'I Was Reincarnated as the 7th Prince : Perfecting My Magical Ability',
+    );
+    expect(queries).toContain('I Was Reincarnated as the 7th Prince');
+    expect(queries).toContain('I Was Reincarnated');
+
+    prismaMock.tracker_account.findUnique.mockResolvedValueOnce({
+      user_id: 'user-1',
+      tracker: 'ANILIST',
+      access_token: encryptToken('tok'),
+      expires_at: null,
+    });
+    vi.mocked(axios.post)
+      .mockResolvedValueOnce({ data: { data: { Page: { media: [] } } } })
+      .mockResolvedValueOnce({
+        data: {
+          data: {
+            Page: {
+              media: [
+                {
+                  id: 120980,
+                  title: { romaji: 'Tensei Shitara Dainana Ouji', english: 'The 7th Prince' },
+                  coverImage: { medium: null },
+                  format: 'MANGA',
+                  status: 'RELEASING',
+                  chapters: 200,
+                },
+              ],
+            },
+          },
+        },
+      });
+
+    const results = await trackerService.searchMedia(
+      'user-1',
+      'ANILIST',
+      'The 7th Prince (Official Colored)',
+      'manga',
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0].tracker_media_id).toBe('120980');
+    expect(vi.mocked(axios.post)).toHaveBeenCalledTimes(2);
+  });
+});

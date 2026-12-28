@@ -4,8 +4,18 @@ import type {
   InstallExtensionBody,
   ExtensionListingEntry,
 } from '@projekt-manga/schemas';
-import type { ExtensionRepository, InstalledExtension } from '@projekt-manga/types';
-export type { ExtensionRepository, InstalledExtension } from '@projekt-manga/types';
+import type {
+  ExtensionLifecycleStatus,
+  ExtensionRepository,
+  ExtensionSubSourceInfo,
+  InstalledExtension,
+} from '@projekt-manga/types';
+export type {
+  ExtensionLifecycleStatus,
+  ExtensionRepository,
+  ExtensionSubSourceInfo,
+  InstalledExtension,
+} from '@projekt-manga/types';
 
 /** Stays here: its listing entries are defined by the schema that validates them. */
 export interface ExtensionRepositoryWithListing extends ExtensionRepository {
@@ -50,7 +60,7 @@ export const buildInstalledExtensionIconUrl = (id: string) =>
 export const deleteInstalledExtension = (id: string) =>
   request<null>(`/extensions/installed/${encodeURIComponent(id)}`, { method: 'DELETE' });
 
-/** One package an Aniyomi repository offers (server: services/animeEngine/extensions.service.ts). */
+/** One package an anime extension repository offers, or an installed package retained when orphaned. */
 export interface AvailableAnimeExtension {
   repository_id: string;
   pkg: string;
@@ -62,6 +72,21 @@ export interface AvailableAnimeExtension {
   /** The icon the repository publishes for it. */
   icon_url: string;
   repository_name: string;
+  /** Repository index URL, when known, for extracting the author handle. */
+  repository_url?: string | null;
+  /** Latest version offered by an active repository, when available. */
+  available_version?: string | null;
+  has_update?: boolean;
+  status?: ExtensionLifecycleStatus;
+  orphaned?: boolean;
+  obsolete?: boolean;
+  repo_offline?: boolean;
+  incompatible?: boolean;
+  unverified?: boolean;
+  source_count?: number;
+  sources?: ExtensionSubSourceInfo[];
+  installed_repo?: string | null;
+  duplicate_repos?: string[];
 }
 
 /** What the Aniyomi repositories offer; `engine` is false while no anime engine is set up. */

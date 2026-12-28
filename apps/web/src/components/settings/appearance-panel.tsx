@@ -296,16 +296,19 @@ export function AppearancePanel() {
         </Field>
       </Panel>
 
-      <Panel title="Navigation bar" subtitle="The bar at the top of every page">
-        <Field label="Labels" hint="Names under the icons">
-          <Toggle settingKey="navLabels" />
-        </Field>
-        <Field label="Position on phones" hint="Bottom is easier to reach with a thumb">
+      <Panel title="Navigation bar" subtitle="Where the navigation bar sits">
+        <Field
+          label="Position"
+          hint="Top is default. Sidebar docks a left rail on larger screens; Bottom moves the bar to the bottom on phones"
+        >
           <Select
             settingKey="navPosition"
             options={[...NAV_POSITIONS]}
             defaultValue={NAV_POSITIONS[0]}
           />
+        </Field>
+        <Field label="Labels" hint="Names under icons on top, or beside icons in the sidebar">
+          <Toggle settingKey="navLabels" />
         </Field>
       </Panel>
 

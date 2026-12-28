@@ -172,10 +172,13 @@ function useOAuthRedirectToast(onHandled: () => void) {
     const read = () => {
       const hash = window.location.hash;
       const queryIndex = hash.indexOf('?');
-      if (queryIndex === -1) return;
-      const params = new URLSearchParams(hash.slice(queryIndex + 1));
-      const connected = params.get('tracker_connected');
-      const error = params.get('tracker_error');
+      const hashParams = queryIndex !== -1 ? new URLSearchParams(hash.slice(queryIndex + 1)) : null;
+      const searchParams = window.location.search
+        ? new URLSearchParams(window.location.search)
+        : null;
+      const connected =
+        hashParams?.get('tracker_connected') ?? searchParams?.get('tracker_connected');
+      const error = hashParams?.get('tracker_error') ?? searchParams?.get('tracker_error');
       if (!connected && !error) return;
 
       if (connected) {
@@ -188,7 +191,15 @@ function useOAuthRedirectToast(onHandled: () => void) {
       }
       handled.current();
 
-      window.history.replaceState(null, '', hash.slice(0, queryIndex));
+      if (queryIndex !== -1) {
+        window.history.replaceState(null, '', hash.slice(0, queryIndex));
+      } else if (searchParams) {
+        searchParams.delete('tracker_connected');
+        searchParams.delete('tracker_error');
+        const rest = searchParams.toString();
+        const nextUrl = `${window.location.pathname}${rest ? `?${rest}` : ''}${hash}`;
+        window.history.replaceState(null, '', nextUrl);
+      }
     };
     read();
     window.addEventListener('hashchange', read);
@@ -248,9 +259,18 @@ export function TrackersPanel() {
     }
     setBusy(tracker);
     getTrackerAuthorizeUrl(tracker)
-      .then(({ url }) => {
+      .then(async ({ url }) => {
         const target = websiteUrl(url);
         if (!target) throw new Error('The tracker sent an address that cannot be opened.');
+        const desktopTrackers = (
+          window as unknown as {
+            desktop?: { trackers?: { openAuthorize?: (u: string) => Promise<unknown> } };
+          }
+        ).desktop?.trackers;
+        if (typeof desktopTrackers?.openAuthorize === 'function') {
+          await desktopTrackers.openAuthorize(target);
+          return;
+        }
         window.location.href = target;
       })
       .catch((error) => {

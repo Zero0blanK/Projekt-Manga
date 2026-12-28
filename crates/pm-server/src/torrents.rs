@@ -570,18 +570,18 @@ fn stream_hmac_key() -> &'static [u8; 32] {
     static KEY: OnceLock<[u8; 32]> = OnceLock::new();
     KEY.get_or_init(|| {
         let mut buf = [0u8; 32];
-        rand::RngCore::fill_bytes(&mut rand::rng(), &mut buf);
+        rand::Rng::fill_bytes(&mut rand::rng(), &mut buf);
         buf
     })
 }
 
 pub fn sign_stream_token(hash: &str, index: u32) -> String {
     use base64::Engine;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let exp = chrono::Utc::now().timestamp() + 8 * 3600;
     let payload = format!("{}:{}:{exp}", hash.to_ascii_lowercase(), index);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(stream_hmac_key()).expect("hmac key");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(stream_hmac_key()).expect("hmac key");
     mac.update(payload.as_bytes());
     let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
     format!("{exp}.{sig}")
@@ -589,7 +589,7 @@ pub fn sign_stream_token(hash: &str, index: u32) -> String {
 
 pub fn verify_stream_token(hash: &str, index: u32, token: &str) -> bool {
     use base64::Engine;
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     let Some((exp_str, sig_b64)) = token.split_once('.') else {
         return false;
@@ -601,7 +601,7 @@ pub fn verify_stream_token(hash: &str, index: u32, token: &str) -> bool {
         return false;
     }
     let payload = format!("{}:{}:{exp}", hash.to_ascii_lowercase(), index);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(stream_hmac_key()).expect("hmac key");
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(stream_hmac_key()).expect("hmac key");
     mac.update(payload.as_bytes());
     let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
     crypto::constant_time_eq(expected.as_bytes(), sig_b64.as_bytes())

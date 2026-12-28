@@ -294,4 +294,53 @@ describe('buildDiagnosticReport', () => {
     expect(report).toContain('INFO server boot');
     expect(report).toContain('Uptime: 12s');
   });
+
+  it('labels ProMa-Engines as unified Manga + Anime when running without legacy Suwayomi', async () => {
+    getAnimeEngine.mockResolvedValue({
+      state: 'running',
+      supported: true,
+      external: false,
+      version: 'v0.4.1',
+      runtime: 'rust-proma-engines',
+      update: null,
+      download: null,
+      error: null,
+      lastLines: [],
+      diskBytes: 0,
+      startWithServer: true,
+      autoUpdate: true,
+      repository: 'Zero0blanK/ProMa-Engines',
+      licenses: [],
+    });
+    getExtensionEngine.mockResolvedValue({
+      state: 'not-installed',
+      supported: true,
+      installed: null,
+      download: null,
+      update: null,
+      error: null,
+      lastLines: [],
+      diskBytes: 0,
+      memoryMb: 512,
+      startWithServer: true,
+      autoUpdate: true,
+      licenses: [],
+      cloudflareBypass: {
+        supported: false,
+        installed: null,
+        enabled: false,
+        autoUpdate: null,
+        running: false,
+        error: null,
+        downloadBytes: null,
+        license: { name: 'FlareSolverr', license: 'MIT', url: 'https://example.com' },
+      },
+    });
+
+    const report = await buildDiagnosticReport();
+
+    expect(report).toContain('ProMa-Engines (Manga + Anime)');
+    expect(report).toContain('v0.4.1 (Rust host)');
+    expect(report).toContain('not installed (handled by ProMa-Engines)');
+  });
 });

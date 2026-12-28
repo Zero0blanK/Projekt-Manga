@@ -80,6 +80,34 @@ export function getBrowserFallbackTimeoutMs(): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : 30000;
 }
 
+/** Time budget for resolving one browser challenge (explicit DOM/token verification). */
+export function getChallengeResolutionTimeoutMs(): number {
+  const envValue = process.env.EXT_CHALLENGE_RESOLUTION_TIMEOUT_MS;
+  const parsed = envValue ? Number.parseInt(envValue.trim(), 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 500 ? parsed : 12000;
+}
+
+/** Maximum browser navigation attempts for one fetch (bounded retries). */
+export function getChallengeMaxAttempts(): number {
+  const envValue = process.env.EXT_CHALLENGE_MAX_ATTEMPTS;
+  const parsed = envValue ? Number.parseInt(envValue.trim(), 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, 5) : 3;
+}
+
+/** Idle time before a pooled browser context is closed to bound memory usage. */
+export function getBrowserContextIdleTimeoutMs(): number {
+  const envValue = process.env.EXT_BROWSER_CONTEXT_IDLE_TIMEOUT_MS;
+  const parsed = envValue ? Number.parseInt(envValue.trim(), 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 5000 ? parsed : 5 * 60 * 1000;
+}
+
+/** Upper bound on live browser contexts kept across requests. */
+export function getMaxPooledContexts(): number {
+  const envValue = process.env.EXT_MAX_POOLED_CONTEXTS;
+  const parsed = envValue ? Number.parseInt(envValue.trim(), 10) : Number.NaN;
+  return Number.isFinite(parsed) && parsed >= 1 ? parsed : 8;
+}
+
 /** Consecutive failures before a source's circuit breaker opens. */
 export function getBreakerFailureThreshold(): number {
   const envValue = process.env.EXT_BREAKER_FAILURE_THRESHOLD;

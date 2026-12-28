@@ -12,6 +12,8 @@ type EnqueueOptions = {
   force?: boolean;
   /** The title's source, so the fetch sends that source's image headers and session. */
   sourceId?: string;
+  /** The title's slug, so a dead/expired stored URL can be refreshed from the source. */
+  slug?: string;
 };
 
 /**

@@ -132,6 +132,7 @@ export function LibraryListRow({
       <div className="flex min-w-0 flex-1 items-center gap-4">
         <Cover
           sourceId={manga.source}
+          mangaId={manga.id}
           src={manga.thumbnailUrl}
           alt={manga.title}
           className="h-16 w-11 shrink-0"

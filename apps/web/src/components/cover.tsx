@@ -1,6 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { triggerCacheSync } from '@projekt-manga/api-client';
 import { ImageOff } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { coverAtWidth, coverWidthFor } from '@/lib/cover-url';
@@ -50,12 +51,104 @@ function forgetCover(src: string) {
   if (seen().delete(src)) saveSeenSoon();
 }
 
+const REFRESHED_COVERS_LIMIT = 500;
+const refreshedLibraryCovers = new Set<string>();
+const pendingLibraryRefreshes = new Map<string, Promise<string | null>>();
+
+function isOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function cachedThumbnailMangaId(url: string): string | null {
+  try {
+    const pathname = new URL(url, 'http://localhost').pathname;
+    const marker = '/api/cache/thumbnail/';
+    const idx = pathname.indexOf(marker);
+    if (idx === -1) return null;
+    const raw = pathname.slice(idx + marker.length).split('/')[0];
+    if (!raw) return null;
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+function withVersionParam(baseUrl: string, version: string): string {
+  try {
+    const isAbsolute = /^https?:\/\//i.test(baseUrl);
+    const parsed = new URL(baseUrl, 'http://localhost');
+    parsed.searchParams.set('v', version);
+    parsed.searchParams.delete('_pm_retry');
+    return isAbsolute ? parsed.toString() : `${parsed.pathname}${parsed.search}`;
+  } catch {
+    return `${baseUrl}${baseUrl.includes('?') ? '&' : '?'}v=${encodeURIComponent(version)}`;
+  }
+}
+
+function refreshLibraryCoverOnce(mangaId: string): Promise<string | null> | null {
+  if (refreshedLibraryCovers.has(mangaId)) return null;
+  refreshedLibraryCovers.add(mangaId);
+  while (refreshedLibraryCovers.size > REFRESHED_COVERS_LIMIT) {
+    refreshedLibraryCovers.delete(refreshedLibraryCovers.values().next().value!);
+  }
+  const promise = triggerCacheSync(mangaId)
+    .then((res) => {
+      if (res?.sha256) return res.sha256;
+      if (res?.updated || res?.cached) return `refreshed-${Date.now()}`;
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => {
+      pendingLibraryRefreshes.delete(mangaId);
+    });
+  pendingLibraryRefreshes.set(mangaId, promise);
+  return promise;
+}
+
 export function forgetSeenCoversForTests() {
   seenCovers = null;
   if (saveSeenTimer) clearTimeout(saveSeenTimer);
   saveSeenTimer = null;
+  refreshedLibraryCovers.clear();
+  pendingLibraryRefreshes.clear();
 }
 const recoveryListeners = new Map<string, Set<() => void>>();
+
+// Single shared IntersectionObserver for all Cover instances (re-created only if the global
+// IntersectionObserver constructor changes, e.g. under test mocks).
+type NearCallback = (width: number) => void;
+let sharedObserver: IntersectionObserver | null = null;
+let sharedObserverCtor: typeof IntersectionObserver | null = null;
+const nearCallbacks = new WeakMap<Element, NearCallback>();
+
+function observeCoverNear(element: Element, onNear: NearCallback): () => void {
+  if (typeof IntersectionObserver === 'undefined') {
+    onNear(200);
+    return () => {};
+  }
+  if (!sharedObserver || sharedObserverCtor !== IntersectionObserver) {
+    sharedObserver?.disconnect();
+    sharedObserverCtor = IntersectionObserver;
+    sharedObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const cb = nearCallbacks.get(entry.target);
+          nearCallbacks.delete(entry.target);
+          sharedObserver?.unobserve(entry.target);
+          cb?.(Math.round(entry.boundingClientRect?.width || 200));
+        }
+      },
+      { rootMargin: '400px' },
+    );
+  }
+  nearCallbacks.set(element, onNear);
+  sharedObserver.observe(element);
+  return () => {
+    nearCallbacks.delete(element);
+    sharedObserver?.unobserve(element);
+  };
+}
 
 function recoveryGroup(src: string): string | null {
   try {
@@ -77,7 +170,11 @@ function sizedForBox(src: string, cssWidth: number): string {
 
 function isLocalCachedThumbnail(url: string): boolean {
   try {
-    return new URL(url, 'http://localhost').pathname.includes('/api/cache/thumbnail/');
+    const pathname = new URL(url, 'http://localhost').pathname;
+    return (
+      pathname.includes('/api/cache/thumbnail/') ||
+      pathname.includes('/api/cache/history-thumbnail/')
+    );
   } catch {
     return false;
   }
@@ -90,7 +187,7 @@ function retryStagger(src: string): number {
 }
 
 /** Mihon-style cover image with direct streaming decode, smooth crossfade, retry backoff, and NSFW blur. */
-export function Cover({
+export const Cover = memo(function Cover({
   src,
   placeholderSrc,
   alt = '',
@@ -117,10 +214,13 @@ export function Cover({
   const attempts = useRef(0);
   const hadError = useRef(false);
   const recoveryUsed = useRef(false);
+  const [waitingForOnline, setWaitingForOnline] = useState(false);
+  const mountedRef = useRef(true);
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const [near, setNear] = useState(priority);
+  const [boxWidth, setBoxWidth] = useState(200);
   const [instant, setInstant] = useState(false);
   // Keeps the last successfully painted URL visible underneath when the same title's `src` upgrades in place.
   const titleKey = `${sourceId ?? ''}:${mangaId ?? ''}`;
@@ -128,6 +228,13 @@ export function Cover({
   const [suppressRevealForSrc, setSuppressRevealForSrc] = useState(false);
   const lastPaintedUrl = useRef<string | null>(null);
   const lastPaintedTitle = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const retry = useCallback(
     (delay: number, resetAttempts = false) => {
@@ -155,6 +262,7 @@ export function Cover({
     attempts.current = 0;
     hadError.current = false;
     recoveryUsed.current = false;
+    setWaitingForOnline(false);
     setFailed(false);
     setLoaded(false);
     const sameTitle = Boolean(src) && lastPaintedTitle.current === titleKey;
@@ -197,25 +305,17 @@ export function Cover({
   useEffect(() => {
     if (near) return;
     const element = box.current;
-    if (!element || typeof IntersectionObserver === 'undefined') {
+    if (!element) {
       setNear(true);
       return;
     }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          setNear(true);
-          observer.disconnect();
-        }
-      },
-      { rootMargin: '400px' },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
+    return observeCoverNear(element, (measuredWidth) => {
+      if (measuredWidth > 0) setBoxWidth(measuredWidth);
+      setNear(true);
+    });
   }, [near]);
 
-  const downloadUrl =
-    current && near && !failed ? sizedForBox(current, box.current?.clientWidth || 200) : null;
+  const downloadUrl = current && near && !failed ? sizedForBox(current, boxWidth) : null;
 
   const handleLoad = () => {
     if (!src) return;
@@ -239,11 +339,66 @@ export function Cover({
     }
   };
 
+  useEffect(() => {
+    if (!waitingForOnline || !src || typeof window === 'undefined') return;
+    const onOnline = () => {
+      setWaitingForOnline(false);
+      attempts.current = 0;
+      setFailed(false);
+      setLoaded(false);
+      setImageSrc({ base: src, value: src });
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [waitingForOnline, src]);
+
   const handleError = () => {
     if (!src) return;
     hadError.current = true;
     setLoaded(false);
     forgetCover(src);
+
+    // Offline: stop immediately and show fallback without cache-busting retries or sync calls.
+    // Once the device reconnects, the `online` listener above retries cleanly once.
+    if (isOffline()) {
+      if (retryTimer.current) clearTimeout(retryTimer.current);
+      retryTimer.current = null;
+      lastPaintedUrl.current = null;
+      lastPaintedTitle.current = null;
+      setRetainedUrl(null);
+      setWaitingForOnline(true);
+      setFailed(true);
+      return;
+    }
+
+    // Online library cover failure: ask the server once to refresh a broken/expired cover
+    // from the source and persist it to disk so future opens (including offline) work.
+    const cachedId = cachedThumbnailMangaId(src);
+    const libraryMangaId = cachedId ? (mangaId ?? cachedId) : null;
+    if (libraryMangaId) {
+      const refreshPromise = refreshLibraryCoverOnce(libraryMangaId);
+      if (refreshPromise) {
+        const failedSrc = src;
+        void refreshPromise.then((newVersion) => {
+          if (!mountedRef.current) return;
+          if (newVersion) {
+            attempts.current = 0;
+            setFailed(false);
+            setLoaded(false);
+            setImageSrc({ base: failedSrc, value: withVersionParam(failedSrc, newVersion) });
+          } else if (attempts.current >= retryDelays.length) {
+            lastPaintedUrl.current = null;
+            lastPaintedTitle.current = null;
+            setRetainedUrl(null);
+            setFailed(true);
+          } else if (!retryTimer.current) {
+            retry(retryDelays[attempts.current] + retryStagger(failedSrc));
+          }
+        });
+        return;
+      }
+    }
+
     if (attempts.current >= retryDelays.length) {
       lastPaintedUrl.current = null;
       lastPaintedTitle.current = null;
@@ -330,4 +485,4 @@ export function Cover({
       )}
     </div>
   );
-}
+});

@@ -43,8 +43,9 @@ function ownerFromUrl(text: string | null | undefined): string | null {
     return null;
   }
   const host = url.hostname.toLowerCase();
+  const segments = url.pathname.split('/').filter(Boolean);
   if (OWNER_PATH_HOSTS.has(host)) {
-    const owner = url.pathname.split('/').find(Boolean);
+    const owner = segments[0];
     if (!owner) return null;
     try {
       return decodeURIComponent(owner);
@@ -52,9 +53,25 @@ function ownerFromUrl(text: string | null | undefined): string | null {
       return owner;
     }
   }
-  // GitHub Pages: <owner>.github.io
-  const pages = host.match(/^([^.]+)\.github\.io$/);
+  // jsDelivr GitHub mirror: cdn.jsdelivr.net/gh/<owner>/<repo>@...
+  if (host === 'cdn.jsdelivr.net' && segments[0]?.toLowerCase() === 'gh' && segments[1]) {
+    try {
+      return decodeURIComponent(segments[1]);
+    } catch {
+      return segments[1];
+    }
+  }
+  // GitHub / GitLab Pages: <owner>.github.io or <owner>.gitlab.io
+  const pages = host.match(/^([^.]+)\.(?:github|gitlab)\.io$/);
   return pages ? pages[1] : null;
+}
+
+/** Extracts `<owner>` from a legacy `owner/repo` slug stored before author-only naming. */
+function ownerFromSlugName(name: string | null | undefined): string | null {
+  const trimmed = name?.trim();
+  if (!trimmed || /\s/.test(trimmed) || /^https?:\/\//i.test(trimmed)) return null;
+  const parts = trimmed.split('/').filter(Boolean);
+  return parts.length === 2 ? parts[0] : null;
 }
 
 /** Who publishes a repository's sources: the owning account on a known code host (from the
@@ -82,6 +99,9 @@ export function repositoryAuthor(repository: {
   website?: string | null;
   name?: string | null;
 }): string {
-  const owner = ownerFromUrl(repository.url) ?? ownerFromUrl(repository.website);
+  const owner =
+    ownerFromUrl(repository.url) ??
+    ownerFromUrl(repository.website) ??
+    ownerFromSlugName(repository.name);
   return owner ? `@${owner}` : repository.name || repository.url;
 }

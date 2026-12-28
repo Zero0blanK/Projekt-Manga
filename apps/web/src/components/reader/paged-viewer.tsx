@@ -348,7 +348,7 @@ export function PagedViewer({
         : 'h-[calc(85vh-3rem)]';
 
   return (
-    <div className="relative flex flex-1 items-center justify-center overflow-hidden">
+    <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden">
       {tapActions && <TapZonesHint tapActions={tapActions} rtl={rtl} layout={zoneLayout} />}
       {pagePanels.length > 0 && (
         <span

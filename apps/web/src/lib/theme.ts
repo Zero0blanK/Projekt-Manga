@@ -256,7 +256,7 @@ export const CORNER_STYLES = ['Style default', 'No corners', 'Sharp', 'Round'] a
 export const HEADING_FONTS = ['Style default', 'Serif', 'Sans'] as const;
 export const BODY_FONTS = ['Style default', 'Inter', 'Atkinson Hyperlegible'] as const;
 export const ACCENT_USES = ['Everywhere', 'Hover only'] as const;
-export const NAV_POSITIONS = ['Top', 'Bottom'] as const;
+export const NAV_POSITIONS = ['Top', 'Sidebar', 'Bottom'] as const;
 
 function attributeValue(options: readonly string[], value: unknown): string | null {
   const index = options.indexOf(String(value));

@@ -532,15 +532,11 @@ export function ChromeFields() {
       <Field label="Show page number" hint="A small counter in the corner while reading">
         <Toggle settingKey="showPageNumber" defaultOn />
       </Field>
-      <Field label="Immersive mode" hint="Hide the header and progress bar while reading">
-        <Toggle settingKey="immersiveMode" defaultOn />
-      </Field>
       <Field
-        label="Hide controls when scrolling down"
-        hint="Hide them as soon as you scroll down. In long strip they come back when you point at the top or bottom edge"
-        nested
+        label="Immersive mode"
+        hint="Auto-hide the header and progress bar while reading and when scrolling down. Point at the top or bottom edge to bring them back"
       >
-        <Toggle settingKey="readerHideChromeOnScroll" defaultOn />
+        <Toggle settingKey="immersiveMode" defaultOn />
       </Field>
       <Field label="Keep screen awake" hint="Keep the screen on while reading">
         <Toggle settingKey="keepScreenAwake" />
