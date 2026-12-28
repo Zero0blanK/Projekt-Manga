@@ -79,7 +79,10 @@ function ObserverStub() {
 }
 
 type StripProps = {
+  startChapter?: number;
   startPage?: number;
+  autoAdvance?: boolean;
+  getNextChapter?: (chapter: number) => number | null;
   fetchPages?: (chapter: number) => Promise<string[]>;
   onPositionChange?: (chapter: number, page: number, total: number) => void;
   onScrollDirection?: (direction: 'up' | 'down') => void;
@@ -448,5 +451,149 @@ describe('smooth scrolling (Lenis)', () => {
     instance.isScrolling = 'smooth';
     driver.advance(200);
     expect(instance.scrollTo).not.toHaveBeenCalled();
+  });
+});
+
+describe('seamless chapter loading and scroll stability', () => {
+  it('disables CSS scroll anchoring so newly loaded chapters cannot yank scrollTop to the bottom', async () => {
+    const { strip } = await renderStrip();
+    expect(strip.className).toContain('[overflow-anchor:none]');
+  });
+
+  it('appends at most one chapter ahead and refuses to skip chapters while the next chapter is loading or unread', async () => {
+    const observerCallbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+    const observedRoots: Array<Element | Document | null | undefined> = [];
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        callback: (entries: Array<{ isIntersecting: boolean }>) => void;
+        constructor(
+          cb: (entries: Array<{ isIntersecting: boolean }>) => void,
+          options?: IntersectionObserverInit,
+        ) {
+          this.callback = cb;
+          observerCallbacks.push(cb);
+          observedRoots.push(options?.root);
+        }
+        observe() {
+          // Simulate a sentinel that is continuously intersecting the scroll viewport.
+          this.callback([{ isIntersecting: true }]);
+        }
+        disconnect() {}
+      },
+    );
+
+    let resolveCh2!: (urls: string[]) => void;
+    const ch2Pending = new Promise<string[]>((resolve) => {
+      resolveCh2 = resolve;
+    });
+    const fetchPages = vi.fn((ch: number) => {
+      if (ch === 1) return Promise.resolve(['1a.png', '1b.png']);
+      if (ch === 2) return ch2Pending;
+      return Promise.resolve([`${ch}a.png`, `${ch}b.png`]);
+    });
+
+    const { strip, container } = await renderStrip({
+      autoAdvance: true,
+      getNextChapter: (ch) => (ch < 5 ? ch + 1 : null),
+      fetchPages,
+    });
+
+    // Observer is rooted to the scroll container itself.
+    expect(observedRoots[0]).toBe(strip);
+    // Chapter 1 loaded -> Chapter 2 appended and currently loading (compact spinner, no phantom pages).
+    expect(fetchPages).toHaveBeenCalledWith(1);
+    expect(fetchPages).toHaveBeenCalledWith(2);
+    expect(fetchPages).not.toHaveBeenCalledWith(3);
+    expect(container.querySelector('[data-key="2:1"]')).toBeNull();
+
+    // Even once Chapter 2 finishes loading, Chapter 3 must NOT be chain-appended while the
+    // reader is still on Chapter 1.
+    await act(async () => {
+      resolveCh2(['2a.png', '2b.png']);
+      await Promise.resolve();
+    });
+    expect(container.querySelector('[data-key="2:1"]')).toBeTruthy();
+    expect(fetchPages).not.toHaveBeenCalledWith(3);
+  });
+
+  it('never jumps scroll position when the parent echoes back a position the strip just reported', async () => {
+    const driver = frameDriver();
+    const onPositionChange = vi.fn();
+    const { strip, container, rerender } = await renderStrip({
+      startChapter: 1,
+      startPage: 1,
+      onPositionChange,
+    });
+
+    const page1 = container.querySelector('[data-key="1:1"]') as HTMLElement;
+    const page2 = container.querySelector('[data-key="1:2"]') as HTMLElement;
+    const page3 = container.querySelector('[data-key="1:3"]') as HTMLElement;
+    vi.spyOn(strip, 'getBoundingClientRect').mockReturnValue({
+      top: 0,
+      bottom: 800,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(strip, 'clientHeight', { value: 800 });
+    vi.spyOn(page1, 'getBoundingClientRect').mockReturnValue({
+      top: -900,
+      bottom: -100,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 800,
+      x: 0,
+      y: -900,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(page2, 'getBoundingClientRect').mockReturnValue({
+      top: -100,
+      bottom: 700,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 800,
+      x: 0,
+      y: -100,
+      toJSON: () => ({}),
+    });
+    vi.spyOn(page3, 'getBoundingClientRect').mockReturnValue({
+      top: 700,
+      bottom: 1500,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 800,
+      x: 0,
+      y: 700,
+      toJSON: () => ({}),
+    });
+
+    vi.mocked(Element.prototype.scrollIntoView).mockClear();
+    fireEvent.scroll(strip);
+    driver.advance(16);
+    expect(onPositionChange).toHaveBeenCalledWith(1, 2, 3);
+
+    // Even if page 2 subsequently scrolls out of view before React commits the parent's state,
+    // echoing startPage={2} back must not call scrollIntoView.
+    vi.spyOn(page2, 'getBoundingClientRect').mockReturnValue({
+      top: -1200,
+      bottom: -400,
+      left: 0,
+      right: 600,
+      width: 600,
+      height: 800,
+      x: 0,
+      y: -1200,
+      toJSON: () => ({}),
+    });
+    rerender(stripElement({ startChapter: 1, startPage: 2, onPositionChange }));
+    expect(Element.prototype.scrollIntoView).not.toHaveBeenCalled();
   });
 });

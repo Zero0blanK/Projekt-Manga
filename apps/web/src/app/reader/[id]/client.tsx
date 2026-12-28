@@ -469,6 +469,7 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
     if (!record) return;
     if (record.id !== currentRecord?.id) {
       setChapter(record.chapter_number);
+      appliedAddress.current = `${record.chapter_number}:${record.id}:${streamPage}`;
       router.replace(
         `/reader/${manga.id}?ch=${record.chapter_number}&page=${streamPage}&chapterId=${encodeURIComponent(record.id)}`,
       );
@@ -480,7 +481,8 @@ export function ReaderPageClient({ manga }: { manga: Manga }) {
   const handleStreamPosition = (streamChapter: number, streamPage: number, streamTotal: number) => {
     if (streamChapter !== chapter) {
       setChapter(streamChapter);
-      // Encode page in URL so the URL-sync effect doesn't reset the newly entered chapter to page 1.
+      // Record the URL we are writing so the async URL-sync effect never snaps back to an older page.
+      appliedAddress.current = `${streamChapter}:null:${streamPage}`;
       router.replace(`/reader/${manga.id}?ch=${streamChapter}&page=${streamPage}`);
     }
     setPage(streamPage);
