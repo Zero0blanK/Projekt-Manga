@@ -1496,6 +1496,7 @@ async fn non_library_history_thumbnail_persists_across_restarts_and_inherits_url
             "source": "suwayomi-1",
             "manga_slug": "solo-slug",
             "source_manga_id": "42",
+            "source_chapter_key": "ch-1",
             "title": "Solo Reader",
             "thumbnail_url": "https://cdn.example/solo.png",
             "pages_read": 3,
@@ -1506,12 +1507,13 @@ async fn non_library_history_thumbnail_persists_across_restarts_and_inherits_url
     assert_eq!(first["thumbnail_url"], "https://cdn.example/solo.png");
     assert_eq!(first["source_manga_id"], "42");
 
-    // Subsequent write omitting thumbnail_url inherits it instead of blanking the cover.
+    // Subsequent chapter write omitting thumbnail_url inherits it instead of blanking the cover.
     let second = db::add_history(
         &conn,
         &json!({
             "source": "suwayomi-1",
             "manga_slug": "solo-slug",
+            "source_chapter_key": "ch-2",
             "title": "Solo Reader",
             "pages_read": 4,
             "time_read": 500
@@ -1679,6 +1681,156 @@ fn extension_version_comparison_and_lifecycle_status_resolution() {
         resolve_extension_lifecycle_status(false, false, false, false, false),
         "available"
     );
+}
+
+#[test]
+fn repository_name_extracts_author_only_and_normalizes_legacy_slugs() {
+    use crate::extensions::{normalize_repository_display_name, repository_name_from_url};
+
+    // Community and personal repos across common code hosts extract only the author/owner.
+    assert_eq!(
+        repository_name_from_url(
+            "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
+        ),
+        "Yuzono"
+    );
+    assert_eq!(
+        repository_name_from_url("https://github.com/alice/my-personal-extensions/raw/main/index.json"),
+        "Alice"
+    );
+    assert_eq!(
+        repository_name_from_url("https://gitlab.com/bob-dev/custom-ext/-/raw/main/index.min.json"),
+        "Bob-dev"
+    );
+    assert_eq!(
+        repository_name_from_url("https://codeberg.org/carol/extensions/raw/branch/main/index.json"),
+        "Carol"
+    );
+    assert_eq!(
+        repository_name_from_url("https://bitbucket.org/dave/sources/raw/HEAD/index.json"),
+        "Dave"
+    );
+    assert_eq!(
+        repository_name_from_url("https://cdn.jsdelivr.net/gh/eve/personal-repo@main/index.min.json"),
+        "Eve"
+    );
+    assert_eq!(
+        repository_name_from_url("https://frank.github.io/extensions/index.min.json"),
+        "Frank"
+    );
+    assert_eq!(
+        repository_name_from_url("https://grace.gitlab.io/repo/index.json"),
+        "Grace"
+    );
+    assert_eq!(
+        repository_name_from_url("https://www.extensions.example.org/index.json"),
+        "extensions.example.org"
+    );
+
+    // Legacy `owner/repo` DB names are normalized to the author name; real titles stay intact.
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("yuzono/anime-repo"),
+            "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json"
+        ),
+        "Yuzono"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("alice/personal-repo"),
+            "https://github.com/alice/personal-repo/raw/main/index.json"
+        ),
+        "Alice"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            None,
+            "https://codeberg.org/carol/my-repo/raw/branch/main/index.json"
+        ),
+        "Carol"
+    );
+    assert_eq!(
+        normalize_repository_display_name(
+            Some("My Custom Extensions"),
+            "https://extensions.example.org/index.json"
+        ),
+        "My Custom Extensions"
+    );
+}
+
+#[test]
+fn add_history_upserts_per_chapter_and_migration_deduplicates_legacy_rows() {
+    let dir = temp_dir("history-upsert");
+    let db_path = dir.join("test.db");
+    let conn = db::open_db(&db_path).expect("open db");
+    migrations::ensure_schema(&conn).expect("ensure schema");
+
+    // Repeated page turns in the same chapter (even without a pre-existing chapter row)
+    // must upsert a single history row and accumulate time_read.
+    for page in 1..=10 {
+        db::add_history(
+            &conn,
+            &json!({
+                "source": "suwayomi-123",
+                "manga_slug": "836",
+                "source_manga_id": "836",
+                "source_chapter_key": "758",
+                "title": "A Taste For Being Treated Roughly",
+                "pages_read": page,
+                "time_read": 1000
+            }),
+        )
+        .expect("add history page turn");
+    }
+    db::add_history(
+        &conn,
+        &json!({
+            "source": "suwayomi-123",
+            "manga_slug": "836",
+            "source_manga_id": "836",
+            "source_chapter_key": "760",
+            "title": "A Taste For Being Treated Roughly",
+            "pages_read": 3,
+            "time_read": 2500
+        }),
+    )
+    .expect("add history second chapter");
+
+    let listed = db::list_history(&conn, 50, 0).expect("list history");
+    assert_eq!(listed.len(), 2, "expected 1 history row per distinct chapter");
+    let ch758 = listed
+        .iter()
+        .find(|h| h["source_chapter_key"].as_str() == Some("758"))
+        .expect("ch 758");
+    assert_eq!(ch758["pages_read"].as_i64(), Some(10));
+    assert_eq!(ch758["time_read"].as_i64(), Some(10_000));
+
+    // Simulate legacy duplicate rows already in SQLite and verify migration collapses them.
+    let ch_id = ch758["chapter_id"].as_str().expect("chapter_id").to_string();
+    for i in 0..4 {
+        conn.execute(
+            "INSERT INTO histories (id, source, manga_slug, title, chapter_id, read_at, last_read, pages_read, time_read)
+             VALUES (?1, 'suwayomi-123', '836', 'A Taste For Being Treated Roughly', ?2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', ?3, 500)",
+            rusqlite::params![format!("legacy-dup-{i}"), &ch_id, i + 1],
+        )
+        .expect("insert legacy dup");
+    }
+    let removed = migrations::deduplicate_history_rows(&conn).expect("dedup");
+    assert_eq!(removed, 4);
+    assert_eq!(
+        migrations::deduplicate_history_rows(&conn).expect("idempotent dedup"),
+        0
+    );
+
+    let after = db::list_history(&conn, 50, 0).expect("list after dedup");
+    assert_eq!(after.len(), 2);
+    let merged = after
+        .iter()
+        .find(|h| h["source_chapter_key"].as_str() == Some("758"))
+        .expect("merged ch 758");
+    assert_eq!(merged["time_read"].as_i64(), Some(12_000));
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

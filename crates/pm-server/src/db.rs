@@ -1800,6 +1800,11 @@ pub fn list_history_for_user(
             .filter(|s| !s.trim().is_empty())
             .or_else(|| r.get::<_, Option<String>>(6).ok().flatten().filter(|s| !s.trim().is_empty()))
             .unwrap_or_default();
+        let chapter_name = r.get::<_, Option<String>>(16)?;
+        let pages_read = r.get::<_, i64>(10).unwrap_or(0);
+        let page_count = r.get::<_, Option<i64>>(20)?.unwrap_or(0);
+        let last_page_read = r.get::<_, Option<i64>>(21)?.unwrap_or(pages_read);
+        let is_read = r.get::<_, Option<i64>>(22)?.unwrap_or(0) != 0;
         Ok(json!({
             "id": r.get::<_, String>(0)?,
             "source": r.get::<_, String>(1)?,
@@ -1811,14 +1816,18 @@ pub fn list_history_for_user(
             "chapter_id": r.get::<_, Option<String>>(7)?,
             "read_at": sql_timestamp(r, 8),
             "last_read": sql_timestamp(r, 9),
-            "pages_read": r.get::<_, i64>(10).unwrap_or(0),
+            "pages_read": pages_read,
             "time_read": r.get::<_, i64>(11).unwrap_or(0),
             "kind": r.get::<_, Option<String>>(14)?.unwrap_or_else(|| "manga".to_string()),
             "chapter_number": r.get::<_, Option<f64>>(15)?,
-            "chapter_name": r.get::<_, Option<String>>(16)?,
+            "name": chapter_name,
+            "chapter_name": chapter_name,
             "source_chapter_key": r.get::<_, Option<String>>(17)?,
             "last_position_sec": r.get::<_, Option<i64>>(18)?,
             "duration_sec": r.get::<_, Option<i64>>(19)?,
+            "page_count": page_count,
+            "last_page_read": last_page_read,
+            "is_read": is_read,
         }))
     };
     if let Some(uid) = user_id {
@@ -1838,7 +1847,10 @@ pub fn list_history_for_user(
                     h.chapter_id, h.read_at, h.last_read, h.pages_read, h.time_read,
                     m.title AS manga_title, m.thumbnail_url AS manga_thumb, m.kind,
                     c.chapter_number, c.name AS chapter_name, c.source_chapter_key,
-                    COALESCE(ucs.last_position_sec, c.last_position_sec), c.duration_sec
+                    COALESCE(ucs.last_position_sec, c.last_position_sec), c.duration_sec,
+                    c.page_count,
+                    COALESCE(ucs.last_page_read, c.last_page_read),
+                    COALESCE(ucs.is_read, c.is_read)
              FROM histories h
              LEFT JOIN mangas m ON m.id = h.manga_id
              LEFT JOIN chapters c ON c.id = h.chapter_id
@@ -1866,7 +1878,8 @@ pub fn list_history_for_user(
                 h.chapter_id, h.read_at, h.last_read, h.pages_read, h.time_read,
                 m.title AS manga_title, m.thumbnail_url AS manga_thumb, m.kind,
                 c.chapter_number, c.name AS chapter_name, c.source_chapter_key,
-                c.last_position_sec, c.duration_sec
+                c.last_position_sec, c.duration_sec,
+                c.page_count, c.last_page_read, c.is_read
          FROM histories h
          LEFT JOIN mangas m ON m.id = h.manga_id
          LEFT JOIN chapters c ON c.id = h.chapter_id
@@ -1904,13 +1917,34 @@ pub fn add_history_for_user(
     let chapter_id = body
         .get("chapter_id")
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(ToString::to_string)
         .or_else(|| {
-            let ck = body.get("source_chapter_key").and_then(|v| v.as_str())?;
+            let ck = body
+                .get("source_chapter_key")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())?;
+            if let Ok(existing) = conn.query_row(
+                "SELECT id FROM chapters WHERE source = ?1 AND manga_slug = ?2 AND source_chapter_key = ?3",
+                params![source, manga_slug, ck],
+                |r| r.get::<_, String>(0),
+            ) {
+                return Some(existing);
+            }
+            // Stand up a minimal chapter row when history arrives ahead of progress writes so
+            // repeated page-turns for the same chapter still upsert onto one history row.
+            let cid = new_id();
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO chapters (id, source, manga_id, manga_slug, source_chapter_key, chapter_number, name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0, '')",
+                params![&cid, source, &manga_id, manga_slug, ck],
+            );
             conn.query_row(
                 "SELECT id FROM chapters WHERE source = ?1 AND manga_slug = ?2 AND source_chapter_key = ?3",
                 params![source, manga_slug, ck],
-                |r| r.get(0),
+                |r| r.get::<_, String>(0),
             )
             .ok()
         });
@@ -1963,6 +1997,87 @@ pub fn add_history_for_user(
     let pages_read = body.get("pages_read").and_then(|v| v.as_i64()).unwrap_or(0);
     let time_read = body.get("time_read").and_then(|v| v.as_i64()).unwrap_or(0);
     let now = now_iso();
+
+    // Upsert by (user_id, source, manga_slug, chapter_id) so multiple page turns in the same
+    // chapter update one row and accumulate time_read instead of creating duplicate rows.
+    let existing: Option<(String, i64, Value)> = conn
+        .query_row(
+            "SELECT id, time_read, read_at FROM histories
+             WHERE user_id IS ?1 AND source = ?2 AND manga_slug = ?3 AND chapter_id IS ?4
+             ORDER BY last_read DESC, id DESC
+             LIMIT 1",
+            params![user_id, source, manga_slug, &chapter_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1).unwrap_or(0), sql_timestamp(r, 2))),
+        )
+        .ok();
+
+    if let Some((existing_id, prev_time, read_at)) = existing {
+        let total_time = prev_time.saturating_add(time_read);
+        let res = conn.execute(
+            "UPDATE histories
+             SET last_read = ?1,
+                 deleted_at = NULL,
+                 pages_read = ?2,
+                 time_read = ?3,
+                 manga_id = COALESCE(?4, manga_id),
+                 source_manga_id = COALESCE(?5, source_manga_id),
+                 title = COALESCE(NULLIF(?6, ''), title),
+                 thumbnail_url = COALESCE(NULLIF(?7, ''), thumbnail_url),
+                 sync_updated_at = ?1
+             WHERE id = ?8",
+            params![
+                &now,
+                pages_read,
+                total_time,
+                &manga_id,
+                &source_manga_id,
+                title,
+                &thumbnail_url,
+                &existing_id,
+            ],
+        );
+        if let Err(err) = res {
+            if err.to_string().contains("sync_updated_at") {
+                conn.execute(
+                    "UPDATE histories
+                     SET last_read = ?1,
+                         deleted_at = NULL,
+                         pages_read = ?2,
+                         time_read = ?3,
+                         manga_id = COALESCE(?4, manga_id),
+                         source_manga_id = COALESCE(?5, source_manga_id),
+                         title = COALESCE(NULLIF(?6, ''), title),
+                         thumbnail_url = COALESCE(NULLIF(?7, ''), thumbnail_url)
+                     WHERE id = ?8",
+                    params![
+                        &now,
+                        pages_read,
+                        total_time,
+                        &manga_id,
+                        &source_manga_id,
+                        title,
+                        &thumbnail_url,
+                        &existing_id,
+                    ],
+                )?;
+            } else {
+                return Err(err);
+            }
+        }
+        return Ok(json!({
+            "id": existing_id,
+            "source": source,
+            "manga_id": manga_id,
+            "manga_slug": manga_slug,
+            "source_manga_id": source_manga_id,
+            "thumbnail_url": thumbnail_url,
+            "chapter_id": chapter_id,
+            "read_at": read_at,
+            "last_read": now,
+            "pages_read": pages_read,
+            "time_read": total_time,
+        }));
+    }
 
     let id = new_id();
     let res = conn.execute(
