@@ -22,7 +22,21 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    ignore:
+      # wry 0.58 and webview2-com 0.39 pin windows/windows-core ^0.62; bumping our direct
+      # windows dependency ahead of them breaks ICoreWebView2::cast due to dual windows-core.
+      - dependency-name: windows
+        update-types: [version-update:semver-major]
     groups:
+      rust-crypto:
+        patterns:
+          - aes-gcm
+          - digest
+          - hmac
+          - md-5
+          - pbkdf2
+          - sha1
+          - sha2
       rust-minor-and-patch:
         update-types: [minor, patch]
   - package-ecosystem: github-actions
