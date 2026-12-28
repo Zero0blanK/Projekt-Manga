@@ -10,11 +10,15 @@ import {
   Select,
 } from '@/components/settings/field-controls';
 import { useSetting } from '@/lib/app-store';
-import { showWindowNotification } from '@/lib/window-notification';
+import {
+  defaultDesktopNotificationsEnabled,
+  hasNativeDesktopNotifications,
+  showWindowNotificationAsync,
+} from '@/lib/window-notification';
 import { toast } from '@/hooks/use-toast';
 import { AlertChannels } from '@/components/settings/alert-channels';
 
-type PermissionState = NotificationPermission | 'unsupported';
+type PermissionState = NotificationPermission | 'unsupported' | 'native';
 const TIME_OPTIONS = Array.from({ length: 48 }, (_, index) => {
   const hour = Math.floor(index / 2);
   const minute = index % 2 === 0 ? '00' : '30';
@@ -22,16 +26,21 @@ const TIME_OPTIONS = Array.from({ length: 48 }, (_, index) => {
 });
 
 /**
- * Desktop notifications go through the browser's Notification API, which requires an
- * explicit grant from a user gesture — so this asks for it here rather than silently at
- * first use, and reflects a denial instead of pretending the toggle worked.
+ * Desktop notifications use native OS alerts in the desktop app (no browser permission prompt),
+ * and fall back to the browser's Notification API in web sessions.
  *
  * @see https://developer.mozilla.org/en-US/docs/Web/API/Notification/requestPermission_static
  */
 function useNotificationPermission() {
-  const [permission, setPermission] = useState<PermissionState>('default');
+  const [permission, setPermission] = useState<PermissionState>(() =>
+    hasNativeDesktopNotifications() ? 'native' : 'default',
+  );
 
   useEffect(() => {
+    if (hasNativeDesktopNotifications()) {
+      setPermission('native');
+      return;
+    }
     setPermission(
       typeof window !== 'undefined' && 'Notification' in window
         ? Notification.permission
@@ -40,7 +49,7 @@ function useNotificationPermission() {
   }, []);
 
   const request = async () => {
-    if (permission === 'unsupported') return;
+    if (permission === 'unsupported' || permission === 'native') return;
     try {
       setPermission(await Notification.requestPermission());
     } catch {
@@ -56,27 +65,31 @@ function useNotificationPermission() {
 
 export function NotificationsPanel() {
   const { permission, request } = useNotificationPermission();
-  const desktopEnabled = useSetting('notifyDesktop', false) as boolean;
+  const nativeDesktop = permission === 'native';
+  const desktopEnabled = useSetting(
+    'notifyDesktop',
+    defaultDesktopNotificationsEnabled(),
+  ) as boolean;
   const quietHours = useSetting('quietHoursEnabled', false) as boolean;
-  const granted = permission === 'granted';
+  const granted = permission === 'granted' || nativeDesktop;
 
   const permissionLabel: Record<PermissionState, string> = {
+    native: 'Enabled via system notifications',
     granted: 'Allowed',
     denied: 'Blocked in your browser',
     default: 'Not requested yet',
     unsupported: 'Not supported in this browser',
   };
 
-  const test = () => {
+  const test = async () => {
     if (!granted) return;
-    if (
-      !showWindowNotification({
-        title: 'Projekt Manga test',
-        body: 'Notifications are ready. New release alerts will open your notification inbox.',
-        tag: 'test',
-        destination: '/notifications',
-      })
-    ) {
+    const sent = await showWindowNotificationAsync({
+      title: 'Projekt Manga test',
+      body: 'Notifications are ready. New release alerts will open your notification inbox.',
+      tag: 'test',
+      destination: '/notifications',
+    });
+    if (!sent) {
       toast({
         variant: 'destructive',
         title: "Couldn't show a notification",
@@ -96,14 +109,17 @@ export function NotificationsPanel() {
         </Field>
         <Field
           label="Download finished"
-          hint="A toast when a chapter or episode finishes downloading"
+          hint="An alert when a chapter or episode finishes downloading"
         >
           <Toggle settingKey="notifyDownloadComplete" defaultOn />
         </Field>
       </Panel>
 
       <Panel title="Desktop notifications" subtitle="Alerts outside the app window">
-        <Field label="Browser permission" hint={permissionLabel[permission]}>
+        <Field
+          label={nativeDesktop ? 'System notifications' : 'Browser permission'}
+          hint={permissionLabel[permission]}
+        >
           {permission === 'default' ? (
             <ActionButton onClick={request}>Allow notifications</ActionButton>
           ) : (
@@ -116,19 +132,19 @@ export function NotificationsPanel() {
           label="Show desktop notifications"
           hint={
             granted
-              ? 'Used for new releases found by a library update'
+              ? 'Used for new releases, downloads, and engine updates'
               : 'Needs browser permission first'
           }
           disabled={!granted}
         >
-          <Toggle settingKey="notifyDesktop" />
+          <Toggle settingKey="notifyDesktop" defaultOn={nativeDesktop} />
         </Field>
         <Field
           label="Send a test"
           hint="Check it looks right"
           disabled={!granted || !desktopEnabled}
         >
-          <ActionButton onClick={test}>Send test</ActionButton>
+          <ActionButton onClick={() => void test()}>Send test</ActionButton>
         </Field>
         <Group label="Quiet hours" />
         <Field

@@ -34,6 +34,8 @@ commands.allow = [
   "desktop_update_now",
   "desktop_update_dismiss",
   "desktop_source_open_browser",
+  "desktop_notify",
+  "desktop_open_oauth_popup",
   "desktop_archives_list",
   "desktop_archives_import",
   "desktop_archives_open_pending",

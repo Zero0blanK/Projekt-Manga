@@ -2,6 +2,7 @@
 
 mod app_lock;
 mod archives;
+mod notifications;
 mod prefs;
 mod source_browser;
 mod updater;
@@ -321,7 +322,7 @@ fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
                 return true;
             }
             if nav_url.scheme() == "https" && is_allowed_oauth_host(host) {
-                open_oauth_popup(&app_for_nav, nav_url.clone(), port);
+                schedule_oauth_popup(&app_for_nav, nav_url.clone(), port);
                 return false;
             }
             if is_allowed_external_url(nav_url.as_str()).is_some() {
@@ -332,9 +333,9 @@ fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
         .on_new_window(move |new_url, _| {
             let host = new_url.host_str().unwrap_or("");
             if new_url.scheme() == "http" && host == "127.0.0.1" && new_url.port() == Some(port) {
-                open_secondary_app_window(&app_for_new, new_url, port);
+                schedule_secondary_app_window(&app_for_new, new_url, port);
             } else if new_url.scheme() == "https" && is_allowed_oauth_host(host) {
-                open_oauth_popup(&app_for_new, new_url, port);
+                schedule_oauth_popup(&app_for_new, new_url, port);
             } else if is_allowed_external_url(new_url.as_str()).is_some() {
                 open_external_url(new_url.as_str());
             }
@@ -351,6 +352,64 @@ fn open_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
     }
 }
 
+/// Defers secondary window creation off WebView2's synchronous `on_new_window` COM callback
+/// to prevent re-entrant controller creation deadlocks (blank white windows on Windows).
+fn schedule_secondary_app_window(app: &AppHandle, target_url: Url, port: u16) {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app_for_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            open_secondary_app_window(&app_for_main, target_url, port);
+        });
+    });
+}
+
+/// Defers OAuth popup creation off WebView2's synchronous `on_navigation` / `on_new_window`
+/// callback so `CreateCoreWebView2Controller` never deadlocks on a white screen.
+fn schedule_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
+    let app_handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let app_for_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            open_oauth_popup(&app_for_main, oauth_url, port);
+        });
+    });
+}
+
+/// Extracts the `#sync?...` hash payload from a tracker OAuth callback redirect URL,
+/// supporting both `/settings#sync?tracker_connected=...` and `/settings?tracker_connected=...#sync`.
+fn oauth_redirect_hash(nav_url: &Url) -> Option<String> {
+    let frag = nav_url.fragment().unwrap_or("");
+    if frag.contains('?') {
+        return Some(format!("#{frag}"));
+    }
+    if let Some(q) = nav_url.query().filter(|s| !s.is_empty()) {
+        let section = if frag.is_empty() { "sync" } else { frag };
+        return Some(format!("#{section}?{q}"));
+    }
+    if !frag.is_empty() {
+        return Some(format!("#{frag}"));
+    }
+    None
+}
+
+fn forward_oauth_hash_to_main(app: &AppHandle, hash: String) {
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(main_win) = app_handle.get_webview_window("main") {
+            if let Ok(escaped) = serde_json::to_string(&hash) {
+                // Force `hashchange` even if the previous hash happened to match.
+                let _ = main_win.eval(&format!(
+                    "(() => {{ const next = {escaped}; if (window.location.hash === next) {{ window.dispatchEvent(new HashChangeEvent('hashchange')); }} else {{ window.location.hash = next; }} }})()"
+                ));
+            }
+            let _ = main_win.show();
+            let _ = main_win.unminimize();
+            let _ = main_win.set_focus();
+        }
+    });
+}
+
 fn open_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
     let Some(state) = app.try_state::<ShellState>() else {
         return;
@@ -361,13 +420,18 @@ fn open_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
     if let Some(existing) = app.get_webview_window("oauth-popup") {
         let _ = existing.navigate(oauth_url);
         let _ = existing.show();
+        let _ = existing.unminimize();
         let _ = existing.set_focus();
         return;
     }
     let capture_hidden = state.prefs.lock().unwrap_or_else(|e| e.into_inner()).capture_hidden;
     let profile_dir = state.prefs_dir.join("oauth-popup-profile");
     let _ = std::fs::create_dir_all(&profile_dir);
+    let completed = Arc::new(AtomicBool::new(false));
+    let completed_for_nav = Arc::clone(&completed);
+    let completed_for_close = Arc::clone(&completed);
     let app_for_nav = app.clone();
+    let app_for_close = app.clone();
     // Isolated OAuth popup: NO desktop bridge init script and separate WebView profile.
     if let Ok(win) = WebviewWindowBuilder::new(app, "oauth-popup", WebviewUrl::External(oauth_url))
         .title("Connect Tracker")
@@ -375,32 +439,60 @@ fn open_oauth_popup(app: &AppHandle, oauth_url: Url, port: u16) {
         .inner_size(640.0, 760.0)
         .content_protected(capture_hidden)
         .on_navigation(move |nav_url| {
+            // WebView2 emits an initial `about:blank` navigation when initializing a window.
+            if nav_url.as_str() == "about:blank" {
+                return true;
+            }
             let host = nav_url.host_str().unwrap_or("");
             let is_local = nav_url.scheme() == "http"
-                && host == "127.0.0.1"
+                && (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"))
                 && nav_url.port() == Some(port);
             if is_local {
                 // Allow the `/api/trackers/.../callback` hit so pm-server finishes token exchange,
-                // then once redirected to `/settings#...`, forward the hash to main and close.
-                if nav_url.path().starts_with("/api/trackers/") && nav_url.path().ends_with("/callback") {
+                // then once redirected to `/settings#sync?...`, forward the hash to main and close.
+                if nav_url.path().starts_with("/api/trackers/")
+                    && nav_url.path().ends_with("/callback")
+                {
                     return true;
                 }
-                if let Some(frag) = nav_url.fragment() {
-                    if let Some(main_win) = app_for_nav.get_webview_window("main") {
-                        let escaped = serde_json::to_string(&format!("#{frag}")).unwrap_or_default();
-                        let _ = main_win.eval(&format!("window.location.hash = {escaped};"));
-                        let _ = main_win.set_focus();
-                    }
+                completed_for_nav.store(true, Ordering::Release);
+                if let Some(hash) = oauth_redirect_hash(nav_url) {
+                    forward_oauth_hash_to_main(&app_for_nav, hash);
                 }
-                if let Some(popup) = app_for_nav.get_webview_window("oauth-popup") {
-                    let _ = popup.close();
-                }
+                // Defer closing off WebView2's `NavigationStarting` stack to avoid COM teardown hangs.
+                let app_close = app_for_nav.clone();
+                tauri::async_runtime::spawn(async move {
+                    let app_inner = app_close.clone();
+                    let _ = app_close.run_on_main_thread(move || {
+                        if let Some(popup) = app_inner.get_webview_window("oauth-popup") {
+                            let _ = popup.close();
+                        }
+                    });
+                });
                 return false;
             }
             nav_url.scheme() == "https"
         })
+        .on_new_window(|new_url, _| {
+            // Allow HTTPS sub-popups (e.g. Google/Discord/CAPTCHA sign-in inside tracker OAuth).
+            if new_url.scheme() == "https" {
+                tauri::webview::NewWindowResponse::Allow
+            } else {
+                tauri::webview::NewWindowResponse::Deny
+            }
+        })
         .build()
     {
+        win.on_window_event(move |event| {
+            if matches!(event, WindowEvent::Destroyed)
+                && !completed_for_close.swap(true, Ordering::AcqRel)
+            {
+                forward_oauth_hash_to_main(
+                    &app_for_close,
+                    "#sync?tracker_error=Authorization+was+cancelled".to_string(),
+                );
+            }
+        });
         let _ = win.set_focus();
     }
 }
@@ -1435,6 +1527,58 @@ async fn desktop_update_dismiss(
 // ─── Source Browser Cloudflare Capture Command ───────────────────────────────
 
 #[tauri::command]
+async fn desktop_notify(
+    app: AppHandle,
+    state: State<'_, ShellState>,
+    title: String,
+    body: String,
+    tag: Option<String>,
+    destination: Option<String>,
+) -> Result<Value, String> {
+    let clean_title = title.trim();
+    if clean_title.is_empty() {
+        return Err("Notification title cannot be empty".to_string());
+    }
+    let title_owned: String = clean_title.chars().take(200).collect();
+    let body_owned: String = body.trim().chars().take(500).collect();
+    let icon_path = notifications::ensure_notification_icon(&state.prefs_dir);
+    let app_clone = app.clone();
+    tokio::task::spawn_blocking(move || {
+        notifications::show_native_notification(
+            app_clone,
+            title_owned,
+            body_owned,
+            tag,
+            destination,
+            icon_path,
+        )
+    })
+    .await
+    .map_err(|e| format!("Notification task failed: {e}"))??;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
+async fn desktop_open_oauth_popup(
+    app: AppHandle,
+    state: State<'_, ShellState>,
+    url: String,
+) -> Result<Value, String> {
+    let parsed = Url::parse(url.trim()).map_err(|_| "Invalid tracker authorization URL".to_string())?;
+    let host = parsed.host_str().unwrap_or("");
+    if parsed.scheme() != "https" || !is_allowed_oauth_host(host) {
+        return Err("Authorization URL host is not an allowed tracker".to_string());
+    }
+    let port = state.server.port;
+    let app_for_main = app.clone();
+    app.run_on_main_thread(move || {
+        open_oauth_popup(&app_for_main, parsed, port);
+    })
+    .map_err(|e| format!("Could not open tracker authorization window: {e}"))?;
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
 async fn desktop_source_open_browser(
     app: AppHandle,
     state: State<'_, ShellState>,
@@ -1695,6 +1839,17 @@ fn build_bridge_init_script(port: u16) -> String {
         closeWhenPassed: !!(options && options.closeWhenPassed),
         show: options && options.show !== undefined ? !!options.show : true,
       }}),
+    }},
+    notifications: {{
+      show: (input) => invoke('desktop_notify', {{
+        title: String((input && input.title) || ''),
+        body: String((input && input.body) || ''),
+        tag: input && input.tag ? String(input.tag) : null,
+        destination: input && input.destination ? String(input.destination) : null,
+      }}),
+    }},
+    trackers: {{
+      openAuthorize: (url) => invoke('desktop_open_oauth_popup', {{ url: String(url || '') }}),
     }},
     window: {{
       getAlwaysOnTop: () => invoke('desktop_window_get_always_on_top'),
@@ -2001,6 +2156,8 @@ fn main() {
             desktop_update_now,
             desktop_update_dismiss,
             desktop_source_open_browser,
+            desktop_notify,
+            desktop_open_oauth_popup,
             desktop_archives_list,
             desktop_archives_import,
             desktop_archives_open_pending,
@@ -2246,7 +2403,7 @@ fn main() {
                         return true;
                     }
                     if nav_url.scheme() == "https" && is_allowed_oauth_host(host) {
-                        open_oauth_popup(&app_for_nav, nav_url.clone(), port);
+                        schedule_oauth_popup(&app_for_nav, nav_url.clone(), port);
                         return false;
                     }
                     if is_allowed_external_url(nav_url.as_str()).is_some() {
@@ -2257,9 +2414,9 @@ fn main() {
                 .on_new_window(move |new_url, _| {
                     let host = new_url.host_str().unwrap_or("");
                     if new_url.scheme() == "http" && host == "127.0.0.1" && new_url.port() == Some(port) {
-                        open_secondary_app_window(&app_for_new_win, new_url, port);
+                        schedule_secondary_app_window(&app_for_new_win, new_url, port);
                     } else if new_url.scheme() == "https" && is_allowed_oauth_host(host) {
-                        open_oauth_popup(&app_for_new_win, new_url, port);
+                        schedule_oauth_popup(&app_for_new_win, new_url, port);
                     } else if is_allowed_external_url(new_url.as_str()).is_some() {
                         open_external_url(new_url.as_str());
                     }
@@ -2526,6 +2683,22 @@ mod tests {
         assert!(!is_allowed_oauth_host("evil-anilist.co"));
         assert!(!is_allowed_oauth_host("anilist.co.attacker.test"));
         assert!(!is_allowed_oauth_host("127.0.0.1"));
+
+        let u1 = Url::parse("http://127.0.0.1:42100/settings#sync?tracker_connected=anilist").unwrap();
+        assert_eq!(
+            oauth_redirect_hash(&u1).as_deref(),
+            Some("#sync?tracker_connected=anilist")
+        );
+        let u2 = Url::parse("http://127.0.0.1:42100/settings?tracker_connected=anilist#sync").unwrap();
+        assert_eq!(
+            oauth_redirect_hash(&u2).as_deref(),
+            Some("#sync?tracker_connected=anilist")
+        );
+        let u3 = Url::parse("http://127.0.0.1:42100/settings?tracker_error=oops").unwrap();
+        assert_eq!(
+            oauth_redirect_hash(&u3).as_deref(),
+            Some("#sync?tracker_error=oops")
+        );
     }
 
     #[test]

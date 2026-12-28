@@ -1567,7 +1567,7 @@ async fn tracker_callback(
     AxumPath(tracker): AxumPath<String>,
     Query(q): Query<TrackerCallbackQuery>,
 ) -> Response {
-    let settings_url = |qs: &str| format!("http://127.0.0.1:{}/settings?{qs}#sync", state.port);
+    let settings_url = |qs: &str| format!("http://127.0.0.1:{}/settings#sync?{qs}", state.port);
     if let Some(err) = q.error.as_deref().filter(|s| !s.trim().is_empty()) {
         let msg = if err == "access_denied" {
             "Authorization was cancelled"

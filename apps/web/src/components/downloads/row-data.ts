@@ -9,6 +9,11 @@ import { KIND_META, kindOf, metaOf, unitCounts } from '@/lib/content-kinds';
 import { fetchDownloads } from '@/lib/shared-queries';
 import { formatPlaybackTime } from '@/lib/watch';
 import { toast } from '@/hooks/use-toast';
+import {
+  defaultDesktopNotificationsEnabled,
+  showWindowNotification,
+} from '@/lib/window-notification';
+import { isQuietHours } from '@/lib/notification-preferences';
 
 export type DownloadRowStatus = 'queued' | 'downloading' | 'paused' | 'done' | 'failed';
 
@@ -213,10 +218,26 @@ function connect() {
       // captured, so toggling it mid-download takes effect immediately.
       if (getSetting('notifyDownloadComplete', true) === true) {
         const row = rows.find((r) => r.id === downloadId);
+        const description = row ? `${row.title}, ${row.chapters}` : 'It is ready to open offline.';
         toast({
           title: 'Download finished',
-          description: row ? `${row.title}, ${row.chapters}` : 'It is ready to open offline.',
+          description,
         });
+        const quiet =
+          getSetting('quietHoursEnabled', false) === true &&
+          isQuietHours(
+            new Date(),
+            String(getSetting('quietHoursStart', '22:00')),
+            String(getSetting('quietHoursEnd', '07:00')),
+          );
+        if (getSetting('notifyDesktop', defaultDesktopNotificationsEnabled()) === true && !quiet) {
+          showWindowNotification({
+            title: 'Download finished',
+            body: description,
+            tag: 'download-complete',
+            destination: '/downloads',
+          });
+        }
       }
       refresh();
     },
