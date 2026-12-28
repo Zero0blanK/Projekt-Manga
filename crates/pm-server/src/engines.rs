@@ -7,7 +7,7 @@
 
 use crate::{crypto, db, downloads, engine_filters, extensions, ssrf};
 use base64::Engine as _;
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

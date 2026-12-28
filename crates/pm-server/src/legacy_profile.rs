@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub fn profile_key(user_id: &str) -> String {
-    format!("{:x}", Sha256::digest(user_id.as_bytes()))
+    crate::crypto::hex_lower(&Sha256::digest(user_id.as_bytes()))
 }
 
 /// Return the active, unexpired desktop account, if any.
@@ -161,7 +161,7 @@ fn apply_prisma_upgrades(conn: &Connection) -> rusqlite::Result<()> {
         for (name, sql) in &PRISMA_MIGRATIONS[names.len()..] {
             tx.execute_batch(sql)?;
             let time = chrono::Utc::now().timestamp_millis();
-            let checksum = format!("{:x}", Sha256::digest(sql.as_bytes()));
+            let checksum = crate::crypto::hex_lower(&Sha256::digest(sql.as_bytes()));
             tx.execute(
                 "INSERT INTO _prisma_migrations
                    (id, checksum, migration_name, started_at, finished_at, applied_steps_count)

@@ -3,7 +3,7 @@
 use crate::{crypto, db};
 use axum::http::{header, HeaderMap, HeaderValue};
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use rusqlite::{params, OptionalExtension, TransactionBehavior};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};

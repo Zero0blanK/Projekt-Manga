@@ -7,7 +7,7 @@
 
 use crate::{crypto, db};
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use rusqlite::params;
 use serde_json::{json, Value};
 use std::collections::HashMap;

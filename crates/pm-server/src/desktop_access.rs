@@ -9,7 +9,7 @@ use axum::{
     response::Response,
 };
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use tokio::sync::Mutex;
 
 use crate::{crypto::constant_time_eq, err_json};

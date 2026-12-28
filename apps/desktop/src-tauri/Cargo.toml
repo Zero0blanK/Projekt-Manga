@@ -9,16 +9,16 @@ description = "Ultra-low-RAM Tauri 2 desktop shell for ProjektManga with embedde
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 chrono = { version = "0.4", features = ["serde"] }
-dirs = "6"
+dirs = "7"
 futures-util = "0.3"
 pm-server = { path = "../../../crates/pm-server" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
-rfd = "0.15"
+rfd = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "fs"] }
 url = "2"

@@ -2,7 +2,7 @@
 
 use crate::sandbox_pool::InstalledSourceSpec;
 use chrono::Utc;
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{params, types::ValueRef, Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;

@@ -3705,7 +3705,7 @@ pub(crate) fn history_thumbnail_key(source_id: &str, manga_slug: &str) -> String
     hasher.update(source_id.as_bytes());
     hasher.update(b"\0");
     hasher.update(manga_slug.as_bytes());
-    format!("{:x}", hasher.finalize())
+    crate::crypto::hex_lower(&hasher.finalize())
 }
 
 pub(crate) fn find_cached_history_thumbnail(
@@ -4081,7 +4081,7 @@ async fn fetch_thumbnail(
 }
 
 async fn cache_thumbnail(state: &AppState, manga_id: &str, _raw_url: &str, image: &RasterImage) -> Result<String, Response> {
-    let sha_hex = format!("{:x}", Sha256::digest(&image.bytes));
+    let sha_hex = crate::crypto::hex_lower(&Sha256::digest(&image.bytes));
     let filename = format!("{sha_hex}.{}", image.kind.extension());
     let cover_dir = &state.config.thumbnails_dir;
     tokio::fs::create_dir_all(cover_dir).await
