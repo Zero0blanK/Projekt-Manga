@@ -121,8 +121,21 @@ impl RasterImage {
         Ok(Self { kind, bytes })
     }
 
-    pub(crate) async fn read_file(path: &Path, limit: usize) -> Result<Self, RasterError> {
-        let file = tokio::fs::File::open(path)
+    pub(crate) async fn read_file_in_dir(
+        base_dir: &Path,
+        path: &Path,
+        limit: usize,
+    ) -> Result<Self, RasterError> {
+        let canonical_base = tokio::fs::canonicalize(base_dir)
+            .await
+            .map_err(|_| RasterError::ReadFailed)?;
+        let canonical_path = tokio::fs::canonicalize(path)
+            .await
+            .map_err(|_| RasterError::ReadFailed)?;
+        if !canonical_path.starts_with(&canonical_base) {
+            return Err(RasterError::ReadFailed);
+        }
+        let file = tokio::fs::File::open(&canonical_path)
             .await
             .map_err(|_| RasterError::ReadFailed)?;
         let mut bytes = Vec::new();

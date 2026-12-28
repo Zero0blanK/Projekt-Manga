@@ -822,17 +822,13 @@ pub async fn install_extension_from_repo(
     .map_err(|e| format!("Task error: {e}"))??;
 
     // Download icon offline best-effort.
-    if let Some(ref ic) = icon_url {
+    if let (Some(ref ic), Some(ext_dir)) = (&icon_url, safe_extension_dir(extensions_dir, &installed_id)) {
         if validate_public_http_url(ic).await.is_ok() {
             if let Ok(r) = http.get(ic).send().await {
                 if r.status().is_success() {
                     if let Ok(image) = crate::raster_image::RasterImage::read_response(r, 2 * 1024 * 1024).await {
                         let filename = format!("icon.{}", image.kind.extension());
-                        let _ = tokio::fs::write(
-                            extensions_dir.join(&installed_id).join(filename),
-                            &image.bytes,
-                        )
-                        .await;
+                        let _ = tokio::fs::write(ext_dir.join(filename), &image.bytes).await;
                     }
                 }
             }
@@ -850,12 +846,40 @@ pub async fn install_extension_from_repo(
     }))
 }
 
+/// Resolves `<extensions_dir>/<id>` only when `id` is a single normal path segment
+/// contained inside `extensions_dir` (rejecting traversal, separators, drive prefixes, and symlink escapes).
+pub fn safe_extension_dir(extensions_dir: &Path, id: &str) -> Option<PathBuf> {
+    if id.is_empty() || id.contains(['/', '\\', ':', '\0']) {
+        return None;
+    }
+    let mut parts = Path::new(id).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return None;
+    }
+    let candidate = extensions_dir.join(id);
+    if let (Ok(base), Ok(resolved)) = (
+        std::fs::canonicalize(extensions_dir),
+        std::fs::canonicalize(&candidate),
+    ) {
+        if !resolved.starts_with(&base) {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
 pub fn find_extension_icon(extensions_dir: &Path, id: &str) -> Option<PathBuf> {
-    let dir = extensions_dir.join(id);
+    let dir = safe_extension_dir(extensions_dir, id)?;
+    let canonical_base = std::fs::canonicalize(extensions_dir).ok()?;
     for name in ["icon.png", "icon.webp", "icon.jpg", "icon.jpeg", "icon.gif", "icon.avif"] {
         let p = dir.join(name);
-        if p.exists() {
-            return Some(p);
+        if let Ok(canonical) = std::fs::canonicalize(&p) {
+            if canonical.starts_with(&canonical_base) && canonical.is_file() {
+                return Some(canonical);
+            }
         }
     }
     None

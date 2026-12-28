@@ -1834,6 +1834,73 @@ fn add_history_upserts_per_chapter_and_migration_deduplicates_legacy_rows() {
 }
 
 #[tokio::test]
+async fn extension_icon_and_raster_reader_block_path_traversal() {
+    // Minimal valid 1x1 PNG (8-byte magic + IHDR + IDAT + IEND).
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+        0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+        0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+        0x42, 0x60, 0x82,
+    ];
+
+    let root = temp_dir("ext-icon-traversal");
+    let ext_dir = root.join("extensions");
+    let outside_dir = root.join("secret");
+    let valid_ext = ext_dir.join("good-ext");
+    std::fs::create_dir_all(&valid_ext).expect("create valid ext");
+    std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+    std::fs::write(valid_ext.join("icon.png"), TINY_PNG).expect("write valid icon");
+    std::fs::write(outside_dir.join("icon.png"), TINY_PNG).expect("write outside icon");
+    std::fs::write(root.join("icon.png"), TINY_PNG).expect("write parent icon");
+
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../secret",
+        "..\\secret",
+        "a/b",
+        "a\\b",
+        "C:evil",
+        "good-ext\0",
+    ] {
+        assert!(
+            crate::extensions::safe_extension_dir(&ext_dir, bad).is_none(),
+            "safe_extension_dir must reject {bad:?}"
+        );
+        assert!(
+            crate::extensions::find_extension_icon(&ext_dir, bad).is_none(),
+            "find_extension_icon must reject {bad:?}"
+        );
+    }
+
+    let found = crate::extensions::find_extension_icon(&ext_dir, "good-ext")
+        .expect("valid extension icon should resolve");
+    assert!(
+        crate::raster_image::RasterImage::read_file_in_dir(&ext_dir, &found, 1024 * 1024)
+            .await
+            .is_ok()
+    );
+    assert!(
+        crate::raster_image::RasterImage::read_file_in_dir(
+            &ext_dir,
+            &outside_dir.join("icon.png"),
+            1024 * 1024,
+        )
+        .await
+        .is_err(),
+        "read_file_in_dir must reject files outside base_dir"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 #[ignore = "live test against locally installed FlareSolverr binary"]
 async fn live_managed_flaresolverr_cleans_orphans_and_starts() {
     let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
