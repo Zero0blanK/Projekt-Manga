@@ -45,13 +45,13 @@ describe('the source title page while its details load', () => {
       'data-cover',
       '/api/source/image-proxy?url=x',
     );
-    expect(screen.getByRole('status')).toHaveTextContent('Loading details from the source');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
-  it('is the plain skeleton without a card to go on, still saying it is loading', () => {
+  it('is the plain skeleton without a card to go on, with no redundant loading label', () => {
     render(<SourcePreviewShell />);
     expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
-    expect(screen.getByRole('status')).toHaveTextContent('Loading details from the source');
+    expect(screen.queryByRole('status')).toBeNull();
   });
 
   it('says the source or connection is slow when the details take a while', () => {

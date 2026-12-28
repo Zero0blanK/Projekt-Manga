@@ -1,8 +1,6 @@
 import { Suspense } from 'react';
-import { Loader2 } from 'lucide-react';
 import { SourcePreviewShell } from '@/components/discover/source-preview-shell';
 import { TitlePageSkeleton } from '@/components/layout-skeletons';
-import { DETAIL_FRAME_X } from '@/components/manga-detail/detail-frame';
 
 /** Shown while the preview page's own server-side fetch (getSourceMangaDetails, a live
  * scrape) is in flight — this can take noticeably longer than a database read. Opened from
@@ -13,19 +11,7 @@ import { DETAIL_FRAME_X } from '@/components/manga-detail/detail-frame';
  * server-rendered skeleton, which needs no code of its own. */
 export default function Loading() {
   return (
-    <Suspense
-      fallback={
-        <>
-          <div className={`${DETAIL_FRAME_X} pt-4`}>
-            <p role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden />
-              Loading details from the source…
-            </p>
-          </div>
-          <TitlePageSkeleton />
-        </>
-      }
-    >
+    <Suspense fallback={<TitlePageSkeleton />}>
       <SourcePreviewShell />
     </Suspense>
   );
