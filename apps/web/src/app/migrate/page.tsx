@@ -19,17 +19,21 @@ export default async function BulkMigrationPage({
   return (
     // PageShell is a <div>: the app layout already provides the page's single <main>.
     <PageShell>
-      <PageHeader
-        back={<BackLink href={kind === 'manga' ? '/' : `/?kind=${kind}`}>Back to library</BackLink>}
-        title="Migrate a source"
-        description={`Move every ${label} title from one source to others and keep what you choose.`}
-      />
-      <div className="mt-8">
-        <BulkMigration
-          key={kind}
-          kind={kind}
-          initialSource={typeof source === 'string' ? source : undefined}
+      <div className="mx-auto w-full max-w-5xl">
+        <PageHeader
+          back={
+            <BackLink href={kind === 'manga' ? '/' : `/?kind=${kind}`}>Back to library</BackLink>
+          }
+          title="Migrate a source"
+          description={`Move every ${label} title from one source to others and keep what you choose.`}
         />
+        <div className="mt-6">
+          <BulkMigration
+            key={kind}
+            kind={kind}
+            initialSource={typeof source === 'string' ? source : undefined}
+          />
+        </div>
       </div>
     </PageShell>
   );

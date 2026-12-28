@@ -443,40 +443,46 @@ export function SourceMigration({ manga }: { manga: Manga }) {
     review: 'Review',
   };
   return (
-    <div ref={stageRoot}>
+    <div ref={stageRoot} className="mx-auto w-full max-w-5xl">
       {stage !== 'review' && (
         <MigrationTitleSummary
           manga={manga}
           sourceName={formatSourceLabel(manga.source, sources, { loading: sourcesLoading })}
         />
       )}
-      <nav aria-label="Migration steps" className="mb-8">
-        <ol className="flex items-center">
+      <nav aria-label="Migration steps" className="mb-7">
+        <ol className="grid grid-cols-3 gap-1.5 rounded-2xl border border-border/60 bg-surface/50 p-1.5 shadow-sm">
           {steps.map((step, index) => {
             const done = index < active;
             const current = index === active;
             return (
-              <li key={step} className={`flex items-center ${index ? 'flex-1' : ''}`}>
-                {index > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className={`mx-2 h-px flex-1 sm:mx-3 ${done || current ? 'bg-primary/60' : 'bg-border'}`}
-                  />
-                )}
+              <li key={step} className="min-w-0">
                 <button
                   type="button"
                   aria-current={current ? 'step' : undefined}
                   aria-label={`Step ${index + 1} of ${steps.length}: ${stepLabels[step]}${done ? ', completed' : ''}`}
                   disabled={locked || index >= active}
                   onClick={step === 'options' ? edit : returnToMatches}
-                  className={`flex shrink-0 items-center gap-2 rounded-full py-1 pl-1 pr-3 text-sm transition focus-visible:outline-2 focus-visible:outline-primary ${current ? 'text-foreground' : done ? 'text-foreground/80 enabled:hover:text-primary' : 'text-muted-foreground'}`}
+                  className={`flex w-full items-center justify-center gap-2 rounded-xl px-2.5 py-2 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:justify-start sm:px-3.5 sm:text-sm ${
+                    current
+                      ? 'bg-background font-semibold text-foreground shadow-sm ring-1 ring-border/70'
+                      : done
+                        ? 'text-foreground/85 enabled:cursor-pointer enabled:hover:bg-background/60 enabled:hover:text-foreground'
+                        : 'text-muted-foreground/80'
+                  }`}
                 >
                   <span
-                    className={`flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${current ? 'bg-primary text-primary-foreground shadow-sm shadow-primary/30' : done ? 'bg-primary/15 text-primary' : 'border border-border text-muted-foreground'}`}
+                    className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tabular-nums transition-colors duration-150 ${
+                      current
+                        ? 'bg-primary text-primary-foreground shadow-sm shadow-primary/30'
+                        : done
+                          ? 'bg-primary/15 text-primary'
+                          : 'border border-border/80 bg-background/60 text-muted-foreground'
+                    }`}
                   >
-                    {done ? <Check size={14} /> : index + 1}
+                    {done ? <Check size={13} strokeWidth={2.5} /> : index + 1}
                   </span>
-                  <span className={`font-medium ${current ? '' : 'hidden sm:inline'}`}>
+                  <span className={`truncate ${current ? '' : 'hidden sm:inline'}`}>
                     {stepLabels[step]}
                   </span>
                 </button>

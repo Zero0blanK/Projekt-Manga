@@ -17,6 +17,9 @@ import {
   ChevronLeft,
   ChevronRight,
   MoreVertical,
+  X,
+  EyeOff,
+  ArrowRightLeft,
   type LucideIcon,
 } from 'lucide-react';
 import { buildImageProxyUrl } from '@projekt-manga/api-client';
@@ -47,7 +50,8 @@ export type MigrationTransferStatus =
 type SourceLabel = { id: string; name: string; lang: string };
 /** A source list longer than this scrolls in its own box instead of stretching the page. */
 const SCROLL_AFTER = 15;
-const listBox = (count: number) => (count > SCROLL_AFTER ? 'max-h-[70vh] overflow-y-auto' : '');
+const listBox = (count: number) =>
+  count > SCROLL_AFTER ? 'max-h-[70vh] overflow-x-hidden overflow-y-auto' : '';
 
 const optionInfo = (kind: ContentKind) => {
   const meta = KIND_META[kind];
@@ -71,27 +75,68 @@ const optionInfo = (kind: ContentKind) => {
   };
 };
 
-export function MigrationTitleSummary({ manga, sourceName }: { manga: Manga; sourceName: string }) {
+function AmbientBackdrop({ src, className }: { src: string | null; className: string }) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    setHidden(false);
+  }, [src]);
+  if (!src || hidden) return null;
   return (
-    <div className="mb-7 flex items-center gap-4 rounded-2xl border border-border/60 bg-surface/40 p-3 pr-5">
-      <Cover
-        sourceId={manga.source}
-        src={manga.thumbnailUrl}
-        alt=""
-        className="aspect-[2/3] w-12 shrink-0 sm:w-14"
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      src={src}
+      alt=""
+      aria-hidden="true"
+      decoding="async"
+      onError={() => setHidden(true)}
+      className={className}
+    />
+  );
+}
+
+export function MigrationTitleSummary({ manga, sourceName }: { manga: Manga; sourceName: string }) {
+  const meta = metaOf(manga);
+  const unitLabel = (manga.chapters === 1 ? meta.unit : meta.units).toLowerCase();
+  const backdropSrc = manga.thumbnailUrl
+    ? buildImageProxyUrl(manga.thumbnailUrl, manga.source)
+    : null;
+
+  return (
+    <div className="relative mb-5 overflow-hidden rounded-2xl border border-border/60 bg-surface/60 p-3.5 sm:p-4">
+      <AmbientBackdrop
+        src={backdropSrc}
+        className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-[0.14] blur-2xl saturate-150"
       />
-      <div className="min-w-0 flex-1">
-        <p className="text-[11px] font-medium uppercase tracking-widest text-muted-foreground">
-          Migrating from
-        </p>
-        <h2 title={manga.title} className="mt-1 truncate text-base font-semibold sm:text-lg">
-          {manga.title}
-        </h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">
-          {sourceName}
-          {manga.chapters > 0 &&
-            ` · ${manga.chapters} ${(manga.chapters === 1 ? metaOf(manga).unit : metaOf(manga).units).toLowerCase()}`}
-        </p>
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 bg-gradient-to-r from-surface/70 via-surface/85 to-surface/95"
+      />
+      <div className="relative flex items-center gap-4">
+        <Cover
+          sourceId={manga.source}
+          src={manga.thumbnailUrl}
+          alt=""
+          className="aspect-[2/3] w-14 shrink-0 rounded-xl shadow-md ring-1 ring-inset ring-foreground/10 sm:w-16"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border/70 bg-background/75 px-2.5 py-0.5 text-xs font-medium text-muted-foreground backdrop-blur-sm">
+              <ArrowRightLeft size={12} aria-hidden="true" className="text-primary" />
+              From {sourceName}
+            </span>
+            {manga.chapters > 0 && (
+              <span className="rounded-full bg-secondary/80 px-2.5 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+                {manga.chapters} {unitLabel}
+              </span>
+            )}
+          </div>
+          <h2
+            title={manga.title}
+            className="mt-2 truncate text-balance text-lg font-semibold tracking-tight text-foreground sm:text-xl"
+          >
+            {manga.title}
+          </h2>
+        </div>
       </div>
     </div>
   );
@@ -120,19 +165,36 @@ function MigrationToggle({
       aria-label={label}
       disabled={disabled}
       onClick={onToggle}
-      className="flex min-h-20 w-full items-center gap-3 px-4 py-3 text-left transition hover:bg-accent/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-50 sm:px-5"
+      className={`flex w-full items-center gap-3 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary disabled:opacity-50 ${
+        checked ? 'bg-primary/[0.035]' : ''
+      }`}
     >
-      {Icon && <Icon size={18} aria-hidden="true" className="shrink-0 text-muted-foreground" />}
+      {Icon && (
+        <span
+          aria-hidden="true"
+          className={`grid size-8 shrink-0 place-items-center rounded-lg border transition-colors duration-150 ${
+            checked
+              ? 'border-primary/25 bg-primary/10 text-primary'
+              : 'border-border/60 bg-background/70 text-muted-foreground'
+          }`}
+        >
+          <Icon size={15} />
+        </span>
+      )}
       <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium">{label}</span>
-        <span className="mt-1 block text-xs text-muted-foreground">{hint}</span>
+        <span className="block text-sm font-medium text-foreground">{label}</span>
+        <span className="mt-0.5 block text-pretty text-xs leading-relaxed text-muted-foreground">
+          {hint}
+        </span>
       </span>
       <span
         aria-hidden="true"
-        className={`relative h-6 w-11 shrink-0 rounded-full transition ${checked ? 'bg-primary' : 'bg-muted'}`}
+        className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 ${checked ? 'bg-primary' : 'bg-muted'}`}
       >
         <span
-          className={`absolute top-0.5 h-5 w-5 rounded-full bg-background transition ${checked ? 'left-[22px]' : 'left-0.5'}`}
+          className={`absolute top-0.5 h-5 w-5 rounded-full bg-background shadow-sm transition-transform duration-150 ${
+            checked ? 'translate-x-[22px]' : 'translate-x-0.5'
+          }`}
         />
       </span>
     </button>
@@ -192,6 +254,7 @@ export function MigrationOptionsStage({
       ),
     disabled,
   });
+
   return (
     <form
       onSubmit={(event) => {
@@ -199,275 +262,321 @@ export function MigrationOptionsStage({
         if (!disabled && selected.length) onApply();
       }}
     >
-      <h2 data-migration-stage-heading className="text-lg font-semibold tracking-tight">
-        What to carry over
-      </h2>
-      <p className="mt-1 text-sm text-muted-foreground">
-        Your history and progress on the original are always kept.
-      </p>
-      <div className="mt-4 overflow-hidden rounded-2xl border border-border/60 bg-surface/50">
-        <fieldset className="grid sm:grid-cols-2 [&>button]:border-border/40 [&>button:not(:last-of-type)]:border-b sm:[&>button:nth-last-of-type(2)]:border-b-0 sm:[&>button:nth-of-type(odd)]:border-r">
-          <legend className="sr-only">Data to carry over</legend>
-          {(Object.keys(info) as Array<keyof MigrationOptions>).map((key) => {
-            const { label, hint, icon: Icon } = info[key];
-            return (
-              <MigrationToggle
-                key={key}
-                label={label}
-                hint={hint}
-                icon={Icon}
-                checked={options[key]}
-                disabled={disabled}
-                onToggle={() => onOptions({ ...options, [key]: !options[key] })}
-              />
-            );
-          })}
-        </fieldset>
-      </div>
-      <div className="mt-10 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 className="text-lg font-semibold tracking-tight">Where to look</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Pick the sources to search, in order of preference. Drag a selected row, or use the
-            arrow keys, to reorder.
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={disabled || selected.length === sources.length}
-            onClick={() =>
-              onSources([
-                ...selected.map((source) => source.id),
-                ...available.map((source) => source.id),
-              ])
-            }
-          >
-            Select all
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={disabled || !selected.length}
-            onClick={() => onSources([])}
-          >
-            Clear
-          </Button>
-        </div>
-      </div>
-      <label className="relative mt-4 block">
-        <span className="sr-only">Filter sources</span>
-        <Search
-          size={17}
-          className="pointer-events-none absolute left-3 top-3.5 text-muted-foreground"
-        />
-        <input
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          disabled={disabled}
-          placeholder="Search sources…"
-          className="h-11 w-full rounded-xl border border-border bg-surface/40 pl-10 pr-4 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
-        />
-      </label>
-      <div className="mt-4 grid items-start gap-4 md:grid-cols-2">
-        <section
-          className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/40"
-          aria-labelledby="migration-selected-sources"
-        >
-          <h3
-            id="migration-selected-sources"
-            className="flex items-center justify-between border-b border-border/50 px-4 py-4 text-sm font-semibold"
-          >
-            Selected{' '}
-            <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
-              {selected.length}
-            </span>
-          </h3>
-          {/* The box scrolls, not the list: a drag measures the list against it. */}
-          <div className={listBox(visibleIds.length)}>
-            <ul
-              ref={order.listRef}
-              onClickCapture={(event) => {
-                if (order.takeSuppressedClick() && event.detail > 0) {
-                  event.preventDefault();
-                  event.stopPropagation();
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20.5rem] lg:items-start">
+        <div className="min-w-0 space-y-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 data-migration-stage-heading className="text-lg font-semibold tracking-tight">
+                Where to look
+              </h2>
+              <p className="mt-1 text-pretty text-sm text-muted-foreground">
+                Pick sources in priority order. Drag selected rows or use arrow keys to rank them.
+              </p>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 px-2.5 text-xs"
+                disabled={disabled || selected.length === sources.length}
+                onClick={() =>
+                  onSources([
+                    ...selected.map((source) => source.id),
+                    ...available.map((source) => source.id),
+                  ])
                 }
-              }}
-              className="space-y-1.5 p-2"
+              >
+                Select all
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-8 px-2.5 text-xs"
+                disabled={disabled || !selected.length}
+                onClick={() => onSources([])}
+              >
+                Clear
+              </Button>
+            </div>
+          </div>
+
+          <label className="relative block">
+            <span className="sr-only">Filter sources</span>
+            <Search
+              size={16}
+              className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              type="search"
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              disabled={disabled}
+              placeholder="Filter sources by name or language…"
+              className="h-10 w-full rounded-xl border border-border/70 bg-surface/50 pl-10 pr-4 text-sm outline-none transition-colors duration-150 placeholder:text-muted-foreground/70 focus-visible:border-primary/60 focus-visible:ring-2 focus-visible:ring-primary/25"
+            />
+          </label>
+
+          <div className="grid items-start gap-4 md:grid-cols-2">
+            <section
+              className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/50 shadow-sm"
+              aria-labelledby="migration-selected-sources"
             >
-              {selected.filter(matches).map((source) => {
-                const index = selected.findIndex((entry) => entry.id === source.id);
-                return (
-                  <li
-                    key={source.id}
-                    data-drag-id={source.id}
-                    style={order.itemStyle(source.id)}
-                    className={`overflow-hidden rounded-xl border bg-background ${
-                      order.dragging === source.id
-                        ? 'border-primary/60 ring-1 ring-primary/30'
-                        : 'border-border/50'
-                    }`}
-                  >
+              <h3
+                id="migration-selected-sources"
+                className="flex items-center justify-between border-b border-border/50 bg-surface/80 px-4 py-3 text-sm font-semibold"
+              >
+                Selected{' '}
+                <span className="rounded-full bg-primary/15 px-2 py-0.5 text-xs font-semibold tabular-nums text-primary">
+                  {selected.length}
+                </span>
+              </h3>
+              {/* The box scrolls, not the list: a drag measures the list against it. */}
+              <div className={listBox(visibleIds.length)}>
+                <ul
+                  ref={order.listRef}
+                  onClickCapture={(event) => {
+                    if (order.takeSuppressedClick() && event.detail > 0) {
+                      event.preventDefault();
+                      event.stopPropagation();
+                    }
+                  }}
+                  className="space-y-1.5 p-2.5"
+                >
+                  {selected.filter(matches).map((source) => {
+                    const index = selected.findIndex((entry) => entry.id === source.id);
+                    const rank = order.dragging ? order.position(source.id) + 1 : index + 1;
+                    return (
+                      <li
+                        key={source.id}
+                        data-drag-id={source.id}
+                        style={order.itemStyle(source.id)}
+                        className={`rounded-xl border bg-background transition-colors duration-150 ${
+                          order.dragging === source.id
+                            ? 'border-primary/70 ring-1 ring-primary/35'
+                            : 'border-border/60 hover:border-border'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          aria-pressed="true"
+                          aria-label={`Remove ${source.name} from selected sources`}
+                          onClick={() =>
+                            onSources(
+                              selected
+                                .filter((entry) => entry.id !== source.id)
+                                .map((entry) => entry.id),
+                            )
+                          }
+                          aria-description="Hold and drag to reorder, or use arrow up and down. Click to remove."
+                          className="group flex w-full cursor-grab touch-pan-y select-none items-center gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors duration-150 hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:cursor-grabbing"
+                          onKeyDown={(event) => {
+                            if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+                            event.preventDefault();
+                            const target = selected[index + (event.key === 'ArrowUp' ? -1 : 1)];
+                            if (target) reorder(source.id, target.id);
+                          }}
+                          onPointerDown={(event) => {
+                            if (event.button !== 0 || disabled) return;
+                            event.preventDefault();
+                            event.currentTarget.focus();
+                            order.start(source.id, event);
+                          }}
+                        >
+                          <span
+                            className={`grid size-7 shrink-0 place-items-center rounded-lg text-xs font-semibold tabular-nums ${
+                              rank === 1
+                                ? 'bg-primary/15 text-primary'
+                                : 'bg-secondary text-muted-foreground'
+                            }`}
+                          >
+                            {rank}
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium text-foreground">
+                              {source.name}
+                            </span>
+                            <span className="block text-xs text-muted-foreground">
+                              {sourceLanguageName(source.lang)}
+                            </span>
+                          </span>
+                          <X
+                            size={14}
+                            aria-hidden="true"
+                            className="shrink-0 text-muted-foreground/50 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                          />
+                          <GripVertical
+                            data-drag-grip
+                            size={16}
+                            aria-hidden="true"
+                            className="-my-2.5 -mr-3 box-content shrink-0 touch-none px-3 py-2.5 text-muted-foreground/70 group-hover:text-muted-foreground"
+                          />
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+              {!selected.length && (
+                <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-6 py-8 text-center">
+                  <span className="grid size-10 place-items-center rounded-xl border border-dashed border-border bg-background/60 text-muted-foreground/60">
+                    <Layers size={18} />
+                  </span>
+                  <p className="text-sm font-medium text-foreground">Build your search queue</p>
+                  <p className="max-w-56 text-pretty text-xs leading-relaxed text-muted-foreground">
+                    Pick sources from Available. Drag rows to set which source is checked first.
+                  </p>
+                </div>
+              )}
+              {selected.length > 0 && !selected.some(matches) && (
+                <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  No selected sources match your filter.
+                </p>
+              )}
+              <p className="sr-only" role="status">
+                {order.dragging
+                  ? 'Reordering selected sources.'
+                  : selected.map((source, index) => `${index + 1}. ${source.name}`).join(', ')}
+              </p>
+            </section>
+
+            <section
+              className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/50 shadow-sm"
+              aria-labelledby="migration-available-sources"
+            >
+              <h3
+                id="migration-available-sources"
+                className="flex items-center justify-between border-b border-border/50 bg-surface/80 px-4 py-3 text-sm font-semibold"
+              >
+                Available{' '}
+                <span className="rounded-full bg-secondary px-2 py-0.5 text-xs font-semibold tabular-nums text-muted-foreground">
+                  {available.length}
+                </span>
+              </h3>
+              <ul
+                className={`divide-y divide-border/40 ${listBox(available.filter(matches).length)}`}
+              >
+                {available.filter(matches).map((source) => (
+                  <li key={source.id}>
                     <button
                       type="button"
                       disabled={disabled}
-                      aria-pressed="true"
-                      aria-label={`Remove ${source.name} from selected sources`}
-                      onClick={() =>
-                        onSources(
-                          selected
-                            .filter((entry) => entry.id !== source.id)
-                            .map((entry) => entry.id),
-                        )
-                      }
-                      aria-description="Hold and drag to reorder, or use arrow up and down. Click to remove."
-                      className="flex w-full cursor-grab touch-pan-y select-none items-center gap-3 px-4 py-3 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary active:cursor-grabbing"
-                      onKeyDown={(event) => {
-                        if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
-                        event.preventDefault();
-                        const target = selected[index + (event.key === 'ArrowUp' ? -1 : 1)];
-                        if (target) reorder(source.id, target.id);
-                      }}
-                      onPointerDown={(event) => {
-                        if (event.button !== 0 || disabled) return;
-                        event.preventDefault();
-                        event.currentTarget.focus();
-                        order.start(source.id, event);
-                      }}
+                      aria-pressed="false"
+                      aria-label={`Select ${source.name}`}
+                      onClick={() => onSources([...selected.map((source) => source.id), source.id])}
+                      className="group flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors duration-150 hover:bg-accent/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
                     >
-                      <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-secondary text-xs font-medium text-muted-foreground">
-                        {order.dragging ? order.position(source.id) + 1 : index + 1}
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium">{source.name}</span>
-                        <span className="text-xs text-muted-foreground">
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium text-foreground">
+                          {source.name}
+                        </span>
+                        <span className="block text-xs text-muted-foreground">
                           {sourceLanguageName(source.lang)}
                         </span>
                       </span>
-                      <GripVertical
-                        data-drag-grip
-                        size={18}
+                      <span
                         aria-hidden="true"
-                        className="-my-3 -mr-4 ml-auto box-content shrink-0 touch-none px-4 py-3 text-muted-foreground"
-                      />
+                        className="grid size-7 shrink-0 place-items-center rounded-lg border border-border/60 bg-background/80 text-muted-foreground transition-colors duration-150 group-hover:border-primary/40 group-hover:bg-primary/10 group-hover:text-primary"
+                      >
+                        <Plus size={14} />
+                      </span>
                     </button>
                   </li>
+                ))}
+              </ul>
+              {!sources.length ? (
+                <p role="status" className="px-4 py-6 text-sm text-muted-foreground">
+                  Install another source to continue.{' '}
+                  <Link href="/discover?tab=extensions" className="text-primary hover:underline">
+                    Browse extensions
+                  </Link>
+                </p>
+              ) : !available.length ? (
+                <div className="flex min-h-40 flex-col items-center justify-center gap-2 px-4 py-8 text-center">
+                  <span className="grid size-10 place-items-center rounded-xl bg-primary/10 text-primary">
+                    <Check size={18} />
+                  </span>
+                  <p className="text-sm font-medium text-foreground">All sources queued</p>
+                  <p className="text-xs text-muted-foreground">
+                    Every installed source is in your search list.
+                  </p>
+                </div>
+              ) : (
+                !available.some(matches) && (
+                  <p className="px-4 py-6 text-center text-xs text-muted-foreground">
+                    No available sources match your filter.
+                  </p>
+                )
+              )}
+            </section>
+          </div>
+        </div>
+
+        <aside className="space-y-4 lg:sticky lg:top-6">
+          <div className="overflow-hidden rounded-2xl border border-border/60 bg-surface/50 shadow-sm">
+            <div className="border-b border-border/50 bg-surface/80 px-4 py-3">
+              <h3 className="text-sm font-semibold text-foreground">What to carry over</h3>
+              <p className="mt-0.5 text-pretty text-xs text-muted-foreground">
+                Your history and progress on the original are always kept.
+              </p>
+            </div>
+            <fieldset className="divide-y divide-border/40">
+              <legend className="sr-only">Data to carry over</legend>
+              {(Object.keys(info) as Array<keyof MigrationOptions>).map((key) => {
+                const { label, hint, icon: Icon } = info[key];
+                return (
+                  <MigrationToggle
+                    key={key}
+                    label={label}
+                    hint={hint}
+                    icon={Icon}
+                    checked={options[key]}
+                    disabled={disabled}
+                    onToggle={() => onOptions({ ...options, [key]: !options[key] })}
+                  />
                 );
               })}
-            </ul>
+            </fieldset>
           </div>
-          {!selected.length && (
-            <div className="flex min-h-36 flex-col items-center justify-center gap-2 px-6 py-8 text-center">
-              <Layers size={22} className="text-muted-foreground/50" />
-              <p className="text-sm font-medium">Build your search list</p>
-              <p className="max-w-56 text-xs leading-relaxed text-muted-foreground">
-                Select a source from Available. Drag selected rows to set your preferred order.
-              </p>
-            </div>
-          )}
-          {selected.length > 0 && !selected.some(matches) && (
-            <p className="px-4 py-6 text-sm text-muted-foreground">
-              No selected sources match your filter.
-            </p>
-          )}
-          <p className="sr-only" role="status">
-            {order.dragging
-              ? 'Reordering selected sources.'
-              : selected.map((source, index) => `${index + 1}. ${source.name}`).join(', ')}
-          </p>
-        </section>
-        <section
-          className="min-w-0 overflow-hidden rounded-2xl border border-border/60 bg-surface/40"
-          aria-labelledby="migration-available-sources"
-        >
-          <h3
-            id="migration-available-sources"
-            className="flex items-center justify-between border-b border-border/50 px-4 py-4 text-sm font-semibold"
-          >
-            Available{' '}
-            <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
-              {available.length}
-            </span>
-          </h3>
-          <ul className={`divide-y divide-border/40 ${listBox(available.filter(matches).length)}`}>
-            {available.filter(matches).map((source) => (
-              <li key={source.id}>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  aria-pressed="false"
-                  aria-label={`Select ${source.name}`}
-                  onClick={() => onSources([...selected.map((source) => source.id), source.id])}
-                  className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
-                >
-                  <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-muted-foreground">
-                    <Layers size={17} />
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium">{source.name}</span>
-                    <span className="text-xs text-muted-foreground">
-                      {sourceLanguageName(source.lang)}
-                    </span>
-                  </span>
-                  <Plus size={17} className="ml-auto shrink-0 text-muted-foreground" />
-                </button>
-              </li>
-            ))}
-          </ul>
-          {!sources.length ? (
-            <p role="status" className="px-4 py-6 text-sm text-muted-foreground">
-              Install another source to continue.{' '}
-              <Link href="/discover?tab=extensions" className="text-primary hover:underline">
-                Browse extensions
-              </Link>
-            </p>
-          ) : !available.length ? (
-            <div className="flex min-h-36 flex-col items-center justify-center gap-2 px-4 py-8 text-center">
-              <Check size={22} className="text-muted-foreground/50" />
-              <p className="text-sm text-muted-foreground">All sources are in your search list.</p>
-            </div>
-          ) : (
-            !available.some(matches) && (
-              <p className="px-4 py-6 text-sm text-muted-foreground">
-                No available sources match your filter.
-              </p>
-            )
-          )}
-        </section>
+
+          <div className="overflow-hidden rounded-2xl border border-border/60 bg-surface/50 shadow-sm">
+            <MigrationToggle
+              label="Hide sources without a match"
+              hint="Leave out source sections that finish searching with no results."
+              icon={EyeOff}
+              checked={hideUnmatched}
+              disabled={disabled}
+              onToggle={() => onHideUnmatched(!hideUnmatched)}
+            />
+          </div>
+        </aside>
       </div>
-      <div className="mt-4 overflow-hidden rounded-2xl border border-border/60 bg-surface/50">
-        <MigrationToggle
-          label="Hide sources without a match"
-          hint="Leave out source sections that finish searching with no results."
-          checked={hideUnmatched}
-          disabled={disabled}
-          onToggle={() => onHideUnmatched(!hideUnmatched)}
-        />
-      </div>
+
       <div
         data-action-bar
-        className="sticky bottom-0 z-20 mt-6 flex items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur"
+        className="sticky bottom-3 z-20 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg shadow-black/10 backdrop-blur-md"
       >
-        <div>
-          <p className="text-sm font-medium">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-medium tabular-nums text-foreground">
             {selected.length
               ? `${selected.length} source${selected.length === 1 ? '' : 's'} selected`
               : 'No sources selected'}
           </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">
             {selected.length
-              ? 'Searches run in the order shown.'
+              ? selected
+                  .slice(0, 4)
+                  .map((source) => source.name)
+                  .join(' → ') + (selected.length > 4 ? ` +${selected.length - 4} more` : '')
               : 'Select at least one source to search.'}
           </p>
         </div>
         <Button
           type="submit"
           disabled={disabled || !selected.length}
-          className="h-11 gap-2 sm:min-w-40"
+          className="h-10 gap-2 px-5 sm:min-w-36"
         >
           Apply
           <ArrowRight size={16} />
@@ -504,17 +613,27 @@ function MigrationSearchCard({
       }}
       onClick={() => onChoose(item)}
       onDragStart={(event) => event.preventDefault()}
-      className="group block w-full cursor-pointer select-none rounded-xl text-left focus-visible:outline-2 focus-visible:outline-primary"
+      className="group block w-full cursor-pointer select-none rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
-      <Cover
-        sourceId={item.source}
-        src={item.thumbnail_url ? buildImageProxyUrl(item.thumbnail_url, item.source) : null}
-        alt=""
-        className="aspect-[2/3] w-full transition group-hover:brightness-110"
-      />
+      <div className="relative overflow-hidden rounded-xl bg-secondary/50 shadow-sm ring-1 ring-inset ring-foreground/10">
+        <Cover
+          sourceId={item.source}
+          src={item.thumbnail_url ? buildImageProxyUrl(item.thumbnail_url, item.source) : null}
+          alt=""
+          className="aspect-[2/3] w-full transition-transform duration-200 ease-out group-hover:scale-[1.04]"
+        />
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-between bg-gradient-to-t from-black/80 via-black/35 to-transparent px-2.5 pb-2 pt-8 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+        >
+          <span className="rounded-md bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground shadow-sm">
+            Select
+          </span>
+        </div>
+      </div>
       <span
         title={item.title}
-        className="mt-2 block truncate text-sm font-medium group-hover:text-primary"
+        className="mt-2 line-clamp-2 text-pretty text-xs font-medium leading-snug text-foreground transition-colors duration-150 group-hover:text-primary sm:text-sm"
       >
         {item.title}
       </span>
@@ -562,33 +681,38 @@ function MigrationResultRail({
     });
   return (
     <>
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2">
-          <h3 className="truncate text-base font-semibold">{source.name}</h3>
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {sourceLanguageName(source.lang)} · {rows.length} result{rows.length === 1 ? '' : 's'}
+      <div className="mb-3.5 flex items-center justify-between gap-3">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <h3 className="truncate text-base font-semibold text-foreground">{source.name}</h3>
+          <span className="rounded-full bg-secondary/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            {sourceLanguageName(source.lang)}
+          </span>
+          <span className="text-xs tabular-nums text-muted-foreground">
+            {rows.length} result{rows.length === 1 ? '' : 's'}
           </span>
         </div>
-        <div className="flex gap-1">
+        <div className="flex shrink-0 gap-1">
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="icon"
+            className="size-8 rounded-full"
             disabled={!edges.left}
             aria-label={`Previous results from ${source.name}`}
             onClick={() => move(-1)}
           >
-            <ChevronLeft size={18} />
+            <ChevronLeft size={16} />
           </Button>
           <Button
             type="button"
-            variant="ghost"
+            variant="outline"
             size="icon"
+            className="size-8 rounded-full"
             disabled={!edges.right}
             aria-label={`Next results from ${source.name}`}
             onClick={() => move(1)}
           >
-            <ChevronRight size={18} />
+            <ChevronRight size={16} />
           </Button>
         </div>
       </div>
@@ -598,7 +722,7 @@ function MigrationResultRail({
         tabIndex={0}
         aria-label={`${KIND_META[kind].label} results from ${source.name}`}
         onScroll={updateEdges}
-        className="flex snap-x snap-proximity gap-4 overflow-x-auto pb-3 focus-visible:outline-2 focus-visible:outline-primary"
+        className="flex snap-x snap-proximity gap-3.5 overflow-x-auto pb-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary sm:gap-4"
       >
         {rows.map((item) => (
           <li key={`${item.source}:${item.id}`} className="w-32 shrink-0 snap-start sm:w-36">
@@ -650,60 +774,95 @@ export function MigrationMatchesStage({
 }) {
   const label = KIND_META[kind].label.toLowerCase();
   const visible = results.filter((item) => sources.some((source) => source.id === item.source));
+  const searchPercent = status.sourceIds.length
+    ? Math.round((status.settled.length / status.sourceIds.length) * 100)
+    : 0;
+
   return (
     <>
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 data-migration-stage-heading className="text-xl font-semibold">
-            Find the replacement
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Choose the matching title. Hold a cover, or press Space, to preview it first.
-          </p>
+      <div className="rounded-2xl border border-border/60 bg-surface/50 p-4 shadow-sm sm:p-5">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 data-migration-stage-heading className="text-lg font-semibold tracking-tight">
+              Find the replacement
+            </h2>
+            <p className="mt-1 text-pretty text-sm text-muted-foreground">
+              Click a cover to review it for migration. Hold a cover, or press Space, to inspect
+              details first.
+            </p>
+          </div>
+          <Button type="button" size="sm" variant="outline" onClick={onEdit}>
+            Edit sources &amp; data
+          </Button>
         </div>
-        <Button variant="outline" onClick={onEdit}>
-          Edit sources &amp; data
-        </Button>
-      </div>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (query.trim() && !disabled) onSearch();
-        }}
-        className="relative mt-5 flex items-center gap-2 rounded-full border border-border bg-surface/60 p-1.5 pl-4 focus-within:ring-2 focus-within:ring-primary/30"
-      >
-        <Search size={19} className="shrink-0 text-muted-foreground" />
-        <input
-          type="search"
-          aria-label={`Search ${label} for migration`}
-          placeholder={`Search ${label}…`}
-          value={query}
-          disabled={disabled}
-          onChange={(event) => onQuery(event.target.value)}
-          className="h-9 min-w-0 flex-1 bg-transparent px-2 text-sm outline-none"
-        />
-        <Button type="submit" disabled={disabled || !query.trim()} className="rounded-full px-5">
-          Search
-        </Button>
-      </form>
-      <div
-        role="status"
-        className="mt-3 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-      >
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (query.trim() && !disabled) onSearch();
+          }}
+          className="relative mt-4 flex items-center gap-2 rounded-xl border border-border/80 bg-background p-1.5 pl-3.5 transition-shadow duration-150 focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/25"
+        >
+          <Search size={17} className="shrink-0 text-muted-foreground" />
+          <input
+            type="search"
+            aria-label={`Search ${label} for migration`}
+            placeholder={`Search ${label}…`}
+            value={query}
+            disabled={disabled}
+            onChange={(event) => onQuery(event.target.value)}
+            className="h-9 min-w-0 flex-1 bg-transparent px-1 text-sm outline-none"
+          />
+          <Button
+            type="submit"
+            size="sm"
+            disabled={disabled || !query.trim()}
+            className="h-9 rounded-lg px-4"
+          >
+            Search
+          </Button>
+        </form>
+
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div role="status" className="flex flex-wrap items-center gap-2 tabular-nums">
+            {status.state === 'searching' && (
+              <Loader2 size={14} className="animate-spin text-primary motion-reduce:animate-none" />
+            )}
+            <span>
+              {status.settled.length} of {status.sourceIds.length} sources searched
+            </span>
+            {visible.length > 0 && (
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 font-medium text-primary">
+                {visible.length} match{visible.length === 1 ? '' : 'es'}
+              </span>
+            )}
+            {status.failed.length > 0 && (
+              <span className="rounded-full bg-destructive/10 px-2 py-0.5 font-medium text-destructive">
+                {status.failed.length} unavailable
+              </span>
+            )}
+            {status.state === 'paused' && status.settled.length < status.sourceIds.length && (
+              <span>· Search paused</span>
+            )}
+          </div>
+          {status.state === 'searching' && (
+            <span className="tabular-nums text-muted-foreground">{searchPercent}%</span>
+          )}
+        </div>
         {status.state === 'searching' && (
-          <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
-        )}
-        <span>
-          {status.settled.length} of {status.sourceIds.length} sources searched
-        </span>
-        {status.failed.length > 0 && (
-          <span className="text-destructive">· {status.failed.length} unavailable</span>
-        )}
-        {status.state === 'paused' && status.settled.length < status.sourceIds.length && (
-          <span>· Search paused</span>
+          <div
+            aria-hidden="true"
+            className="mt-2 h-1 w-full overflow-hidden rounded-full bg-secondary"
+          >
+            <div
+              className="h-full rounded-full bg-primary transition-[width] duration-200 ease-out"
+              style={{ width: `${Math.max(8, searchPercent)}%` }}
+            />
+          </div>
         )}
       </div>
-      <div className="mt-7 space-y-6">
+
+      <div className="mt-5 space-y-4">
         {sources.map((source) => {
           const rows = visible.filter((item) => item.source === source.id);
           const settled = status.settled.includes(source.id);
@@ -712,7 +871,7 @@ export function MigrationMatchesStage({
           return (
             <section
               key={source.id}
-              className="min-w-0 border-b border-border/40 pb-6 last:border-0"
+              className="min-w-0 rounded-2xl border border-border/60 bg-surface/40 p-4 shadow-sm sm:p-5"
             >
               {rows.length ? (
                 <>
@@ -733,37 +892,56 @@ export function MigrationMatchesStage({
                 </>
               ) : (
                 <>
-                  <h3 className="text-base font-semibold">
-                    {source.name}{' '}
-                    <span className="ml-1 text-xs font-normal text-muted-foreground">
-                      {sourceLanguageName(source.lang)}
-                    </span>
-                  </h3>
-                  <div
-                    className={`mt-3 flex items-center gap-2 rounded-xl border border-dashed p-5 text-sm ${failed ? 'border-destructive/30 text-destructive' : 'border-border text-muted-foreground'}`}
-                  >
-                    {failed ? (
-                      <>
-                        <AlertCircle size={16} />
-                        This source could not be searched.
-                      </>
-                    ) : settled ? (
-                      `No matching ${label} found.`
-                    ) : status.state === 'searching' ? (
-                      <>
-                        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
-                        Searching…
-                      </>
-                    ) : (
-                      'Search paused. Resume to search this source.'
-                    )}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h3 className="truncate text-base font-semibold text-foreground">
+                        {source.name}
+                      </h3>
+                      <span className="rounded-full bg-secondary/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        {sourceLanguageName(source.lang)}
+                      </span>
+                    </div>
                   </div>
+                  {!settled && !failed && status.state === 'searching' ? (
+                    <div
+                      role="status"
+                      aria-label={`Searching ${source.name}`}
+                      className="mt-3.5 flex gap-3.5 overflow-hidden"
+                    >
+                      {[0, 1, 2, 3].map((slot) => (
+                        <div key={slot} aria-hidden="true" className="w-32 shrink-0 sm:w-36">
+                          <div className="aspect-[2/3] w-full animate-pulse rounded-xl bg-secondary/70" />
+                          <div className="mt-2 h-3 w-4/5 animate-pulse rounded bg-secondary/60" />
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div
+                      className={`mt-3 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3.5 text-sm ${
+                        failed
+                          ? 'border-destructive/35 bg-destructive/[0.04] text-destructive'
+                          : 'border-border/70 bg-background/40 text-muted-foreground'
+                      }`}
+                    >
+                      {failed ? (
+                        <>
+                          <AlertCircle size={16} className="shrink-0" />
+                          This source could not be searched.
+                        </>
+                      ) : settled ? (
+                        `No matching ${label} found.`
+                      ) : (
+                        'Search paused. Resume to search this source.'
+                      )}
+                    </div>
+                  )}
                 </>
               )}
             </section>
           );
         })}
       </div>
+
       {!visible.length && status.state !== 'searching' && (
         <p className="mt-6 text-sm text-muted-foreground">
           {status.failed.length === status.sourceIds.length && status.failed.length
@@ -772,14 +950,15 @@ export function MigrationMatchesStage({
         </p>
       )}
       {status.state !== 'searching' && (
-        <div className="mt-6 flex flex-wrap gap-3">
+        <div className="mt-5 flex flex-wrap gap-2.5">
           {status.state === 'paused' && status.settled.length < status.sourceIds.length && (
-            <Button variant="outline" onClick={onResume}>
+            <Button type="button" variant="outline" onClick={onResume}>
               Search remaining sources
             </Button>
           )}
           {(status.failed.length > 0 || !visible.length) && (
             <Button
+              type="button"
               variant="outline"
               disabled={disabled || !status.sourceIds.length}
               onClick={onRetry}
@@ -839,42 +1018,69 @@ export function MigrationReviewStage({
   const info = optionInfo(kindOf(manga));
   const units = (count: number) => (count === 1 ? meta.unit : meta.units).toLowerCase();
   const thumbnail = details?.thumbnail_url || selected.thumbnail_url;
+  const replacementCover = thumbnail ? buildImageProxyUrl(thumbnail, selected.source) : null;
+  const originalCover = manga.thumbnailUrl
+    ? buildImageProxyUrl(manga.thumbnailUrl, manga.source)
+    : null;
+  const fromTotal = originalCount ?? manga.chapters;
+  const toTotal = details?.chapters.length ?? null;
+  const delta = toTotal !== null ? toTotal - fromTotal : null;
+
   if (transfer.state === 'success')
     return (
-      <section className="rounded-2xl border border-border/60 bg-surface/50 px-6 py-12 text-center">
-        <div className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-primary/15 text-primary">
-          <Check size={24} />
+      <section className="relative overflow-hidden rounded-2xl border border-border/60 bg-surface/60 px-6 py-12 text-center shadow-sm">
+        <AmbientBackdrop
+          src={replacementCover}
+          className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-[0.12] blur-3xl saturate-150"
+        />
+        <div className="relative mx-auto flex max-w-md flex-col items-center">
+          <div className="relative">
+            <Cover
+              sourceId={selected.source}
+              src={replacementCover}
+              alt=""
+              className="aspect-[2/3] w-24 rounded-xl shadow-lg ring-1 ring-inset ring-foreground/15"
+            />
+            <span className="absolute -bottom-2 -right-2 grid size-9 place-items-center rounded-full border-2 border-background bg-emerald-500 text-white shadow-md">
+              <Check size={18} strokeWidth={2.5} />
+            </span>
+          </div>
+          <h2
+            tabIndex={-1}
+            data-migration-outcome
+            className="mt-6 text-balance text-2xl font-semibold tracking-tight"
+          >
+            Migration complete
+          </h2>
+          <p role="status" className="mt-2 text-pretty text-sm text-muted-foreground">
+            Your selected data is now available on {replacementSource}. The original was removed
+            from your library and its downloads were deleted. Its history and progress are retained.
+          </p>
+          <Button asChild className="mt-6 h-11 px-6">
+            <Link href={titleHref({ id: transfer.targetId, kind: manga.kind })}>
+              Open migrated title
+              <ArrowRight size={16} className="ml-2" />
+            </Link>
+          </Button>
         </div>
-        <h2 tabIndex={-1} data-migration-outcome className="mt-4 text-2xl font-semibold">
-          Migration complete
-        </h2>
-        <p role="status" className="mt-2 text-sm text-muted-foreground">
-          Your selected data is now available on {replacementSource}. The original was removed from
-          your library and its downloads were deleted. Its history and progress are retained.
-        </p>
-        <Button asChild className="mt-6 h-11">
-          <Link href={titleHref({ id: transfer.targetId, kind: manga.kind })}>
-            Open migrated title
-            <ArrowRight size={16} className="ml-2" />
-          </Link>
-        </Button>
       </section>
     );
+
   return (
     <>
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <h2 data-migration-stage-heading className="text-xl font-semibold">
+          <h2 data-migration-stage-heading className="text-xl font-semibold tracking-tight">
             Review and migrate
           </h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Confirm the replacement and the data you want to keep.
+          <p className="mt-1 text-pretty text-sm text-muted-foreground">
+            Compare the two editions and confirm what transfers to {replacementSource}.
           </p>
         </div>
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" disabled={saving} aria-label="Migration options">
-              <MoreVertical size={20} />
+            <Button variant="outline" size="icon" disabled={saving} aria-label="Migration options">
+              <MoreVertical size={18} />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-52">
@@ -915,164 +1121,268 @@ export function MigrationReviewStage({
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <div className="mt-5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-stretch gap-3 rounded-2xl border border-border/60 bg-surface/50 p-4 sm:gap-6 sm:p-6">
-        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:gap-4">
-          <Cover
-            sourceId={manga.source}
-            src={manga.thumbnailUrl}
-            alt=""
-            className="aspect-[2/3] w-[72px] shrink-0 sm:w-24"
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-medium uppercase tracking-widest text-muted-foreground">
-              From
-            </p>
-            <h3 title={manga.title} className="mt-2 truncate text-sm font-semibold sm:text-base">
-              {manga.title}
-            </h3>
-            <p className="mt-2 text-xs text-muted-foreground">{originalSource}</p>
-            <p className="mt-1 text-xs text-muted-foreground">
-              {originalCount ?? manga.chapters} {units(originalCount ?? manga.chapters)}
-            </p>
+
+      <div className="relative mt-5 overflow-hidden rounded-2xl border border-border/60 bg-surface/60 p-4 shadow-sm sm:p-6">
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0 grid grid-cols-2">
+          <div className="relative overflow-hidden">
+            <AmbientBackdrop
+              src={originalCover}
+              className="h-full w-full scale-110 object-cover opacity-[0.11] blur-3xl saturate-150"
+            />
+          </div>
+          <div className="relative overflow-hidden">
+            <AmbientBackdrop
+              src={replacementCover}
+              className="h-full w-full scale-110 object-cover opacity-[0.13] blur-3xl saturate-150"
+            />
           </div>
         </div>
-        <span className="grid size-8 self-center place-items-center rounded-full border border-border bg-background sm:size-10">
-          <ArrowRight size={18} className="text-primary" aria-label="Migrates to" />
-        </span>
-        <div className="flex min-w-0 flex-col gap-3 sm:flex-row sm:gap-4">
-          <Cover
-            sourceId={selected.source}
-            src={thumbnail ? buildImageProxyUrl(thumbnail, selected.source) : null}
-            alt=""
-            className="aspect-[2/3] w-[72px] shrink-0 sm:w-24"
-          />
-          <div className="min-w-0 flex-1">
-            <p className="text-[11px] font-medium uppercase tracking-widest text-primary">To</p>
-            <h3
-              title={details?.title ?? selected.title}
-              className="mt-2 truncate text-sm font-semibold sm:text-base"
-            >
-              {details?.title ?? selected.title}
-            </h3>
-            <p className="mt-2 text-xs text-muted-foreground">{replacementSource}</p>
-            {details && (
-              <p className="mt-1 text-xs text-muted-foreground">
-                {details.chapters.length} {units(details.chapters.length)}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 bg-background/55 backdrop-blur-[2px]"
+        />
+
+        <div className="relative grid grid-cols-1 items-center gap-4 sm:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] sm:gap-6">
+          <div className="flex min-w-0 items-start gap-3.5 rounded-xl border border-border/60 bg-background/75 p-3.5 backdrop-blur-sm">
+            <Cover
+              sourceId={manga.source}
+              src={manga.thumbnailUrl}
+              alt=""
+              className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-md ring-1 ring-inset ring-foreground/10 sm:w-24"
+            />
+            <div className="min-w-0 flex-1">
+              <span className="inline-flex rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                From
+              </span>
+              <h3
+                title={manga.title}
+                className="mt-2 line-clamp-2 text-balance text-sm font-semibold leading-snug text-foreground sm:text-base"
+              >
+                {manga.title}
+              </h3>
+              <p className="mt-1.5 truncate text-xs font-medium text-muted-foreground">
+                {originalSource}
               </p>
+              <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                {fromTotal} {units(fromTotal)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-row items-center justify-center gap-2 sm:flex-col">
+            <span className="grid size-10 place-items-center rounded-full border border-primary/30 bg-background shadow-sm">
+              <ArrowRight
+                size={18}
+                className="rotate-90 text-primary sm:rotate-0"
+                aria-label="Migrates to"
+              />
+            </span>
+            {delta !== null && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                  delta > 0
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : delta < 0
+                      ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                      : 'bg-secondary text-muted-foreground'
+                }`}
+              >
+                {delta > 0 ? `+${delta}` : delta === 0 ? 'Same' : `${delta}`}
+              </span>
             )}
+          </div>
+
+          <div className="flex min-w-0 items-start gap-3.5 rounded-xl border border-primary/35 bg-background/85 p-3.5 shadow-sm backdrop-blur-sm">
+            <Cover
+              sourceId={selected.source}
+              src={replacementCover}
+              alt=""
+              className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-md ring-1 ring-inset ring-primary/25 sm:w-24"
+            />
+            <div className="min-w-0 flex-1">
+              <span className="inline-flex rounded-full bg-primary/15 px-2 py-0.5 text-[11px] font-semibold text-primary">
+                To
+              </span>
+              <h3
+                title={details?.title ?? selected.title}
+                className="mt-2 line-clamp-2 text-balance text-sm font-semibold leading-snug text-foreground sm:text-base"
+              >
+                {details?.title ?? selected.title}
+              </h3>
+              <p className="mt-1.5 truncate text-xs font-medium text-foreground/80">
+                {replacementSource}
+              </p>
+              {details && (
+                <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                  {details.chapters.length} {units(details.chapters.length)}
+                </p>
+              )}
+            </div>
           </div>
         </div>
       </div>
+
       {preview === 'loading' && (
         <div
           role="status"
-          className="mt-6 flex items-center gap-2 rounded-xl border border-border p-5 text-sm text-muted-foreground"
+          className="mt-5 flex items-center gap-2.5 rounded-2xl border border-border/60 bg-surface/50 p-5 text-sm text-muted-foreground"
         >
-          <Loader2 size={18} className="animate-spin motion-reduce:animate-none" />
+          <Loader2 size={18} className="animate-spin text-primary motion-reduce:animate-none" />
           Loading {units(1)} comparison…
         </div>
       )}
       {preview === 'error' && (
-        <div role="alert" className="mt-6 rounded-xl border border-destructive/30 p-5 text-sm">
-          <p>{error}</p>
-          <Button variant="outline" className="mt-3" onClick={onRetryPreview}>
+        <div
+          role="alert"
+          className="mt-5 rounded-2xl border border-destructive/35 bg-destructive/[0.04] p-5 text-sm"
+        >
+          <p className="text-foreground">{error}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="mt-3"
+            onClick={onRetryPreview}
+          >
             Retry comparison
           </Button>
         </div>
       )}
       {details && preview === 'ready' && (
         <>
-          <section className="mt-6 rounded-xl border border-border/60 p-4">
-            <h3 className="text-sm font-semibold">Transfer summary</h3>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {(Object.keys(info) as Array<keyof MigrationOptions>)
-                .filter((key) => options[key])
-                .map((key) => (
-                  <span key={key} className="rounded-full bg-secondary px-3 py-1 text-xs">
-                    {info[key].label}
-                  </span>
-                ))}
-              {!Object.values(options).some(Boolean) && (
-                <span className="text-xs text-muted-foreground">
-                  Add the replacement title without copying extra data.
-                </span>
-              )}
+          <section className="mt-5 rounded-2xl border border-border/60 bg-surface/50 p-4 shadow-sm sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">Transfer summary</h3>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 px-2 text-xs"
+                onClick={onEdit}
+              >
+                Edit choices
+              </Button>
             </div>
-            {options.read && (
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              {(Object.keys(info) as Array<keyof MigrationOptions>).map((key) => {
+                const enabled = options[key];
+                const { label, icon: Icon } = info[key];
+                return (
+                  <div
+                    key={key}
+                    className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-xs ${
+                      enabled
+                        ? 'border-primary/25 bg-primary/[0.05] text-foreground'
+                        : 'border-border/50 bg-background/40 text-muted-foreground/75'
+                    }`}
+                  >
+                    <Icon
+                      size={14}
+                      aria-hidden="true"
+                      className={
+                        enabled ? 'shrink-0 text-primary' : 'shrink-0 text-muted-foreground/60'
+                      }
+                    />
+                    <span className={enabled ? 'font-medium' : 'line-through'}>{label}</span>
+                    {enabled && (
+                      <Check
+                        size={13}
+                        aria-hidden="true"
+                        className="ml-auto shrink-0 text-primary"
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            {!Object.values(options).some(Boolean) && (
               <p className="mt-3 text-xs text-muted-foreground">
+                Add the replacement title without copying extra data.
+              </p>
+            )}
+            {options.read && (
+              <p className="mt-3 rounded-xl bg-background/70 px-3.5 py-2.5 text-pretty text-xs leading-relaxed text-muted-foreground tabular-nums">
                 {originalReadCount === 0
                   ? `You haven't finished any ${units(0)} of the original yet, so there is no completed progress to carry over.`
                   : `${matchedCount} replacement ${units(matchedCount)} will keep completed progress from ${originalReadCount} ${meta.pastVerb.toLowerCase()} ${units(originalReadCount)}. ${meta.units} absent from the replacement are skipped.`}
               </p>
             )}
-            {(originalCount ?? manga.chapters) > details.chapters.length && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                The replacement lists {(originalCount ?? manga.chapters) - details.chapters.length}{' '}
-                fewer {units((originalCount ?? manga.chapters) - details.chapters.length)} than the
-                original.
-                {meta.showMangaCredits &&
-                  ' Different scanlation groups and split chapters often account for this.'}
-              </p>
+            {fromTotal > details.chapters.length && (
+              <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-500/30 bg-amber-500/[0.06] px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <p className="text-pretty leading-relaxed tabular-nums">
+                  The replacement lists {fromTotal - details.chapters.length} fewer{' '}
+                  {units(fromTotal - details.chapters.length)} than the original.
+                  {meta.showMangaCredits &&
+                    ' Different scanlation groups and split chapters often account for this.'}
+                </p>
+              </div>
             )}
           </section>
+
           {transfer.state === 'partial' && (
             <div
               role="alert"
-              className="mt-5 flex gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4"
+              className="mt-4 flex gap-3 rounded-2xl border border-destructive/35 bg-destructive/5 p-4"
             >
-              <AlertCircle size={18} className="shrink-0 text-destructive" />
+              <AlertCircle size={18} className="mt-0.5 shrink-0 text-destructive" />
               <div>
                 <p className="text-sm font-semibold">Some data still needs to transfer</p>
-                <p className="mt-1 text-xs text-muted-foreground">{transfer.message}</p>
+                <p className="mt-1 text-pretty text-xs text-muted-foreground">{transfer.message}</p>
               </div>
             </div>
           )}
+
           <div
             data-action-bar
-            className="sticky bottom-0 z-20 mt-8 flex flex-wrap items-center justify-between gap-3 border-t border-border/60 bg-background/95 py-4 backdrop-blur"
+            className="sticky bottom-3 z-20 mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border/70 bg-background/90 px-4 py-3 shadow-lg shadow-black/10 backdrop-blur-md"
           >
-            <p role="status" className="text-xs text-muted-foreground">
+            <p role="status" className="min-w-0 flex-1 text-pretty text-xs text-muted-foreground">
               {transfer.state === 'saving'
                 ? transfer.label
                 : linking
                   ? 'Linking this source…'
                   : 'Migrating moves this title to the new source and removes the original. Linking keeps both.'}
             </p>
-            {onLink && (
-              <Button
-                variant="outline"
-                disabled={saving || preview !== 'ready'}
-                onClick={onLink}
-                title={`Keep this title, and ${meta.verb.toLowerCase()} ${units(0)} it lacks from this source`}
-                className="h-11 w-full gap-2 sm:w-auto"
-              >
-                {linking ? (
-                  <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
-                ) : (
-                  <Layers size={16} />
-                )}
-                Link as another source
-              </Button>
-            )}
-            <Button
-              disabled={saving}
-              onClick={onMigrate}
-              className="h-11 w-full gap-2 sm:w-auto sm:min-w-40"
-            >
-              {saving ? (
-                <>
-                  <Loader2 size={16} className="animate-spin motion-reduce:animate-none" />
-                  Migrating…
-                </>
-              ) : transfer.state === 'partial' ? (
-                'Retry remaining transfers'
-              ) : (
-                <>
-                  Migrate
-                  <ArrowRight size={16} />
-                </>
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+              {onLink && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={saving || preview !== 'ready'}
+                  onClick={onLink}
+                  title={`Keep this title, and ${meta.verb.toLowerCase()} ${units(0)} it lacks from this source`}
+                  className="h-10 flex-1 gap-2 sm:flex-none"
+                >
+                  {linking ? (
+                    <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
+                  ) : (
+                    <Layers size={15} />
+                  )}
+                  Link as another source
+                </Button>
               )}
-            </Button>
+              <Button
+                type="button"
+                disabled={saving}
+                onClick={onMigrate}
+                className="h-10 flex-1 gap-2 px-5 sm:min-w-36 sm:flex-none"
+              >
+                {saving ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin motion-reduce:animate-none" />
+                    Migrating…
+                  </>
+                ) : transfer.state === 'partial' ? (
+                  'Retry remaining transfers'
+                ) : (
+                  <>
+                    Migrate
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </Button>
+            </div>
           </div>
         </>
       )}

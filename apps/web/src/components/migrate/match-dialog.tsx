@@ -2,7 +2,7 @@
 
 import { useLatest } from '@/lib/use-latest';
 import { useEffect, useState } from 'react';
-import { ArrowLeft, Loader2, Search } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Loader2, Search } from 'lucide-react';
 import {
   buildImageProxyUrl,
   getSourceMangaDetails,
@@ -112,13 +112,14 @@ export function MatchDialog({
       Math.max(best, Number.isFinite(chapter.chapter_number) ? chapter.chapter_number : 0),
     0,
   );
+  const delta = shown?.state === 'ready' ? chapters.length - manga.chapters : null;
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>
-            {view.kind === 'preview' ? 'Replacement' : 'Choose a replacement'}
+            {view.kind === 'preview' ? 'Replacement preview' : 'Choose a replacement'}
           </DialogTitle>
           <DialogDescription>
             For <span className="font-medium text-foreground">{manga.title}</span>
@@ -126,45 +127,77 @@ export function MatchDialog({
         </DialogHeader>
         {view.kind === 'preview' ? (
           <div className="space-y-4">
-            <div className="flex gap-4">
-              <Cover
-                src={
-                  (shown?.value?.thumbnail_url ?? view.found.thumbnailUrl)
-                    ? buildImageProxyUrl(
-                        shown?.value?.thumbnail_url ?? view.found.thumbnailUrl,
-                        view.found.sourceId,
-                      )
-                    : null
-                }
-                alt=""
-                className="aspect-[2/3] w-28 shrink-0 sm:w-32"
-              />
-              <div className="min-w-0 flex-1 space-y-1.5 text-sm">
-                <h3 className="text-base font-semibold leading-snug">
-                  {shown?.value?.title ?? view.found.title}
-                </h3>
-                <p className="text-muted-foreground">{nameOf(view.found.sourceId)}</p>
+            <div className="flex flex-col gap-4 rounded-2xl border border-border/60 bg-surface/50 p-4 sm:flex-row">
+              <div className="flex items-center gap-3 self-start sm:flex-col sm:gap-2">
+                <div className="flex items-center gap-2.5">
+                  <Cover
+                    sourceId={manga.source}
+                    src={manga.thumbnailUrl}
+                    alt=""
+                    className="aspect-[2/3] w-16 shrink-0 rounded-lg opacity-80 shadow-sm ring-1 ring-inset ring-foreground/10 sm:w-20"
+                  />
+                  <ArrowRight size={15} className="shrink-0 text-primary" aria-hidden="true" />
+                  <Cover
+                    src={
+                      (shown?.value?.thumbnail_url ?? view.found.thumbnailUrl)
+                        ? buildImageProxyUrl(
+                            shown?.value?.thumbnail_url ?? view.found.thumbnailUrl,
+                            view.found.sourceId,
+                          )
+                        : null
+                    }
+                    alt=""
+                    className="aspect-[2/3] w-20 shrink-0 rounded-lg shadow-md ring-1 ring-inset ring-primary/30 sm:w-24"
+                  />
+                </div>
+              </div>
+              <div className="min-w-0 flex-1 space-y-2 text-sm">
+                <div>
+                  <h3 className="text-balance text-base font-semibold leading-snug text-foreground">
+                    {shown?.value?.title ?? view.found.title}
+                  </h3>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
+                      {nameOf(view.found.sourceId)}
+                    </span>
+                    {delta !== null && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                          delta > 0
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : delta < 0
+                              ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                              : 'bg-secondary text-muted-foreground'
+                        }`}
+                      >
+                        {delta > 0 ? `+${delta}` : delta === 0 ? 'Same count' : `${delta}`}
+                      </span>
+                    )}
+                  </div>
+                </div>
                 {shown?.state === 'loading' && (
-                  <p className="flex items-center gap-2 text-muted-foreground">
-                    <Loader2 size={14} className="animate-spin" aria-hidden="true" /> Loading
-                    details…
+                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 size={14} className="animate-spin text-primary" aria-hidden="true" />{' '}
+                    Loading details…
                   </p>
                 )}
                 {shown?.state === 'error' && (
-                  <p className="text-destructive">The source could not load this title.</p>
+                  <p className="text-xs text-destructive">The source could not load this title.</p>
                 )}
                 {shown?.value && (
-                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+                  <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
                     {!!shown.value.author?.length && (
                       <>
                         <dt className="text-muted-foreground">Author</dt>
-                        <dd>{shown.value.author.join(', ')}</dd>
+                        <dd className="text-foreground">{shown.value.author.join(', ')}</dd>
                       </>
                     )}
                     <dt className="text-muted-foreground">Status</dt>
-                    <dd className="capitalize">{shown.value.status.toLowerCase() || 'unknown'}</dd>
+                    <dd className="capitalize text-foreground">
+                      {shown.value.status.toLowerCase() || 'unknown'}
+                    </dd>
                     <dt className="text-muted-foreground">{metaOf(manga).units}</dt>
-                    <dd>
+                    <dd className="tabular-nums text-foreground">
                       {chapters.length}
                       {latest > 0 && ` · up to ${latest}`}
                       <span className="text-muted-foreground"> (yours: {manga.chapters})</span>
@@ -172,7 +205,9 @@ export function MatchDialog({
                     {!!shown.value.genres.length && (
                       <>
                         <dt className="text-muted-foreground">Genres</dt>
-                        <dd>{shown.value.genres.slice(0, 8).join(', ')}</dd>
+                        <dd className="text-pretty text-foreground/90">
+                          {shown.value.genres.slice(0, 8).join(', ')}
+                        </dd>
                       </>
                     )}
                   </dl>
@@ -180,13 +215,13 @@ export function MatchDialog({
               </div>
             </div>
             {shown?.value?.description && (
-              <p className="line-clamp-6 whitespace-pre-line text-sm text-muted-foreground">
+              <p className="line-clamp-5 whitespace-pre-line text-pretty text-xs leading-relaxed text-muted-foreground sm:text-sm">
                 {shown.value.description}
               </p>
             )}
-            <div className="flex flex-wrap justify-between gap-2">
-              <Button type="button" variant="ghost" onClick={() => setView({ kind: 'search' })}>
-                <Search size={15} className="mr-1.5" aria-hidden="true" />
+            <div className="flex flex-wrap justify-between gap-2 border-t border-border/50 pt-3">
+              <Button type="button" variant="outline" onClick={() => setView({ kind: 'search' })}>
+                <Search size={14} className="mr-1.5" aria-hidden="true" />
                 Search for another
               </Button>
               <Button
@@ -204,31 +239,32 @@ export function MatchDialog({
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             {match && (
               <button
                 type="button"
                 onClick={() => setView({ kind: 'preview', found: match })}
-                className="flex items-center gap-1.5 text-xs text-primary hover:underline"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-primary hover:underline"
               >
                 <ArrowLeft size={13} aria-hidden="true" /> Back to the current match
               </button>
             )}
             <form
-              className="flex gap-2"
+              className="flex items-center gap-2 rounded-xl border border-border/80 bg-surface/50 p-1.5 pl-3 focus-within:border-primary/60 focus-within:ring-2 focus-within:ring-primary/25"
               onSubmit={(event) => {
                 event.preventDefault();
                 search();
               }}
             >
+              <Search size={15} className="shrink-0 text-muted-foreground" aria-hidden="true" />
               <input
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 aria-label="Title to search for"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-sm outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                className="h-8 min-w-0 flex-1 bg-transparent text-sm outline-none"
               />
-              <Button type="submit" size="sm" disabled={!query.trim()}>
+              <Button type="submit" size="sm" className="h-8 rounded-lg" disabled={!query.trim()}>
                 Search
               </Button>
             </form>
@@ -240,10 +276,10 @@ export function MatchDialog({
                   role="tab"
                   aria-selected={source.id === sourceId}
                   onClick={() => search(source.id)}
-                  className={`rounded-full border px-3 py-1 text-xs transition ${
+                  className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors duration-150 ${
                     source.id === sourceId
-                      ? 'border-primary bg-primary/10 text-primary'
-                      : 'border-border/60 text-muted-foreground hover:text-foreground'
+                      ? 'border-primary/60 bg-primary/10 text-primary'
+                      : 'border-border/60 bg-surface/40 text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {source.name}
@@ -251,16 +287,24 @@ export function MatchDialog({
               ))}
             </div>
             {results.state === 'loading' ? (
-              <p className="flex items-center gap-2 py-6 text-sm text-muted-foreground">
-                <Loader2 size={15} className="animate-spin" aria-hidden="true" /> Searching{' '}
-                {nameOf(sourceId)}…
-              </p>
+              <div
+                role="status"
+                aria-label={`Searching ${nameOf(sourceId)}`}
+                className="grid grid-cols-3 gap-3 py-2 sm:grid-cols-4"
+              >
+                {[0, 1, 2, 3].map((slot) => (
+                  <div key={slot} aria-hidden="true">
+                    <div className="aspect-[2/3] w-full animate-pulse rounded-xl bg-secondary/70" />
+                    <div className="mt-1.5 h-3 w-4/5 animate-pulse rounded bg-secondary/60" />
+                  </div>
+                ))}
+              </div>
             ) : results.state === 'error' ? (
-              <p className="py-6 text-sm text-destructive">
+              <p className="rounded-xl border border-destructive/30 bg-destructive/[0.04] px-4 py-5 text-sm text-destructive">
                 {nameOf(sourceId)} could not be searched.
               </p>
             ) : results.state === 'ready' && !results.items.length ? (
-              <p className="py-6 text-sm text-muted-foreground">
+              <p className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-center text-sm text-muted-foreground">
                 Nothing found on {nameOf(sourceId)}. Try another source or a different title.
               </p>
             ) : (
@@ -270,18 +314,22 @@ export function MatchDialog({
                     <button
                       type="button"
                       onClick={() => setView({ kind: 'preview', found: toFound(item) })}
-                      className="group w-full text-left"
+                      className="group w-full rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
                     >
-                      <Cover
-                        src={
-                          item.thumbnail_url
-                            ? buildImageProxyUrl(item.thumbnail_url, item.source)
-                            : null
-                        }
-                        alt=""
-                        className="aspect-[2/3] w-full transition group-hover:ring-2 group-hover:ring-primary"
-                      />
-                      <span className="mt-1 line-clamp-2 text-xs font-medium">{item.title}</span>
+                      <div className="overflow-hidden rounded-xl bg-secondary/50 shadow-sm ring-1 ring-inset ring-foreground/10">
+                        <Cover
+                          src={
+                            item.thumbnail_url
+                              ? buildImageProxyUrl(item.thumbnail_url, item.source)
+                              : null
+                          }
+                          alt=""
+                          className="aspect-[2/3] w-full transition-transform duration-200 ease-out group-hover:scale-[1.04]"
+                        />
+                      </div>
+                      <span className="mt-1.5 line-clamp-2 text-pretty text-xs font-medium leading-snug text-foreground group-hover:text-primary">
+                        {item.title}
+                      </span>
                     </button>
                   </li>
                 ))}
