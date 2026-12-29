@@ -1,6 +1,6 @@
 {
   "name": "@projekt-manga/desktop",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "private": true,
   "description": "Projekt Manga ultra-low-RAM Tauri 2 + Rust desktop application",
   "scripts": {
