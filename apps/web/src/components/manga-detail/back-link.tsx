@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import {
   getLastVisitedPath,
@@ -29,23 +29,27 @@ export function MangaDetailBackLink({
   fallbackLabel: string;
 }) {
   const router = useRouter();
-  const pathname = usePathname();
   // Resolved after mount: sessionStorage isn't available during SSR, and rendering the
   // fallback first avoids a hydration mismatch.
   const [previous, setPrevious] = useState<PreviousLocation | null>(null);
-  useEffect(() => setPrevious(getPreviousLocation()), [pathname]);
+  useEffect(() => {
+    const loc = getPreviousLocation();
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+    if (
+      loc &&
+      loc.label.trim().toLowerCase() !== 'back' &&
+      (!currentPath || loc.href.split('?')[0] !== currentPath)
+    ) {
+      setPrevious(loc);
+    } else {
+      setPrevious(null);
+    }
+  }, []);
 
   const className =
     'inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground';
 
-  const validPrevious =
-    previous &&
-    previous.label.trim().toLowerCase() !== 'back' &&
-    previous.href.split('?')[0] !== pathname
-      ? previous
-      : null;
-
-  if (!validPrevious) {
+  if (!previous) {
     return (
       <Link href={fallbackHref} className={className}>
         <ChevronLeft className="h-3.5 w-3.5" /> Back to {fallbackLabel}
@@ -57,7 +61,7 @@ export function MangaDetailBackLink({
     stopPageScrollInertia();
     const lastVisited = getLastVisitedPath();
     if (isPlayerOrReaderPath(lastVisited)) {
-      router.push(validPrevious.href);
+      router.push(previous.href);
       return;
     }
     router.back();
@@ -65,7 +69,7 @@ export function MangaDetailBackLink({
 
   return (
     <button type="button" onClick={handleBack} className={className}>
-      <ChevronLeft className="h-3.5 w-3.5" /> Back to {validPrevious.label}
+      <ChevronLeft className="h-3.5 w-3.5" /> Back to {previous.label}
     </button>
   );
 }

@@ -842,8 +842,8 @@ export function WatchPageClient({
     [manga.id, manga.source, manga.slug, inLibrary],
   );
 
-  const useHistoryBack = canGoBackInApp;
-  const usePreviewBackForTitle = from === 'preview' && !inLibrary && canGoBackInApp;
+  const useHistoryBack = from === 'preview' || canGoBackInApp;
+  const usePreviewBackForTitle = from === 'preview' && !inLibrary;
 
   const episodeExtra = episode ? extraEpisodeName(episode) : null;
   const currentEpisodeText = episode

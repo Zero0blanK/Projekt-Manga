@@ -1,7 +1,7 @@
 'use client';
 
-import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useRouter, usePathname, useSearchParams } from 'next/navigation';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRouter, usePathname } from 'next/navigation';
 import { FloatingNav, navAutoHides } from '@/components/floating-nav';
 import { Toaster } from '@/components/ui/toaster';
 import { ConnectionBanner } from '@/components/connection-banner';
@@ -56,32 +56,6 @@ const UpdatePrompt = dynamic(
   () => import('@/components/update-prompt').then((m) => m.UpdatePrompt),
   { ssr: false },
 );
-
-/**
- * Tracks the previous non-transient in-app location (including same-page search/filter
- * query updates on `/discover` and `/discover/popular`) inside its own Suspense boundary
- * so reading `useSearchParams()` never suspends the root layout.
- */
-function NavHistoryTracker() {
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const search = searchParams.toString();
-  const previousHref = useRef<string | null>(null);
-
-  useEffect(() => {
-    const currentHref = search ? `${pathname}?${search}` : pathname;
-    const prior = previousHref.current;
-    previousHref.current = currentHref;
-    if (!prior || prior === currentHref) return;
-    markNavigatedInApp();
-    const priorPath = prior.split('?')[0];
-    if (priorPath === pathname) return;
-    setLastVisitedPath(priorPath);
-    if (!isTransientBackPath(priorPath)) setPreviousLocation(prior);
-  }, [pathname, search]);
-
-  return null;
-}
 
 export function AppShell({ children }: { children: ReactNode }) {
   useUiSettingsSync();
@@ -138,12 +112,61 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [splashDone, setSplashDone] = useState(false);
   const finishSplash = useCallback(() => setSplashDone(true), []);
 
+  // Remember where the reader came from, so detail pages can offer a real "back" to the
+  // list they were browsing rather than a fixed destination. Detail/player/reader pages are
+  // skipped as an origin, and same-page query updates (search/filters via router.replace)
+  // keep `previousHref` up to date so returning via Watch/Read preserves the exact URL.
+  const previousHref = useRef<string | null>(null);
   // Runs once, during the first client render and before any child effect reads the
   // stored location (child effects run before this component's own effects).
   useState(() => {
     forgetPreviousLocationIfEnteredDirectly();
     return null;
   });
+  useEffect(() => {
+    const syncSamePathQuery = () => {
+      const currentHref = `${window.location.pathname}${window.location.search}`;
+      const prevPath = previousHref.current?.split('?')[0];
+      if (!prevPath || prevPath === window.location.pathname) {
+        previousHref.current = currentHref;
+      }
+    };
+    const origReplace = window.history.replaceState.bind(window.history);
+    const origPush = window.history.pushState.bind(window.history);
+    window.history.replaceState = function patchedReplaceState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null,
+    ) {
+      origReplace(data, unused, url);
+      syncSamePathQuery();
+    };
+    window.history.pushState = function patchedPushState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null,
+    ) {
+      syncSamePathQuery();
+      origPush(data, unused, url);
+    };
+    window.addEventListener('popstate', syncSamePathQuery);
+    return () => {
+      window.history.replaceState = origReplace;
+      window.history.pushState = origPush;
+      window.removeEventListener('popstate', syncSamePathQuery);
+    };
+  }, []);
+  useEffect(() => {
+    const currentHref = `${window.location.pathname}${window.location.search}`;
+    const prior = previousHref.current;
+    previousHref.current = currentHref;
+    if (!prior || prior === currentHref) return;
+    markNavigatedInApp();
+    const priorPath = prior.split('?')[0];
+    if (priorPath === window.location.pathname) return;
+    setLastVisitedPath(priorPath);
+    if (!isTransientBackPath(priorPath)) setPreviousLocation(prior);
+  }, [pathname]);
 
   const theme = useSetting('theme', DEFAULT_THEME) as string;
   // Empty until one is picked: the interface style then supplies its own default.
@@ -257,9 +280,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           server-rendered HTML. It decides for itself whether this session skips straight
           through; see splash-intro.tsx and lib/splash.ts. */}
       <SplashIntro ready={appReady} onFinish={finishSplash} />
-      <Suspense fallback={null}>
-        <NavHistoryTracker />
-      </Suspense>
       <AutomaticLibraryUpdates suspended={restorePending} />
       <AutomaticDesktopSync ready={appReady && !restorePending} />
       <CommandPalette />
