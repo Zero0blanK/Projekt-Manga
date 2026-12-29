@@ -22,10 +22,15 @@ import { FilterPanel } from '@/components/discover/filter-panel';
 import { SourceChallengeNotice } from '@/components/discover/source-challenge-notice';
 import { isChallengeRequired } from '@/lib/source-browser';
 import { countActiveFilters, genreFilterValues, type FilterValues } from '@/lib/filter-values';
-import { Search, Filter, X } from 'lucide-react';
+import { Search, Filter, X, Download } from 'lucide-react';
 import { MangaGrid } from '@/components/manga-grid';
 import { EmptyState, ErrorState, PosterGridSkeleton } from '@/components/media';
 import { LoadError } from '@/components/load-error';
+import {
+  UninstalledSourceDialog,
+  useUninstalledSourceLookup,
+} from '@/components/discover/uninstalled-source-dialog';
+import { formatSourceLabel } from '@/lib/source-label';
 import { useInstalledExtensions } from '@/lib/extensions-store';
 import { installedExtensionFor } from '@projekt-manga/types';
 import { useContentPrivacy, isAdultSource } from './content-privacy';
@@ -126,13 +131,37 @@ export function DiscoverBrowsePage({
   }, [requestedSource, restoreChecked]);
 
   const displaySourceIds = displaySources.map((s) => s.id).join(',');
-  const fallbackFor = useLatest({ displaySources, sourceId });
+  const isRequestedSourceMissing =
+    !sourcesLoading &&
+    Boolean(requestedSource) &&
+    !displaySources.some((s) => s.id === requestedSource);
+  const [missingDialogDismissedFor, setMissingDialogDismissedFor] = useState<string | null>(null);
+  const missingDialogOpen =
+    isRequestedSourceMissing &&
+    Boolean(requestedSource) &&
+    missingDialogDismissedFor !== requestedSource;
+  const { match: missingSourceMatch } = useUninstalledSourceLookup(
+    requestedSource,
+    requestedKind ?? 'manga',
+    isRequestedSourceMissing,
+  );
+
+  const fallbackFor = useLatest({ displaySources, sourceId, requestedSource });
   useEffect(() => {
-    const { displaySources, sourceId } = fallbackFor.current;
+    if (!restoreChecked) return;
+    const { displaySources, sourceId, requestedSource } = fallbackFor.current;
     if (displaySources.length === 0) return;
     if (sourceId && displaySources.some((s) => s.id === sourceId)) return;
+    if (requestedSource && !displaySources.some((s) => s.id === requestedSource)) return;
     setSourceId(displaySources[0].id);
-  }, [displaySourceIds, fallbackFor]);
+  }, [displaySourceIds, fallbackFor, requestedSource, restoreChecked]);
+
+  const browseInstalledSources = () => {
+    const next = new URLSearchParams(searchParams.toString());
+    next.delete('source');
+    const qs = next.toString();
+    router.replace(qs ? `/discover/${browseKey}?${qs}` : `/discover/${browseKey}`);
+  };
 
   const active = displaySources.find((s) => s.id === sourceId);
   const resolvedKind: ContentKind = requestedKind ?? (active ? sourceKindOf(active) : 'manga');
@@ -152,15 +181,21 @@ export function DiscoverBrowsePage({
     retry: retryFilters,
   } = useSourceFilters(capabilities?.filters ? (active?.id ?? null) : null);
 
-  // Reset filters only on an actual source switch (lastSourceId avoids wiping restored filters).
+  // Reset filters only on an actual user source switch (never during initial snapshot restore).
   useEffect(() => {
+    if (!restoreChecked) return;
     const current = active?.id ?? null;
-    if (current === null || lastSourceId.current === current) return;
+    if (current === null) return;
+    if (lastSourceId.current === null) {
+      lastSourceId.current = current;
+      return;
+    }
+    if (lastSourceId.current === current) return;
     lastSourceId.current = current;
     setFilterValues({});
     setSortValue('');
     setShowFilters(false);
-  }, [active?.id]);
+  }, [active?.id, restoreChecked]);
 
   const filtersSettled =
     capabilities !== null &&
@@ -222,6 +257,7 @@ export function DiscoverBrowsePage({
     [restorable],
   );
 
+  const languageReady = !capabilities?.languageFilter || !filtersLoading;
   const {
     items,
     itemsQueryIdentity,
@@ -239,6 +275,7 @@ export function DiscoverBrowsePage({
     restoreChecked &&
       !pendingGenre &&
       capabilities &&
+      languageReady &&
       (query ? capabilities.search : category !== 'latest' || capabilities.latest)
       ? (active?.id ?? null)
       : null,
@@ -477,7 +514,14 @@ export function DiscoverBrowsePage({
       )}
 
       {showFilters && filterFields.length > 0 && (
-        <FilterPanel fields={filterFields} values={filterValues} onApply={setFilterValues} />
+        <FilterPanel
+          fields={filterFields}
+          values={filterValues}
+          onApply={(next) => {
+            setFilterValues(next);
+            setShowFilters(false);
+          }}
+        />
       )}
 
       <section className="mt-8">
@@ -501,56 +545,107 @@ export function DiscoverBrowsePage({
             {hiddenCount === 1 ? 'is' : 'are'} hidden.
           </p>
         )}
-        {!sourcesLoading && displaySources.length === 0 && (
-          <div className="mt-6">
-            {sourcesError !== null && sources.length === 0 ? (
-              <LoadError error={sourcesError} onRetry={refreshSources}>
-                Your sources didn&apos;t load.
-              </LoadError>
-            ) : (
-              <div className="rounded-2xl border border-dashed border-border p-10 text-center">
-                <p className="text-sm text-muted-foreground">
-                  {sources.length
-                    ? 'Your installed sources are hidden by your content preferences.'
-                    : 'Install a source to start browsing.'}
-                </p>
-                <Link
-                  href={discoverHref}
-                  className="mt-4 inline-block text-sm text-primary pointer-coarse:min-h-11"
+        {isRequestedSourceMissing && requestedSource ? (
+          <div className="mt-6 rounded-2xl border border-border/60 bg-card/60 p-8 text-center">
+            <h2 className="text-base font-semibold text-foreground">
+              {missingSourceMatch
+                ? `${missingSourceMatch.sourceName} is not installed`
+                : formatSourceLabel(requestedSource, sources).includes('not installed')
+                  ? formatSourceLabel(requestedSource, sources)
+                  : `${formatSourceLabel(requestedSource, sources)} is not installed`}
+            </h2>
+            <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-muted-foreground">
+              {missingSourceMatch
+                ? `This source belongs to ${missingSourceMatch.extensionName} in ${missingSourceMatch.repositoryLabel}. Install the extension to browse its catalog here.`
+                : 'This source is not installed on your device. Open install options to see where it belongs, or browse your installed sources instead.'}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMissingDialogDismissedFor(null)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90"
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                {missingSourceMatch
+                  ? `Install ${missingSourceMatch.extensionName}`
+                  : 'Install options'}
+              </button>
+              {displaySources.length > 0 && (
+                <button
+                  type="button"
+                  onClick={browseInstalledSources}
+                  className="rounded-full border border-border/60 bg-background/60 px-4 py-2 text-xs font-medium text-foreground transition hover:bg-accent"
                 >
-                  {sources.length ? 'Back to Discover' : 'Browse sources'}
-                </Link>
+                  Browse installed sources
+                </button>
+              )}
+            </div>
+            <UninstalledSourceDialog
+              open={missingDialogOpen}
+              onOpenChange={(open) => setMissingDialogDismissedFor(open ? null : requestedSource)}
+              sourceId={requestedSource}
+              kind={resolvedKind}
+              onInstalled={() => {
+                setMissingDialogDismissedFor(null);
+                void refreshSources();
+              }}
+              onBrowseOther={displaySources.length > 0 ? browseInstalledSources : undefined}
+            />
+          </div>
+        ) : (
+          <>
+            {!sourcesLoading && displaySources.length === 0 && (
+              <div className="mt-6">
+                {sourcesError !== null && sources.length === 0 ? (
+                  <LoadError error={sourcesError} onRetry={refreshSources}>
+                    Your sources didn&apos;t load.
+                  </LoadError>
+                ) : (
+                  <div className="rounded-2xl border border-dashed border-border p-10 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      {sources.length
+                        ? 'Your installed sources are hidden by your content preferences.'
+                        : 'Install a source to start browsing.'}
+                    </p>
+                    <Link
+                      href={discoverHref}
+                      className="mt-4 inline-block text-sm text-primary pointer-coarse:min-h-11"
+                    >
+                      {sources.length ? 'Back to Discover' : 'Browse sources'}
+                    </Link>
+                  </div>
+                )}
               </div>
             )}
-          </div>
-        )}
-        {(loading || capabilitiesLoading) && items.length === 0 ? (
-          <PosterGridSkeleton respectGridSize />
-        ) : (
-          // Mount all restored cards upfront so scroll restoration can reach the saved offset.
-          <MangaGrid revealAtLeast={restorable ? restorable.items.length : 0}>
-            {visibleItems.map((m, i) => {
-              const libraryEntry =
-                (m.slug ? libraryIndex.get(`${m.source}\0${m.slug}`) : undefined) ??
-                libraryIndex.get(`${m.source}\0${m.id}`) ??
-                null;
-              return (
-                <SourceResultCard
-                  key={`${m.source}-${m.id}`}
-                  sourceId={m.source}
-                  item={m}
-                  kind={resolvedKind}
-                  libraryEntry={libraryEntry}
-                  priority={i < 6}
-                  rank={
-                    showRankBadges && i < 3 && !query && !sortValue && activeFilterCount === 0
-                      ? i + 1
-                      : undefined
-                  }
-                />
-              );
-            })}
-          </MangaGrid>
+            {(loading || capabilitiesLoading) && items.length === 0 ? (
+              <PosterGridSkeleton respectGridSize />
+            ) : (
+              // Mount all restored cards upfront so scroll restoration can reach the saved offset.
+              <MangaGrid revealAtLeast={restorable ? restorable.items.length : 0}>
+                {visibleItems.map((m, i) => {
+                  const libraryEntry =
+                    (m.slug ? libraryIndex.get(`${m.source}\0${m.slug}`) : undefined) ??
+                    libraryIndex.get(`${m.source}\0${m.id}`) ??
+                    null;
+                  return (
+                    <SourceResultCard
+                      key={`${m.source}-${m.id}`}
+                      sourceId={m.source}
+                      item={m}
+                      kind={resolvedKind}
+                      libraryEntry={libraryEntry}
+                      priority={i < 6}
+                      rank={
+                        showRankBadges && i < 3 && !query && !sortValue && activeFilterCount === 0
+                          ? i + 1
+                          : undefined
+                      }
+                    />
+                  );
+                })}
+              </MangaGrid>
+            )}
+          </>
         )}
 
         {!loading && error !== null && items.length === 0 && (

@@ -1,11 +1,19 @@
+'use client';
+
+import { useState } from 'react';
 import Link from 'next/link';
-import { Star } from 'lucide-react';
+import { Download, Star } from 'lucide-react';
 import type { ContentKind } from '@projekt-manga/types';
 import { SourceName } from './source-name';
 import { artistLine, authorLine, formatRelative, groupLine, type Manga } from '@/lib/manga-data';
 import { kindOf, metaOf } from '@/lib/content-kinds';
+import { useSources } from '@/lib/library-store';
 import { sourceNameOfUnmatched } from '@/lib/external-backup/stored-names';
 import { GenrePillList } from '@/components/media';
+import {
+  UninstalledSourceDialog,
+  useUninstalledSourceLookup,
+} from '@/components/discover/uninstalled-source-dialog';
 
 export function MangaStatusLabel({ status }: { status: Manga['status']; kind?: ContentKind }) {
   return (
@@ -48,18 +56,39 @@ function isBrowsableSource(sourceId: string): boolean {
 
 /** The source this title was added from — a manga belongs to exactly one source. */
 export function MangaSourceBadges({ manga }: { manga: Manga }) {
+  const { sources, loading: sourcesLoading } = useSources();
+  const [installDialogOpen, setInstallDialogOpen] = useState(false);
+
+  const kind = kindOf(manga);
+  const browsable = Boolean(manga.source) && isBrowsableSource(manga.source);
+  const isInstalled =
+    !browsable || sourcesLoading || sources.some((source) => source.id === manga.source);
+  const { match: uninstalledMatch } = useUninstalledSourceLookup(
+    manga.source,
+    kind,
+    browsable && !isInstalled,
+  );
+
   if (!manga.source) return null;
+
+  const badgeLabel =
+    !isInstalled && uninstalledMatch ? (
+      `${uninstalledMatch.sourceName} (not installed)`
+    ) : (
+      <SourceName sourceId={manga.source} />
+    );
 
   const badge = (
     <span
       className="flex items-center gap-1 rounded-full border border-border/60 bg-surface/60 px-2 py-0.5 font-medium text-foreground transition group-hover:border-primary/50 group-hover:text-primary"
       style={{ background: manga.accent + '22' }}
     >
-      <SourceName sourceId={manga.source} />
+      {badgeLabel}
+      {!isInstalled && <Download className="h-3 w-3 text-primary" aria-hidden="true" />}
     </span>
   );
 
-  if (!isBrowsableSource(manga.source)) {
+  if (!browsable) {
     return (
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         From
@@ -68,10 +97,35 @@ export function MangaSourceBadges({ manga }: { manga: Manga }) {
     );
   }
 
+  if (!isInstalled) {
+    const repoHint = uninstalledMatch
+      ? `Belongs to ${uninstalledMatch.repositoryLabel} — click to install`
+      : 'Source is not installed — click for install options';
+    return (
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+        <button
+          type="button"
+          onClick={() => setInstallDialogOpen(true)}
+          title={repoHint}
+          className="group inline-flex items-center gap-1.5 rounded-full transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <span>From</span>
+          {badge}
+        </button>
+        <UninstalledSourceDialog
+          open={installDialogOpen}
+          onOpenChange={setInstallDialogOpen}
+          sourceId={manga.source}
+          kind={kind}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
       <Link
-        href={sourceBrowseHref(manga.source, kindOf(manga))}
+        href={sourceBrowseHref(manga.source, kind)}
         title="Browse this source in Discover"
         className="group inline-flex items-center gap-1.5 rounded-full transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
