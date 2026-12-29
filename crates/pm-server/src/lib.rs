@@ -3306,7 +3306,7 @@ async fn build_image_request(
 
 async fn image_proxy(State(state): State<AppState>, Query(q): Query<ImageProxyQuery>) -> Response {
     let cache_control = if q.source_id.is_some() {
-        "private, no-store"
+        "private, max-age=3600"
     } else {
         "public, max-age=86400"
     };

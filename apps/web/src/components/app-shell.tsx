@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useRouter, usePathname } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useRouter, usePathname, useSearchParams } from 'next/navigation';
 import { FloatingNav, navAutoHides } from '@/components/floating-nav';
 import { Toaster } from '@/components/ui/toaster';
 import { ConnectionBanner } from '@/components/connection-banner';
@@ -31,6 +31,7 @@ import {
 import {
   setLastVisitedPath,
   setPreviousLocation,
+  isTransientBackPath,
   markNavigatedInApp,
   forgetPreviousLocationIfEnteredDirectly,
 } from '@/lib/nav-history';
@@ -55,6 +56,32 @@ const UpdatePrompt = dynamic(
   () => import('@/components/update-prompt').then((m) => m.UpdatePrompt),
   { ssr: false },
 );
+
+/**
+ * Tracks the previous non-transient in-app location (including same-page search/filter
+ * query updates on `/discover` and `/discover/popular`) inside its own Suspense boundary
+ * so reading `useSearchParams()` never suspends the root layout.
+ */
+function NavHistoryTracker() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const search = searchParams.toString();
+  const previousHref = useRef<string | null>(null);
+
+  useEffect(() => {
+    const currentHref = search ? `${pathname}?${search}` : pathname;
+    const prior = previousHref.current;
+    previousHref.current = currentHref;
+    if (!prior || prior === currentHref) return;
+    markNavigatedInApp();
+    const priorPath = prior.split('?')[0];
+    if (priorPath === pathname) return;
+    setLastVisitedPath(priorPath);
+    if (!isTransientBackPath(priorPath)) setPreviousLocation(prior);
+  }, [pathname, search]);
+
+  return null;
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   useUiSettingsSync();
@@ -111,38 +138,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [splashDone, setSplashDone] = useState(false);
   const finishSplash = useCallback(() => setSplashDone(true), []);
 
-  // Remember where the reader came from, so detail pages can offer a real "back" to the
-  // list they were browsing rather than a fixed destination. Detail pages are skipped as
-  // an origin — going back from one should land on the list, not the previous title.
-  // The query string is read from location rather than useSearchParams(): this component
-  // lives in the root layout, where that hook would force a Suspense boundary on every
-  // page, and the value is only needed inside this client-side effect anyway.
-  const previousHref = useRef<string | null>(null);
   // Runs once, during the first client render and before any child effect reads the
   // stored location (child effects run before this component's own effects).
   useState(() => {
     forgetPreviousLocationIfEnteredDirectly();
     return null;
   });
-  useEffect(() => {
-    const currentHref = `${window.location.pathname}${window.location.search}`;
-    const prior = previousHref.current;
-    previousHref.current = currentHref;
-    if (!prior || prior === currentHref) return;
-    markNavigatedInApp();
-    const priorPath = prior.split('?')[0];
-    setLastVisitedPath(priorPath);
-    // Detail, player, and reader screens are never a "back" destination — returning from a
-    // title page should land on the list you were browsing, not on the chapter/episode you just opened.
-    const isTransient =
-      priorPath.startsWith('/manga/') ||
-      priorPath.startsWith('/reader/') ||
-      priorPath.startsWith('/local-reader/') ||
-      priorPath.startsWith('/watch/') ||
-      priorPath.startsWith('/anime/discover/') ||
-      priorPath.includes('/discover/preview/');
-    if (!isTransient) setPreviousLocation(prior);
-  }, [pathname]);
 
   const theme = useSetting('theme', DEFAULT_THEME) as string;
   // Empty until one is picked: the interface style then supplies its own default.
@@ -256,6 +257,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           server-rendered HTML. It decides for itself whether this session skips straight
           through; see splash-intro.tsx and lib/splash.ts. */}
       <SplashIntro ready={appReady} onFinish={finishSplash} />
+      <Suspense fallback={null}>
+        <NavHistoryTracker />
+      </Suspense>
       <AutomaticLibraryUpdates suspended={restorePending} />
       <AutomaticDesktopSync ready={appReady && !restorePending} />
       <CommandPalette />

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { ChevronLeft } from 'lucide-react';
 import {
   getLastVisitedPath,
@@ -29,15 +29,23 @@ export function MangaDetailBackLink({
   fallbackLabel: string;
 }) {
   const router = useRouter();
+  const pathname = usePathname();
   // Resolved after mount: sessionStorage isn't available during SSR, and rendering the
   // fallback first avoids a hydration mismatch.
   const [previous, setPrevious] = useState<PreviousLocation | null>(null);
-  useEffect(() => setPrevious(getPreviousLocation()), []);
+  useEffect(() => setPrevious(getPreviousLocation()), [pathname]);
 
   const className =
     'inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground';
 
-  if (!previous) {
+  const validPrevious =
+    previous &&
+    previous.label.trim().toLowerCase() !== 'back' &&
+    previous.href.split('?')[0] !== pathname
+      ? previous
+      : null;
+
+  if (!validPrevious) {
     return (
       <Link href={fallbackHref} className={className}>
         <ChevronLeft className="h-3.5 w-3.5" /> Back to {fallbackLabel}
@@ -49,7 +57,7 @@ export function MangaDetailBackLink({
     stopPageScrollInertia();
     const lastVisited = getLastVisitedPath();
     if (isPlayerOrReaderPath(lastVisited)) {
-      router.push(previous.href);
+      router.push(validPrevious.href);
       return;
     }
     router.back();
@@ -57,7 +65,7 @@ export function MangaDetailBackLink({
 
   return (
     <button type="button" onClick={handleBack} className={className}>
-      <ChevronLeft className="h-3.5 w-3.5" /> Back to {previous.label}
+      <ChevronLeft className="h-3.5 w-3.5" /> Back to {validPrevious.label}
     </button>
   );
 }
