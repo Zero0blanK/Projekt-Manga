@@ -51,6 +51,18 @@
           "text": "Scroll auto-hide is folded directly into reader Immersive mode (preventing toolbar lockout), native File/Edit/View menu bars are hidden on Windows and Linux desktop windows, and extension repositories display author names cleanly"
         },
         {
+          "type": "improved",
+          "text": "Clicking an uninstalled source badge on a preview page or opening an uninstalled Discover source URL now shows which extension and repository it belongs to with an install modal instead of silently switching to another installed source"
+        },
+        {
+          "type": "improved",
+          "text": "Adding an anime on Anime Preview now switches directly to the Watching shelf and full library action bar (matching Manga Preview), and applying filters on source browse pages automatically closes the filter panel"
+        },
+        {
+          "type": "fixed",
+          "text": "Returning from the Watch page to an Anime Preview no longer turns the back button into 'Back to back', search queries and source filters stay preserved across Sources › Preview › Watch/Read › Back navigation, and Discover covers stay cached in browser HTTP cache instead of flashing or reloading on back"
+        },
+        {
           "type": "fixed",
           "text": "Long-strip reader runaway auto-scrolling and skipping multiple chapters while the next chapter is still loading"
         },
