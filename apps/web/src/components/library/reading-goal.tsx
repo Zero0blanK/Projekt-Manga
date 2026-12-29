@@ -8,13 +8,15 @@ import {
   GOAL_PERIODS,
   READING_GOAL_COUNT,
   READING_GOAL_PERIOD,
+  clampGoalCount,
+  goalPeriodPhrase,
   goalProgress,
   type GoalPeriod,
 } from '@/lib/reading-stats';
 
 /** The reading goal set in Settings › Statistics, or null when there is none. */
 export function useReadingGoal(): { count: number; period: GoalPeriod } | null {
-  const count = useNumberSetting(READING_GOAL_COUNT, 0);
+  const count = clampGoalCount(useNumberSetting(READING_GOAL_COUNT, 0));
   const stored = useSetting(READING_GOAL_PERIOD, 'Week') as string;
   const period = (GOAL_PERIODS as readonly string[]).includes(stored)
     ? (stored as GoalPeriod)
@@ -24,7 +26,7 @@ export function useReadingGoal(): { count: number; period: GoalPeriod } | null {
 
 /**
  * Progress toward the reading goal, from reading history. Compact on the library page,
- * fuller in Settings; renders nothing without a goal.
+ * fuller when used inline; renders nothing without a goal.
  */
 export function ReadingGoalProgress({
   history,
@@ -36,7 +38,8 @@ export function ReadingGoalProgress({
   const goal = useReadingGoal();
   if (!goal) return null;
   const progress = goalProgress(history, goal);
-  const label = `${progress.read} of ${goal.count} chapters this ${goal.period.toLowerCase()}`;
+  const phrase = goalPeriodPhrase(goal.period);
+  const label = `${progress.read.toLocaleString()} of ${goal.count.toLocaleString()} chapters ${phrase}`;
   return (
     <Link
       href="/settings#statistics"
@@ -48,7 +51,7 @@ export function ReadingGoalProgress({
     >
       <Target className={`h-4 w-4 ${progress.met ? 'text-primary' : ''}`} aria-hidden />
       <span className="tabular-nums">
-        {progress.read}/{goal.count}
+        {progress.read.toLocaleString()}/{goal.count.toLocaleString()}
       </span>
       <span aria-hidden className="relative h-1.5 w-16 overflow-hidden rounded-full bg-muted">
         <span

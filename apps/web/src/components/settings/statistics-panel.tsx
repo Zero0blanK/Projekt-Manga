@@ -7,15 +7,9 @@ import { CONTENT_KIND_VALUES, type ContentKind } from '@projekt-manga/types';
 import { KIND_META, kindOf, sourceKindOf, type KindMeta } from '@/lib/content-kinds';
 import { historyEntryKind } from '@/lib/history-navigation';
 import { SegmentedTabs, type SegmentedTabOption } from '@/components/media';
-import { Field, NumberSelect, Panel, Select } from '@/components/settings/field-controls';
+import { Panel } from '@/components/settings/field-controls';
 import Link from 'next/link';
-import { ReadingGoalProgress } from '@/components/library/reading-goal';
-import {
-  GOAL_COUNTS,
-  GOAL_PERIODS,
-  READING_GOAL_COUNT,
-  READING_GOAL_PERIOD,
-} from '@/lib/reading-stats';
+import { ReadingGoalSettingsCard } from '@/components/settings/reading-goal-card';
 import { SHELF_OPTIONS } from '@/lib/app-store';
 import { formatDuration } from '@/lib/manga-data';
 import { useMangaLibrary, useLibraryState, useSources } from '@/lib/library-store';
@@ -387,33 +381,14 @@ export function StatisticsPanel() {
       </Panel>
 
       {meta.hasReadingGoal ? (
-        <Panel
-          title="Reading goal"
-          subtitle={`${meta.units} to ${meta.verb.toLowerCase()} each week or month`}
-        >
-          <Field label="Goal" hint="Shown on the library page while it's set">
-            <NumberSelect
-              settingKey={READING_GOAL_COUNT}
-              options={[...GOAL_COUNTS]}
-              defaultValue={0}
-              format={(n) => (n === 0 ? 'Off' : `${n} ${unitsLower}`)}
-            />
-          </Field>
-          <Field label="Per" nested>
-            <Select
-              settingKey={READING_GOAL_PERIOD}
-              options={[...GOAL_PERIODS]}
-              defaultValue="Week"
-            />
-          </Field>
-          <ReadingGoalProgress history={history} />
-          <Link
-            href={`/year?kind=${encodeURIComponent(kind)}`}
-            className="inline-block text-xs text-primary hover:underline"
-          >
-            {meta.yearTitle} →
-          </Link>
-        </Panel>
+        <ReadingGoalSettingsCard
+          history={history}
+          unitLabel={meta.unit}
+          unitsLabel={meta.units}
+          verbLabel={meta.verb}
+          yearHref={`/year?kind=${encodeURIComponent(kind)}`}
+          yearTitle={meta.yearTitle}
+        />
       ) : (
         <Panel title="Year in review" subtitle={`A summary of your ${verbIngLower} history`}>
           <Link

@@ -7,9 +7,64 @@ import type { HistoryEntry } from '@projekt-manga/api-client';
 
 export const READING_GOAL_COUNT = 'readingGoalCount';
 export const READING_GOAL_PERIOD = 'readingGoalPeriod';
-export const GOAL_PERIODS = ['Week', 'Month'] as const;
+export const GOAL_PERIODS = ['Day', 'Week', 'Month', 'Year'] as const;
 export type GoalPeriod = (typeof GOAL_PERIODS)[number];
-export const GOAL_COUNTS = [0, 3, 5, 7, 10, 15, 20, 30, 50, 100] as const;
+export const MAX_GOAL_COUNT = 50_000;
+export const GOAL_COUNTS = [
+  0, 10, 25, 50, 100, 150, 200, 300, 500, 750, 1000, 2000, 3000, 5000,
+] as const;
+
+export const GOAL_PRESETS_BY_PERIOD: Record<GoalPeriod, readonly number[]> = {
+  Day: [10, 20, 35, 50, 75, 100, 150],
+  Week: [25, 50, 100, 150, 250, 400, 600],
+  Month: [100, 200, 350, 500, 750, 1000, 1500],
+  Year: [500, 1000, 2000, 3000, 5000, 7500, 10000],
+};
+
+export const GOAL_STEP_BY_PERIOD: Record<GoalPeriod, number> = {
+  Day: 5,
+  Week: 10,
+  Month: 25,
+  Year: 100,
+};
+
+export const DEFAULT_GOAL_BY_PERIOD: Record<GoalPeriod, number> = {
+  Day: 20,
+  Week: 100,
+  Month: 350,
+  Year: 2000,
+};
+
+export function clampGoalCount(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(MAX_GOAL_COUNT, Math.round(value));
+}
+
+export function goalPeriodPhrase(period: GoalPeriod): string {
+  switch (period) {
+    case 'Day':
+      return 'today';
+    case 'Week':
+      return 'this week';
+    case 'Month':
+      return 'this month';
+    case 'Year':
+      return 'this year';
+  }
+}
+
+export function previousPeriodLabel(period: GoalPeriod): string {
+  switch (period) {
+    case 'Day':
+      return 'Yesterday';
+    case 'Week':
+      return 'Last week';
+    case 'Month':
+      return 'Last month';
+    case 'Year':
+      return 'Last year';
+  }
+}
 
 type Entry = Pick<HistoryEntry, 'last_read' | 'time_read' | 'title' | 'manga_id' | 'manga_slug'> &
   Partial<Pick<HistoryEntry, 'source' | 'thumbnail_url' | 'pages_read' | 'chapter_number'>>;
@@ -17,13 +72,60 @@ type Entry = Pick<HistoryEntry, 'last_read' | 'time_read' | 'title' | 'manga_id'
 const dayKey = (date: Date) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
-/** The start of the current goal period, local time: Monday for weeks, the 1st for months. */
+/** The start of the current goal period, local time: midnight for days, Monday for weeks, 1st for months, Jan 1 for years. */
 export function periodStart(period: GoalPeriod, now = new Date()): Date {
   const start = new Date(now);
   start.setHours(0, 0, 0, 0);
-  if (period === 'Month') start.setDate(1);
-  else start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
+  if (period === 'Day') return start;
+  if (period === 'Year') {
+    start.setMonth(0, 1);
+    return start;
+  }
+  if (period === 'Month') {
+    start.setDate(1);
+    return start;
+  }
+  start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
   return start;
+}
+
+/** The exclusive end of the current goal period, local time. */
+export function periodEnd(period: GoalPeriod, now = new Date()): Date {
+  const end = periodStart(period, now);
+  if (period === 'Day') end.setDate(end.getDate() + 1);
+  else if (period === 'Week') end.setDate(end.getDate() + 7);
+  else if (period === 'Month') end.setMonth(end.getMonth() + 1, 1);
+  else end.setFullYear(end.getFullYear() + 1, 0, 1);
+  return end;
+}
+
+/** Start (inclusive) and end (exclusive) of the immediately preceding period, local time. */
+export function previousPeriodRange(
+  period: GoalPeriod,
+  now = new Date(),
+): { start: Date; end: Date } {
+  const end = periodStart(period, now);
+  const start = new Date(end);
+  if (period === 'Day') start.setDate(start.getDate() - 1);
+  else if (period === 'Week') start.setDate(start.getDate() - 7);
+  else if (period === 'Month') start.setMonth(start.getMonth() - 1, 1);
+  else start.setFullYear(start.getFullYear() - 1, 0, 1);
+  return { start, end };
+}
+
+function countInRange(
+  history: readonly Entry[],
+  startMs: number,
+  endMs: number,
+  inclusiveEnd: boolean,
+): number {
+  let count = 0;
+  for (const entry of history) {
+    const at = Date.parse(entry.last_read);
+    if (!Number.isFinite(at) || at < startMs) continue;
+    if (inclusiveEnd ? at <= endMs : at < endMs) count++;
+  }
+  return count;
 }
 
 /** Chapters read since the period began, against the goal. */
@@ -33,16 +135,132 @@ export function goalProgress(
   now = new Date(),
 ) {
   const since = periodStart(goal.period, now).getTime();
-  const read = history.filter((entry) => {
-    const at = Date.parse(entry.last_read);
-    return Number.isFinite(at) && at >= since && at <= now.getTime();
-  }).length;
+  const read = countInRange(history, since, now.getTime(), true);
   return {
     read,
     goal: goal.count,
     fraction: goal.count > 0 ? Math.min(1, read / goal.count) : 0,
     met: goal.count > 0 && read >= goal.count,
   };
+}
+
+export type GoalPaceStatus = 'idle' | 'reached' | 'ahead' | 'on-track' | 'behind';
+
+export interface GoalInsights {
+  read: number;
+  goal: number;
+  fraction: number;
+  met: boolean;
+  remaining: number;
+  overBy: number;
+  previousRead: number;
+  daysTotal: number;
+  daysElapsed: number;
+  daysRemaining: number;
+  hoursRemaining: number;
+  pacePerDay: number;
+  neededPerDay: number;
+  expectedByNow: number;
+  paceDelta: number;
+  paceStatus: GoalPaceStatus;
+}
+
+const MS_PER_DAY = 86_400_000;
+
+/** Calendar days between two local midnight dates (DST-safe). */
+function calendarDaysBetween(start: Date, end: Date): number {
+  const utcStart = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
+  const utcEnd = Date.UTC(end.getFullYear(), end.getMonth(), end.getDate());
+  return Math.max(1, Math.round((utcEnd - utcStart) / MS_PER_DAY));
+}
+
+/** Full reading-goal telemetry: progress, remaining work, pace vs schedule, and previous period count. */
+export function goalInsights(
+  history: readonly Entry[],
+  goal: { count: number; period: GoalPeriod },
+  now = new Date(),
+): GoalInsights {
+  const base = goalProgress(history, goal, now);
+  const start = periodStart(goal.period, now);
+  const end = periodEnd(goal.period, now);
+  const prev = previousPeriodRange(goal.period, now);
+  const previousRead = countInRange(history, prev.start.getTime(), prev.end.getTime(), false);
+
+  const todayMidnight = new Date(now);
+  todayMidnight.setHours(0, 0, 0, 0);
+  const daysTotal = calendarDaysBetween(start, end);
+  const utcStart = Date.UTC(start.getFullYear(), start.getMonth(), start.getDate());
+  const utcToday = Date.UTC(
+    todayMidnight.getFullYear(),
+    todayMidnight.getMonth(),
+    todayMidnight.getDate(),
+  );
+  const daysElapsed = Math.min(
+    daysTotal,
+    Math.max(1, Math.round((utcToday - utcStart) / MS_PER_DAY) + 1),
+  );
+  const daysRemaining = Math.max(0, daysTotal - daysElapsed);
+  const hoursRemaining = Math.max(1, Math.ceil((end.getTime() - now.getTime()) / 3_600_000));
+
+  const remaining = Math.max(0, goal.count - base.read);
+  const overBy = Math.max(0, base.read - goal.count);
+  const pacePerDay = Math.round((base.read / daysElapsed) * 10) / 10;
+  const remainingWindowDays = Math.max(1, daysTotal - daysElapsed + 1);
+  const neededPerDay = remaining > 0 ? Math.ceil(remaining / remainingWindowDays) : 0;
+
+  // For multi-day periods, compare against elapsed fraction of the period; for Day, compare against elapsed hours.
+  const elapsedFraction =
+    goal.period === 'Day'
+      ? Math.min(
+          1,
+          Math.max(
+            0.05,
+            (now.getTime() - start.getTime()) / Math.max(1, end.getTime() - start.getTime()),
+          ),
+        )
+      : daysElapsed / daysTotal;
+  const expectedByNow = goal.count > 0 ? Math.round(goal.count * elapsedFraction) : 0;
+  const paceDelta = base.read - expectedByNow;
+
+  let paceStatus: GoalPaceStatus;
+  if (goal.count <= 0) paceStatus = 'idle';
+  else if (base.met) paceStatus = 'reached';
+  else if (paceDelta > 0) paceStatus = 'ahead';
+  else if (paceDelta === 0) paceStatus = 'on-track';
+  else paceStatus = 'behind';
+
+  return {
+    ...base,
+    remaining,
+    overBy,
+    previousRead,
+    daysTotal,
+    daysElapsed,
+    daysRemaining,
+    hoursRemaining,
+    pacePerDay,
+    neededPerDay,
+    expectedByNow,
+    paceDelta,
+    paceStatus,
+  };
+}
+
+/** Suggests a realistic next goal from recent history in this period (slightly stretched, snapped to period step). */
+export function suggestedGoalCount(
+  history: readonly Entry[],
+  period: GoalPeriod,
+  now = new Date(),
+): number | null {
+  const start = periodStart(period, now);
+  const prev = previousPeriodRange(period, now);
+  const currentRead = countInRange(history, start.getTime(), now.getTime(), true);
+  const prevRead = countInRange(history, prev.start.getTime(), prev.end.getTime(), false);
+  const baseline = Math.max(currentRead, prevRead);
+  if (baseline <= 0) return null;
+  const step = GOAL_STEP_BY_PERIOD[period];
+  const stretched = Math.ceil((baseline * 1.1) / step) * step;
+  return clampGoalCount(Math.max(step, stretched));
 }
 
 /** The years history has entries in, newest first. */
