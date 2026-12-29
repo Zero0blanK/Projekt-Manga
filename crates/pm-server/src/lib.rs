@@ -3680,7 +3680,9 @@ async fn get_thumbnail(
     .flatten();
 
     if let Some((path, served_version)) = resolved {
-        if let Ok(image) = RasterImage::read_file(&path, MAX_IMAGE_BYTES).await {
+        if let Ok(image) =
+            RasterImage::read_file_in_dir(&state.config.thumbnails_dir, &path, MAX_IMAGE_BYTES).await
+        {
             return image.into_response(cover_cache_control(q.v.as_deref(), &served_version));
         }
     }
@@ -3713,10 +3715,11 @@ pub(crate) fn find_cached_history_thumbnail(
     key: &str,
     width: Option<u32>,
 ) -> Option<PathBuf> {
+    let valid_width = width.filter(|&w| (16..=4096).contains(&w));
     for ext in HISTORY_THUMB_EXTENSIONS {
         let base = dir.join(format!("{key}.{ext}"));
-        if let Some(w) = width {
-            let resized = PathBuf::from(format!("{}.w{}.webp", base.display(), w));
+        if let Some(w) = valid_width {
+            let resized = dir.join(format!("{key}.{ext}.w{w}.webp"));
             if resized.is_file() {
                 return Some(resized);
             }
@@ -3832,7 +3835,10 @@ async fn fetch_and_cache_history_thumbnail(
     let key = history_thumbnail_key(source_id, manga_slug);
 
     if let Some(cached_path) = manga_cached_file {
-        if let Ok(image) = RasterImage::read_file(&cached_path, MAX_IMAGE_BYTES).await {
+        if let Ok(image) =
+            RasterImage::read_file_in_dir(&state.config.thumbnails_dir, &cached_path, MAX_IMAGE_BYTES)
+                .await
+        {
             let _ = write_cached_history_thumbnail(&history_dir, &key, &image).await;
             return Ok(image);
         }
@@ -3961,7 +3967,9 @@ async fn get_history_thumbnail(
     .flatten();
 
     if let Some(path) = cached_path {
-        if let Ok(image) = RasterImage::read_file(&path, MAX_IMAGE_BYTES).await {
+        if let Ok(image) =
+            RasterImage::read_file_in_dir(&state.config.thumbnails_dir, &path, MAX_IMAGE_BYTES).await
+        {
             return image.into_response(cover_cache_control(q.v.as_deref(), ""));
         }
     }
@@ -4140,7 +4148,7 @@ async fn cache_asset(State(state): State<AppState>, AxumPath(filename): AxumPath
         return err_json(StatusCode::NOT_FOUND, "Cover not found", None, None);
     }
     let path = state.config.thumbnails_dir.join(filename);
-    match RasterImage::read_file(&path, MAX_IMAGE_BYTES).await {
+    match RasterImage::read_file_in_dir(&state.config.thumbnails_dir, &path, MAX_IMAGE_BYTES).await {
         Ok(image) => image.into_response("private, max-age=86400"),
         Err(_) => err_json(StatusCode::NOT_FOUND, "Cover not found", None, None),
     }
@@ -4677,8 +4685,13 @@ async fn delete_installed_ext(State(state): State<AppState>, AxumPath(id): AxumP
 
 async fn get_ext_icon(State(state): State<AppState>, AxumPath(id): AxumPath<String>) -> Response {
     const MAX_ICON_BYTES: usize = 2 * 1024 * 1024;
+    let Some(ext_dir) = extensions::safe_extension_dir(&state.config.extensions_dir, &id) else {
+        return err_json(StatusCode::NOT_FOUND, "Extension icon not found", None, None);
+    };
     if let Some(path) = extensions::find_extension_icon(&state.config.extensions_dir, &id) {
-        if let Ok(image) = RasterImage::read_file(&path, MAX_ICON_BYTES).await {
+        if let Ok(image) =
+            RasterImage::read_file_in_dir(&state.config.extensions_dir, &path, MAX_ICON_BYTES).await
+        {
             return image.into_response("private, max-age=86400");
         }
     }
@@ -4704,10 +4717,9 @@ async fn get_ext_icon(State(state): State<AppState>, AxumPath(id): AxumPath<Stri
             if let Ok(parsed) = ssrf::validate_public_http_url(raw_url).await {
                 let request = build_image_request(&state, parsed, None, None).await;
                 if let Ok(image) = fetch_raster_image(&state.guarded_http, request, MAX_ICON_BYTES).await {
-                    let dir = state.config.extensions_dir.join(&id);
-                    let _ = tokio::fs::create_dir_all(&dir).await;
+                    let _ = tokio::fs::create_dir_all(&ext_dir).await;
                     let name = format!("icon.{}", image.kind.extension());
-                    let _ = tokio::fs::write(dir.join(name), &image.bytes).await;
+                    let _ = tokio::fs::write(ext_dir.join(name), &image.bytes).await;
                     return image.into_response("private, max-age=86400");
                 }
             }
