@@ -630,13 +630,21 @@ const proxyImage = async (req: Request, res: Response, next: NextFunction) => {
         res.setHeader('Content-Length', contentLength);
       }
       if (hasPrivateAuth) {
-        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Cache-Control', 'private, max-age=3600');
       } else if (
         typeof cacheControl === 'string' ||
         typeof cacheControl === 'number' ||
         Array.isArray(cacheControl)
       ) {
-        res.setHeader('Cache-Control', cacheControl);
+        const normalized = Array.isArray(cacheControl)
+          ? cacheControl.join(', ')
+          : String(cacheControl);
+        res.setHeader(
+          'Cache-Control',
+          /no-store/i.test(normalized) ? 'private, max-age=3600' : normalized,
+        );
+      } else {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
       }
       if (typeof etag === 'string' || typeof etag === 'number' || Array.isArray(etag)) {
         res.setHeader('ETag', etag);

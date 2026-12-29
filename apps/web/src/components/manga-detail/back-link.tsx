@@ -32,7 +32,19 @@ export function MangaDetailBackLink({
   // Resolved after mount: sessionStorage isn't available during SSR, and rendering the
   // fallback first avoids a hydration mismatch.
   const [previous, setPrevious] = useState<PreviousLocation | null>(null);
-  useEffect(() => setPrevious(getPreviousLocation()), []);
+  useEffect(() => {
+    const loc = getPreviousLocation();
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname : '';
+    if (
+      loc &&
+      loc.label.trim().toLowerCase() !== 'back' &&
+      (!currentPath || loc.href.split('?')[0] !== currentPath)
+    ) {
+      setPrevious(loc);
+    } else {
+      setPrevious(null);
+    }
+  }, []);
 
   const className =
     'inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground';

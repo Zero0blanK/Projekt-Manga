@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   getMangaChapters,
@@ -10,16 +9,17 @@ import {
   type MangaChapterRecord,
 } from '@projekt-manga/api-client';
 import type { Chapters, MangaDetails } from '@projekt-manga/types';
-import { Check, Play, Plus } from 'lucide-react';
+import { Play, Plus } from 'lucide-react';
 import { refreshDownloads } from '@/components/downloads/row-data';
-import { DownloadMenu } from '@/components/manga-detail/action-bar';
+import { MangaActionBar } from '@/components/manga-detail/action-bar';
 import { MangaDetailLayout } from '@/components/manga-detail/detail-layout';
 import { SimilarTitles } from '@/components/manga-detail/similar-titles';
 import { SourceChapterList } from '@/components/manga-detail/source-chapter-list';
+import { useDuplicateCheckedAdd } from '@/components/discover/duplicate-manga-dialog';
 import { KIND_META } from '@/lib/content-kinds';
 import { addSourceMangaToLibrary } from '@/lib/discover-actions';
 import { useMangaLibrary } from '@/lib/library-store';
-import { fromSourceDetails } from '@/lib/manga-data';
+import { fromSourceDetails, type Manga } from '@/lib/manga-data';
 import { reportError } from '@/lib/report-error';
 import { useHistory } from '@/lib/shared-queries';
 import { sourcePreviewSeed } from '@/lib/source-preview-seed';
@@ -61,6 +61,7 @@ export function AnimePreviewClient({
   );
 
   const [rowId, setRowId] = useState<string | null>(null);
+  const [addedToLibrary, setAddedToLibrary] = useState<boolean | null>(null);
   const [busy, setBusy] = useState<'watch' | 'add' | null>(null);
   const [libraryChapters, setLibraryChapters] = useState<Map<string, MangaChapterRecord>>(
     new Map(),
@@ -68,6 +69,11 @@ export function AnimePreviewClient({
   const [readOverrides, setReadOverrides] = useState<Map<string, boolean>>(new Map());
   const meta = KIND_META.anime;
   const knownRowId = libraryRow?.id ?? rowId;
+  const inLibrary = addedToLibrary ?? Boolean(libraryRow?.inLibrary);
+  const { requestAdd, dialog: duplicateDialog } = useDuplicateCheckedAdd((id) => {
+    setRowId(id);
+    setAddedToLibrary(true);
+  });
 
   const episodes = useMemo(() => details.chapters ?? [], [details.chapters]);
   const chronological = useMemo(
@@ -282,10 +288,13 @@ export function AnimePreviewClient({
   );
 
   const add = async () => {
+    if (busy !== null || inLibrary) return;
     setBusy('add');
     try {
-      const id = await addSourceMangaToLibrary(sourceId, details, details, true);
+      const id = await requestAdd(sourceId, details, details);
+      if (id === null) return;
       setRowId(id);
+      setAddedToLibrary(true);
       await refresh();
       toast({ title: `${resolvedTitle} added to your library` });
     } catch (error) {
@@ -295,6 +304,45 @@ export function AnimePreviewClient({
     }
   };
 
+  const chapterRecords = useMemo<MangaChapterRecord[]>(
+    () =>
+      episodes.map((ep) => {
+        const stored = libraryChapters.get(ep.id);
+        return {
+          id: stored?.id ?? ep.id,
+          manga_id: stored?.manga_id ?? knownRowId ?? '',
+          source: sourceId,
+          manga_slug: details.slug,
+          source_chapter_key: ep.id,
+          url: ep.url,
+          name: ep.name,
+          scanlator: stored?.scanlator ?? ep.scanlator ?? null,
+          chapter_number: ep.chapter_number,
+          is_read: readChapterIds.has(ep.id),
+          is_bookmark: stored?.is_bookmark ?? false,
+          last_page_read: stored?.last_page_read ?? 0,
+          page_count: stored?.page_count ?? null,
+          fetched_at: ep.fetched_at ?? null,
+          release_date: ep.release_date ?? null,
+          created_at: stored?.created_at ?? ep.release_date ?? '',
+          updated_at: stored?.updated_at ?? ep.release_date ?? '',
+        };
+      }),
+    [episodes, libraryChapters, knownRowId, readChapterIds, sourceId, details.slug],
+  );
+
+  const libraryAnime: Manga | null =
+    knownRowId && inLibrary
+      ? {
+          ...(libraryRow ?? previewManga),
+          id: knownRowId,
+          kind: 'anime',
+          inLibrary: true,
+          chapters: episodes.length,
+          currentChapter: libraryRow?.currentChapter ?? primaryAction.episode?.chapter_number,
+        }
+      : null;
+
   const episodeHref = (_episodeNumber: number, episode: Chapters) =>
     knownRowId
       ? `/watch/${encodeURIComponent(knownRowId)}?key=${encodeURIComponent(episode.id)}&from=preview`
@@ -302,29 +350,31 @@ export function AnimePreviewClient({
 
   return (
     <MangaDetailLayout
-      manga={previewManga}
+      manga={libraryAnime ?? previewManga}
       placeholderCoverUrl={seed?.thumbnailUrl}
       backHref="/discover?kind=anime"
       backLabel="Discover"
       actions={
-        <>
-          <button
-            type="button"
-            disabled={!primaryAction.episode || busy !== null}
-            onClick={() => primaryAction.episode && void watch(primaryAction.episode.id)}
-            className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90 disabled:opacity-50"
-          >
-            <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-            {busy === 'watch' ? 'Opening…' : primaryAction.label}
-          </button>
-          {libraryRow ? (
-            <Link
-              href={KIND_META.anime.detailHref(libraryRow.id)}
-              className="inline-flex items-center gap-2 rounded-full border border-border/60 bg-background/60 px-5 py-2.5 text-sm font-medium backdrop-blur-sm transition hover:bg-accent"
+        libraryAnime ? (
+          <MangaActionBar
+            manga={libraryAnime}
+            knownChapters={chapterRecords}
+            onRemoved={() => {
+              setAddedToLibrary(false);
+              void refresh();
+            }}
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={!primaryAction.episode || busy !== null}
+              onClick={() => primaryAction.episode && void watch(primaryAction.episode.id)}
+              className="inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-glow transition hover:opacity-90 disabled:opacity-50"
             >
-              <Check className="h-4 w-4" aria-hidden="true" /> In your library
-            </Link>
-          ) : (
+              <Play className="h-4 w-4 fill-current" aria-hidden="true" />
+              {busy === 'watch' ? 'Opening…' : primaryAction.label}
+            </button>
             <button
               type="button"
               disabled={busy !== null}
@@ -334,10 +384,8 @@ export function AnimePreviewClient({
               <Plus className="h-4 w-4" aria-hidden="true" />
               {busy === 'add' ? 'Adding…' : 'Add to library'}
             </button>
-          )}
-          {/* As on a manga preview: downloads belong to a title in the library. */}
-          {libraryRow && <DownloadMenu manga={libraryRow} />}
-        </>
+          </>
+        )
       }
     >
       <SourceChapterList
@@ -356,7 +404,8 @@ export function AnimePreviewClient({
         onReadChange={applyReadChange}
         defaultSortDir="asc"
       />
-      <SimilarTitles manga={previewManga} />
+      <SimilarTitles manga={libraryAnime ?? previewManga} />
+      {duplicateDialog}
     </MangaDetailLayout>
   );
 }

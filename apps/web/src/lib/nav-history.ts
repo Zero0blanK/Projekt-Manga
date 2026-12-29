@@ -24,6 +24,17 @@ export function isPlayerOrReaderPath(pathname: string | null | undefined): boole
   );
 }
 
+/** Detail, preview, player, and reader routes are never a "Back to …" origin. */
+export function isTransientBackPath(pathname: string | null | undefined): boolean {
+  if (!pathname) return false;
+  return (
+    isPlayerOrReaderPath(pathname) ||
+    pathname.startsWith('/manga/') ||
+    pathname.startsWith('/anime/') ||
+    pathname.includes('/discover/preview/')
+  );
+}
+
 export function setLastVisitedPath(pathname: string) {
   lastVisitedPathMemory = pathname;
   if (typeof window === 'undefined') return;
@@ -66,7 +77,7 @@ export function hasNavigatedInApp(): boolean {
 }
 
 const LABELS: Array<{ match: (path: string) => boolean; label: string }> = [
-  { match: (p) => p === '/', label: 'library' },
+  { match: (p) => p === '/' || p === '/anime', label: 'library' },
   { match: (p) => p.startsWith('/discover/popular'), label: 'Popular' },
   { match: (p) => p.startsWith('/discover/latest'), label: 'Latest' },
   { match: (p) => p.startsWith('/discover/preview'), label: 'details' },
@@ -77,8 +88,13 @@ const LABELS: Array<{ match: (path: string) => boolean; label: string }> = [
   { match: (p) => p.startsWith('/downloads'), label: 'Downloads' },
   { match: (p) => p.startsWith('/notifications'), label: 'Notifications' },
   { match: (p) => p.startsWith('/settings'), label: 'Settings' },
+  { match: (p) => p.startsWith('/recents'), label: 'Recents' },
+  { match: (p) => p.startsWith('/upcoming'), label: 'Upcoming' },
+  { match: (p) => p.startsWith('/local'), label: 'Local' },
+  { match: (p) => p.startsWith('/year'), label: 'Year in review' },
+  { match: (p) => p.startsWith('/migrate'), label: 'Migrate' },
   { match: (p) => /^\/manga\/[^/]+\/migrate$/.test(p), label: 'migration search' },
-  { match: (p) => p.startsWith('/manga'), label: 'details' },
+  { match: (p) => p.startsWith('/manga') || p.startsWith('/anime/'), label: 'details' },
 ];
 
 export function labelForPath(pathname: string): string {
@@ -88,12 +104,11 @@ export function labelForPath(pathname: string): string {
 export function setPreviousLocation(href: string) {
   if (typeof window === 'undefined') return;
   const pathname = href.split('?')[0];
-  if (isPlayerOrReaderPath(pathname)) return;
+  if (isTransientBackPath(pathname)) return;
+  const label = labelForPath(pathname);
+  if (label === 'back') return;
   try {
-    sessionStorage.setItem(
-      KEY,
-      JSON.stringify({ href, label: labelForPath(pathname) } satisfies PreviousLocation),
-    );
+    sessionStorage.setItem(KEY, JSON.stringify({ href, label } satisfies PreviousLocation));
   } catch {
     /* storage unavailable — back simply falls back to its default destination */
   }
@@ -139,7 +154,12 @@ export function getPreviousLocation(): PreviousLocation | null {
     ) {
       return null;
     }
-    return parsed as PreviousLocation;
+    const loc = parsed as PreviousLocation;
+    const storedPath = loc.href.split('?')[0];
+    if (isTransientBackPath(storedPath) || loc.label.trim().toLowerCase() === 'back') {
+      return null;
+    }
+    return loc;
   } catch {
     return null;
   }

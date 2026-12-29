@@ -31,6 +31,7 @@ import {
 import {
   setLastVisitedPath,
   setPreviousLocation,
+  isTransientBackPath,
   markNavigatedInApp,
   forgetPreviousLocationIfEnteredDirectly,
 } from '@/lib/nav-history';
@@ -112,11 +113,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const finishSplash = useCallback(() => setSplashDone(true), []);
 
   // Remember where the reader came from, so detail pages can offer a real "back" to the
-  // list they were browsing rather than a fixed destination. Detail pages are skipped as
-  // an origin — going back from one should land on the list, not the previous title.
-  // The query string is read from location rather than useSearchParams(): this component
-  // lives in the root layout, where that hook would force a Suspense boundary on every
-  // page, and the value is only needed inside this client-side effect anyway.
+  // list they were browsing rather than a fixed destination. Detail/player/reader pages are
+  // skipped as an origin, and same-page query updates (search/filters via router.replace)
+  // keep `previousHref` up to date so returning via Watch/Read preserves the exact URL.
   const previousHref = useRef<string | null>(null);
   // Runs once, during the first client render and before any child effect reads the
   // stored location (child effects run before this component's own effects).
@@ -125,23 +124,48 @@ export function AppShell({ children }: { children: ReactNode }) {
     return null;
   });
   useEffect(() => {
+    const syncSamePathQuery = () => {
+      const currentHref = `${window.location.pathname}${window.location.search}`;
+      const prevPath = previousHref.current?.split('?')[0];
+      if (!prevPath || prevPath === window.location.pathname) {
+        previousHref.current = currentHref;
+      }
+    };
+    const origReplace = window.history.replaceState.bind(window.history);
+    const origPush = window.history.pushState.bind(window.history);
+    window.history.replaceState = function patchedReplaceState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null,
+    ) {
+      origReplace(data, unused, url);
+      syncSamePathQuery();
+    };
+    window.history.pushState = function patchedPushState(
+      data: unknown,
+      unused: string,
+      url?: string | URL | null,
+    ) {
+      syncSamePathQuery();
+      origPush(data, unused, url);
+    };
+    window.addEventListener('popstate', syncSamePathQuery);
+    return () => {
+      window.history.replaceState = origReplace;
+      window.history.pushState = origPush;
+      window.removeEventListener('popstate', syncSamePathQuery);
+    };
+  }, []);
+  useEffect(() => {
     const currentHref = `${window.location.pathname}${window.location.search}`;
     const prior = previousHref.current;
     previousHref.current = currentHref;
     if (!prior || prior === currentHref) return;
     markNavigatedInApp();
     const priorPath = prior.split('?')[0];
+    if (priorPath === window.location.pathname) return;
     setLastVisitedPath(priorPath);
-    // Detail, player, and reader screens are never a "back" destination — returning from a
-    // title page should land on the list you were browsing, not on the chapter/episode you just opened.
-    const isTransient =
-      priorPath.startsWith('/manga/') ||
-      priorPath.startsWith('/reader/') ||
-      priorPath.startsWith('/local-reader/') ||
-      priorPath.startsWith('/watch/') ||
-      priorPath.startsWith('/anime/discover/') ||
-      priorPath.includes('/discover/preview/');
-    if (!isTransient) setPreviousLocation(prior);
+    if (!isTransientBackPath(priorPath)) setPreviousLocation(prior);
   }, [pathname]);
 
   const theme = useSetting('theme', DEFAULT_THEME) as string;

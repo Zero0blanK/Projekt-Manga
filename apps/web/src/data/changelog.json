@@ -2,6 +2,85 @@
   "$comment": "Release notes for Settings > Changelog. Newest first — the first entry's version and date are also what the About panel reports. IMPORTANT: the first entry's version must match `version` in apps/desktop/package.json, which is what app.getVersion() returns and what the updater compares against a GitHub release; if the two drift, the About panel reports one version while the update check reasons about another (tests/changelog.test.ts guards this). Each entry: version (semver), date (YYYY-MM-DD), and changes grouped by type. Types: added | improved | changed | fixed | removed. Add the next entry above this one when a version is actually published — not while it is still being built.",
   "releases": [
     {
+      "version": "2.2.0",
+      "date": "2026-12-29",
+      "summary": "A reimagined Reading Goal studio with Daily, Weekly, Monthly, and Yearly cadences and custom chapter targets up to 50,000, redesigned single and bulk manga migration, an optional Sidebar navigation layout, native OS desktop notifications, extension lifecycle tags and bulk updates, cached cross-source global search with source ranking, history deduplication and offline covers, plus a major security and dependency upgrade pass.",
+      "changes": [
+        {
+          "type": "added",
+          "text": "Reimagined Reading Goal studio in Settings › Statistics with Daily, Weekly, Monthly, and Yearly cadences, circular progress gauge, live pace and previous-period telemetry, manga-scale quick targets up to 10,000 chapters, custom targets up to 50,000, and one-click pace-matched suggestions"
+        },
+        {
+          "type": "added",
+          "text": "Sidebar navigation layout option in Settings › Appearance alongside the default top navigation bar"
+        },
+        {
+          "type": "added",
+          "text": "Native OS desktop notifications on Windows and Linux for library updates and alerts"
+        },
+        {
+          "type": "added",
+          "text": "Extension lifecycle status tags (such as Orphaned), bulk Update all, extension Details modal, and safe removal confirmation in Discover › Extensions"
+        },
+        {
+          "type": "added",
+          "text": "Source selection and drag-to-rank ordering for cross-source Global Search, with cached search results preserved when returning from a title preview"
+        },
+        {
+          "type": "added",
+          "text": "Manual browser-check prompt inside the reader when an extension source requires an interactive Cloudflare challenge"
+        },
+        {
+          "type": "improved",
+          "text": "Reimagined single-title and bulk Migrate Manga flows with cleaner source matching and visual hierarchy"
+        },
+        {
+          "type": "improved",
+          "text": "History now upserts one record per chapter, deduplicates legacy duplicate chapter rows, hides placeholder -1 chapter labels, redesigns the chapters dropdown, and caches non-library covers on disk across launches"
+        },
+        {
+          "type": "improved",
+          "text": "Library covers cache offline with one-shot fallback refresh instead of refetching on every launch, and title preview source badges and titles link directly to Discover browse and global search"
+        },
+        {
+          "type": "improved",
+          "text": "Upgraded Rust and npm dependencies (including rand 0.10, RustCrypto digest 0.11/aead 0.6, tokio 1.55, helmet 9, Next.js 16.5.3, TypeScript 7.1, and ESLint 10.17) and resolved CodeQL security findings including extension icon and raster file-read path confinement"
+        },
+        {
+          "type": "changed",
+          "text": "Scroll auto-hide is folded directly into reader Immersive mode (preventing toolbar lockout), native File/Edit/View menu bars are hidden on Windows and Linux desktop windows, and extension repositories display author names cleanly"
+        },
+        {
+          "type": "improved",
+          "text": "Clicking an uninstalled source badge on a preview page or opening an uninstalled Discover source URL now shows which extension and repository it belongs to with an install modal instead of silently switching to another installed source"
+        },
+        {
+          "type": "improved",
+          "text": "Adding an anime on Anime Preview now switches directly to the Watching shelf and full library action bar (matching Manga Preview), and applying filters on source browse pages automatically closes the filter panel"
+        },
+        {
+          "type": "fixed",
+          "text": "Returning from the Watch page to an Anime Preview no longer turns the back button into 'Back to back', search queries and source filters stay preserved across Sources › Preview › Watch/Read › Back navigation, and Discover covers stay cached in browser HTTP cache instead of flashing or reloading on back"
+        },
+        {
+          "type": "fixed",
+          "text": "Long-strip reader runaway auto-scrolling and skipping multiple chapters while the next chapter is still loading"
+        },
+        {
+          "type": "fixed",
+          "text": "Tracker OAuth WebView white screen on connect, AniList title search fallback matching, and FlareSolverr startup/orphan cleanup"
+        },
+        {
+          "type": "fixed",
+          "text": "Smooth-scroll initial jump, Library-to-Preview scroll snap-back, per-source extension update isolation, Discover Latest label flicker, and global search modal drag-border clipping"
+        },
+        {
+          "type": "fixed",
+          "text": "Hidden loopback proxy addresses in duplicate anime server labels, redundant loading captions over skeletons, download restore scan status, and ProMa-Engines v0.4.2 Linux manga fallback"
+        }
+      ]
+    },
+    {
       "version": "2.1.1",
       "date": "2026-12-26",
       "summary": "A ground-up move from Electron and Node to a native Tauri 2 and Rust desktop app with an embedded QuickJS extension sandbox—dramatically cutting memory usage and installer size—paired with full feature parity, Mihon-style progressive image loading, redesigned Discover source browsing and filters, automatic Cloudflare clearance, and a comprehensive security and reliability hardening pass.",

@@ -275,6 +275,10 @@ export const Cover = memo(function Cover({
     setSuppressRevealForSrc(
       Boolean(nextRetained) || Boolean(placeholderSrc && placeholderSrc !== src),
     );
+    if (src && (seen().has(src) || isLocalCachedThumbnail(src))) {
+      setNear(true);
+      setInstant(true);
+    }
     setImageSrc({ base: src, value: src });
     return () => {
       if (retryTimer.current) clearTimeout(retryTimer.current);
@@ -469,7 +473,7 @@ export const Cover = memo(function Cover({
                 'absolute inset-0 h-full w-full object-cover',
                 blur && 'blur-xl',
                 suppressReveal
-                  ? !loaded && 'opacity-0'
+                  ? !loaded && !instant && 'opacity-0'
                   : loaded
                     ? 'opacity-100 transition-opacity duration-200 ease-out motion-reduce:transition-none'
                     : 'opacity-0',

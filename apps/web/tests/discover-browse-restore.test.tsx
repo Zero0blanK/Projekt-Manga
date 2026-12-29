@@ -178,6 +178,60 @@ describe('Discover browse state', () => {
     });
   });
 
+  it('restores a non-default source, search query, and filters without fallback wiping them', async () => {
+    readBrowseSnapshot.mockReturnValue({
+      sourceId: 'source-b',
+      category: 'popular',
+      query: 'frieren',
+      sortValue: '',
+      filterValues: { status: 'ongoing' },
+      items: [{ id: 'saved-b', title: 'Frieren', source: 'source-b' }],
+      hasMore: true,
+      nextCursor: 'page:2',
+      scrollY: 1200,
+      savedAt: Date.now(),
+    });
+
+    render(page());
+
+    await waitFor(() => {
+      const calls = useSourceBrowsePaged.mock.calls;
+      expect(calls.at(-1)?.[0]).toBe('source-b');
+      expect(calls.at(-1)?.[2]).toEqual({ status: 'ongoing' });
+      expect(calls.at(-1)?.[5]).toBe('frieren');
+    });
+  });
+
+  it('closes the filter panel when Apply filters is clicked', async () => {
+    filterState.filters = [
+      {
+        label: 'Author',
+        value: 'author',
+        type: 'text',
+        placeholder: 'Author name',
+      },
+    ];
+
+    render(page());
+    const toggle = await screen.findByRole('button', { name: /Filters/ });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+    fireEvent.change(screen.getByRole('textbox', { name: 'Author' }), { target: { value: 'Oda' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows the uninstalled source install modal instead of silently redirecting to another installed source', async () => {
+    getRequestedSource.mockReturnValue('aniyomi-1023516189537091690');
+    render(page());
+
+    expect(
+      await screen.findByRole('heading', { name: 'Source not installed' }),
+    ).toBeInTheDocument();
+    expect(useSourceBrowsePaged.mock.calls.at(-1)?.[0]).toBeNull();
+  });
+
   it('does not restore removed-source results under a different source', async () => {
     readBrowseSnapshot.mockReturnValue({
       sourceId: 'removed-source',

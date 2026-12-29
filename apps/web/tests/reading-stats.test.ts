@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
+  GOAL_PRESETS_BY_PERIOD,
+  MAX_GOAL_COUNT,
+  clampGoalCount,
+  goalInsights,
+  goalPeriodPhrase,
   goalProgress,
   historyYears,
+  periodEnd,
   periodStart,
+  previousPeriodRange,
   readerKind,
+  suggestedGoalCount,
   yearInManga,
 } from '@/lib/reading-stats';
 
@@ -19,9 +27,35 @@ describe('reading goals', () => {
   // Wednesday 15 July 2026, local time.
   const now = new Date(2026, 6, 15, 12);
 
-  it('starts weeks on Monday and months on the 1st', () => {
+  it('starts days at midnight, weeks on Monday, months on the 1st, and years on Jan 1', () => {
+    expect(periodStart('Day', now)).toEqual(new Date(2026, 6, 15));
     expect(periodStart('Week', now)).toEqual(new Date(2026, 6, 13));
     expect(periodStart('Month', now)).toEqual(new Date(2026, 6, 1));
+    expect(periodStart('Year', now)).toEqual(new Date(2026, 0, 1));
+
+    expect(periodEnd('Day', now)).toEqual(new Date(2026, 6, 16));
+    expect(periodEnd('Week', now)).toEqual(new Date(2026, 6, 20));
+    expect(periodEnd('Month', now)).toEqual(new Date(2026, 7, 1));
+    expect(periodEnd('Year', now)).toEqual(new Date(2027, 0, 1));
+  });
+
+  it('computes previous period bounds cleanly across boundaries', () => {
+    expect(previousPeriodRange('Day', now)).toEqual({
+      start: new Date(2026, 6, 14),
+      end: new Date(2026, 6, 15),
+    });
+    expect(previousPeriodRange('Week', now)).toEqual({
+      start: new Date(2026, 6, 6),
+      end: new Date(2026, 6, 13),
+    });
+    expect(previousPeriodRange('Month', now)).toEqual({
+      start: new Date(2026, 5, 1),
+      end: new Date(2026, 6, 1),
+    });
+    expect(previousPeriodRange('Year', now)).toEqual({
+      start: new Date(2025, 0, 1),
+      end: new Date(2026, 0, 1),
+    });
   });
 
   it('counts chapters read in the period against the goal', () => {
@@ -37,6 +71,54 @@ describe('reading goals', () => {
       met: false,
     });
     expect(goalProgress(history, { count: 3, period: 'Month' }, now).met).toBe(true);
+    expect(goalProgress(history, { count: 1, period: 'Day' }, now).met).toBe(true);
+    expect(goalProgress(history, { count: 3, period: 'Year' }, now).met).toBe(true);
+  });
+
+  it('clamps invalid and extreme goal counts and exposes manga-scale presets well above 100', () => {
+    expect(clampGoalCount(-5)).toBe(0);
+    expect(clampGoalCount(Number.NaN)).toBe(0);
+    expect(clampGoalCount(Number.POSITIVE_INFINITY)).toBe(0);
+    expect(clampGoalCount(250.6)).toBe(251);
+    expect(clampGoalCount(999_999)).toBe(MAX_GOAL_COUNT);
+
+    expect(Math.max(...GOAL_PRESETS_BY_PERIOD.Week)).toBeGreaterThan(100);
+    expect(Math.max(...GOAL_PRESETS_BY_PERIOD.Month)).toBeGreaterThanOrEqual(1000);
+    expect(Math.max(...GOAL_PRESETS_BY_PERIOD.Year)).toBeGreaterThanOrEqual(5000);
+    expect(goalPeriodPhrase('Day')).toBe('today');
+    expect(goalPeriodPhrase('Year')).toBe('this year');
+  });
+
+  it('computes accurate daysElapsed, pace status, neededPerDay, and previousRead', () => {
+    const monday = new Date(2026, 6, 13, 12);
+    const onMonday = goalInsights([], { count: 70, period: 'Week' }, monday);
+    expect(onMonday.daysTotal).toBe(7);
+    expect(onMonday.daysElapsed).toBe(1);
+    expect(onMonday.daysRemaining).toBe(6);
+    expect(onMonday.neededPerDay).toBe(10);
+
+    // Wednesday = day 3 of 7; 120 read of 210 goal (expected = 90 -> ahead by 30).
+    const history = [
+      ...Array.from({ length: 120 }, (_, i) =>
+        at(`2026-07-14T${String(Math.floor(i / 10)).padStart(2, '0')}:00:00`),
+      ),
+      ...Array.from({ length: 80 }, (_, i) =>
+        at(`2026-07-10T${String(Math.floor(i / 10)).padStart(2, '0')}:00:00`),
+      ),
+    ];
+    const insights = goalInsights(history, { count: 210, period: 'Week' }, now);
+    expect(insights.read).toBe(120);
+    expect(insights.previousRead).toBe(80);
+    expect(insights.daysElapsed).toBe(3);
+    expect(insights.daysRemaining).toBe(4);
+    expect(insights.remaining).toBe(90);
+    expect(insights.neededPerDay).toBe(18); // 90 / 5 remaining days incl. today
+    expect(insights.pacePerDay).toBe(40);
+    expect(insights.paceStatus).toBe('ahead');
+    expect(insights.paceDelta).toBe(30);
+
+    expect(suggestedGoalCount(history, 'Week', now)).toBe(140); // ceil(120 * 1.1 / 10) * 10 = 140
+    expect(suggestedGoalCount([], 'Month', now)).toBeNull();
   });
 });
 
