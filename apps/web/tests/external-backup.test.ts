@@ -4,6 +4,8 @@ import { replaceBackupBodySchema } from '@projekt-manga/schemas';
 import {
   buildExternalImport,
   decodeExternalBackup,
+  defaultMatchChoice,
+  findTitlesInSources,
   guessSlug,
   mapStatus,
   mapTracking,
@@ -196,6 +198,10 @@ describe('source mapping', () => {
       kind: 'ambiguous',
       candidates: ['mangadex-en', 'mangadex-ja'],
     });
+    expect(defaultMatchChoice(matchSource('MangaDex', installed), installed)).toBe('mangadex-en');
+    expect(
+      defaultMatchChoice({ kind: 'ambiguous', candidates: ['mangadex-ja'] }, installed),
+    ).toBeNull();
     expect(matchSource('Other', installed)).toEqual({ kind: 'unmatched' });
   });
 
@@ -306,12 +312,13 @@ describe('buildExternalImport', () => {
       status: 'ONGOING',
       thumbnail_url: 'https://example.org/cover.jpg',
     });
-    // The untouched chapter 3 is left for the next chapter sync.
+    // All chapters (both read/bookmarked and untouched unread chapter 3) are preserved.
     expect(
       entry.chapters.map((c) => [c.source_chapter_key, c.is_read, c.is_bookmark, c.last_page_read]),
     ).toEqual([
       ['chapter-1', true, false, 0],
       ['chapter-2', false, true, 7],
+      ['chapter-3', false, false, 0],
     ]);
     expect(entry.chapters[1].release_date).toBe(new Date(1_700_000_000_000).toISOString());
     expect(parsed.history).toHaveLength(1);
@@ -332,11 +339,75 @@ describe('buildExternalImport', () => {
     ]);
     expect(built.stats).toMatchObject({
       libraryTitles: 1,
+      nonLibraryTitles: 1,
       unmatchedSkipped: 1,
+      totalChapters: 3,
       chaptersWithState: 2,
       skippedTrackers: 1,
       guessedSlugs: 0,
     });
+  });
+
+  it('does not cap restores at 50,000 chapters', () => {
+    const chapters = Array.from({ length: 50_005 }, (_, i) => ({
+      url: `/manga/epic/ch-${i + 1}`,
+      name: `Chapter ${i + 1}`,
+      scanlator: null,
+      read: i < 10,
+      bookmark: false,
+      lastPageRead: 0,
+      dateUpload: 0,
+      chapterNumber: i + 1,
+    }));
+    const bigBackup: ExternalBackup = {
+      sources: [{ id: '1', name: 'Madara Site' }],
+      categories: [],
+      manga: [
+        {
+          source: '1',
+          url: '/manga/epic',
+          title: 'Epic Series',
+          author: 'Author',
+          artist: null,
+          description: '',
+          genres: [],
+          status: 1,
+          thumbnailUrl: null,
+          dateAdded: 0,
+          favorite: true,
+          categories: [],
+          chapters,
+          history: [],
+          tracking: [],
+        },
+      ],
+    };
+    const keyMap = new Map<string, string | null>(chapters.map((ch, i) => [ch.url, `k-${i + 1}`]));
+    const built = buildExternalImport(bigBackup, {
+      sources: new Map([['1', 'madarasite']]),
+      keys: new Map([
+        [
+          '1',
+          {
+            supported: true,
+            manga: new Map([['/manga/epic', 'epic']]),
+            chapters: keyMap,
+          },
+        ],
+      ]),
+      unmatched: 'skip',
+    });
+    expect(built.stats.totalChapters).toBe(50_005);
+    expect(built.stats.chaptersWithState).toBe(10);
+    expect(built.payload.manga[0].chapters).toHaveLength(50_005);
+    expect(() =>
+      replaceBackupBodySchema.parse({
+        ...built.payload,
+        jobId: crypto.randomUUID(),
+        mode: 'merge',
+        expectedUserId: null,
+      }),
+    ).not.toThrow();
   });
 
   it('adds unmatched titles without chapters when asked', () => {
@@ -382,6 +453,79 @@ describe('buildExternalImport', () => {
     });
   });
 
+  it('resolves matched legacy Suwayomi sources via live search instead of guessing broken string slugs', async () => {
+    const legacySources = new Map<string, string | null>([
+      [BIG_SOURCE.toString(), 'suwayomi-6084907896154116083'],
+      ['77', null],
+    ]);
+    const legacyKeys = new Map<string, SourceKeys>([
+      [BIG_SOURCE.toString(), { supported: false, manga: new Map(), chapters: new Map() }],
+    ]);
+    const orders = new Map<string, string[]>([
+      [BIG_SOURCE.toString(), ['suwayomi-6084907896154116083']],
+    ]);
+
+    const search = await findTitlesInSources(
+      backup,
+      legacySources,
+      orders,
+      async (sourceId, query) => {
+        if (sourceId === 'suwayomi-6084907896154116083' && query === 'One Piece') {
+          return [
+            {
+              id: '1083',
+              slug: '1083',
+              title: 'One Piece',
+              source: sourceId,
+              thumbnail_url: 'http://127.0.0.1:37989/api/v1/manga/1083/thumbnail',
+            },
+          ];
+        }
+        return [];
+      },
+      { keys: legacyKeys },
+    );
+
+    expect(search.found.get(0)).toMatchObject({
+      sourceId: 'suwayomi-6084907896154116083',
+      slug: '1083',
+      thumbnailUrl: 'http://127.0.0.1:37989/api/v1/manga/1083/thumbnail',
+    });
+
+    const built = buildExternalImport(backup, {
+      sources: legacySources,
+      keys: legacyKeys,
+      unmatched: 'skip',
+      found: search.found,
+    });
+    expect(built.stats.guessedSlugs).toBe(0);
+    expect(built.payload.manga).toHaveLength(1);
+    expect(built.payload.manga[0]).toMatchObject({
+      source: 'suwayomi-6084907896154116083',
+      slug: '1083',
+      thumbnail_url: 'http://127.0.0.1:37989/api/v1/manga/1083/thumbnail',
+    });
+    expect(built.extras.chapterNumbers).toEqual([
+      {
+        source: 'suwayomi-6084907896154116083',
+        slug: '1083',
+        read: [1],
+        lastPage: [[2, 7]],
+      },
+    ]);
+
+    // When search finds nothing on legacy Suwayomi, never emit a broken guessed string slug.
+    const notFoundBuilt = buildExternalImport(backup, {
+      sources: legacySources,
+      keys: legacyKeys,
+      unmatched: 'skip',
+      found: new Map(),
+    });
+    expect(notFoundBuilt.payload.manga).toHaveLength(0);
+    expect(notFoundBuilt.stats.guessedSlugs).toBe(0);
+    expect(notFoundBuilt.stats.unmatchedSkipped).toBe(2);
+  });
+
   it('guesses slugs from the last path segment', () => {
     expect(guessSlug('/title/a1b2-c3?lang=en')).toBe('a1b2-c3');
     expect(guessSlug('/manga/caf%C3%A9/')).toBe('café');
@@ -393,7 +537,7 @@ describe('resolveExternalKeys', () => {
   const backup = decodeExternalBackup(sampleBackup());
   const sources = new Map<string, string | null>([[BIG_SOURCE.toString(), 'madarasite']]);
 
-  it('sends only stateful chapter URLs and history, per matched source', async () => {
+  it('sends all chapter URLs (read and unread) and history, per matched source', async () => {
     const fetchKeys = vi.fn(async (_id: string, urls: { manga: string[]; chapters: string[] }) => ({
       supported: true,
       manga: urls.manga.map((url) => url.split('/')[2]),
@@ -405,11 +549,13 @@ describe('resolveExternalKeys', () => {
     expect(fetchKeys.mock.calls[0][1].chapters).toEqual([
       '/manga/one-piece/chapter-1/',
       '/manga/one-piece/chapter-2/',
+      '/manga/one-piece/chapter-3/',
     ]);
     const resolved = keys.get(BIG_SOURCE.toString())!;
     expect(resolved.supported).toBe(true);
     expect(resolved.manga.get('/manga/one-piece/')).toBe('one-piece');
     expect(resolved.chapters.get('/manga/one-piece/chapter-2/')).toBe('chapter-2');
+    expect(resolved.chapters.get('/manga/one-piece/chapter-3/')).toBe('chapter-3');
   });
 
   it('falls back when the server cannot convert URLs', async () => {

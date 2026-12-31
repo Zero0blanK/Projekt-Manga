@@ -1,8 +1,11 @@
 import type { SourceErrorCode } from '@projekt-manga/types';
 import {
   animeEngineRoot,
+  beginAnimeEngineActivity,
+  endAnimeEngineActivity,
   ensureAnimeEngineAwake,
   managedAnimeEngineConnection,
+  restartDeadAnimeEngine,
   touchAnimeEngineActivity,
 } from './managed.js';
 import { readProMaSolverConfig } from './solver.js';
@@ -61,40 +64,62 @@ export async function animeEngineRequest<T>(
   path: string,
   init: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown; timeoutMs?: number } = {},
 ): Promise<T> {
-  const connection = await ensureAnimeEngineConnection();
-  if (!connection) {
-    throw new AnimeEngineError('UPSTREAM_ERROR', "The anime engine isn't running");
-  }
-  const baseTimeoutMs = init.timeoutMs ?? 60_000;
-  const solverCfg = readProMaSolverConfig(animeEngineRoot());
-  const effectiveTimeoutMs =
-    solverCfg.provider !== 'off'
-      ? Math.max(baseTimeoutMs, (solverCfg.timeoutSecs + 25) * 1000)
-      : baseTimeoutMs;
-  let response: Response;
+  beginAnimeEngineActivity();
   try {
-    response = await fetch(`${connection.url}${path}`, {
-      method: init.method ?? 'GET',
-      headers: {
-        Authorization: `Bearer ${connection.token}`,
-        ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: AbortSignal.timeout(effectiveTimeoutMs),
-    });
-  } catch (error) {
-    throw new AnimeEngineError(
-      error instanceof Error && error.name === 'TimeoutError' ? 'TIMEOUT' : 'NETWORK_ERROR',
-      "The anime engine isn't reachable",
-    );
+    let connection = await ensureAnimeEngineConnection();
+    if (!connection) {
+      throw new AnimeEngineError('UPSTREAM_ERROR', "The anime engine isn't running");
+    }
+    const baseTimeoutMs = init.timeoutMs ?? 60_000;
+    const solverCfg = readProMaSolverConfig(animeEngineRoot());
+    const effectiveTimeoutMs =
+      solverCfg.provider !== 'off'
+        ? Math.max(baseTimeoutMs, (solverCfg.timeoutSecs + 25) * 1000)
+        : baseTimeoutMs;
+    const send = (target: AnimeEngineConnection) =>
+      fetch(`${target.url}${path}`, {
+        method: init.method ?? 'GET',
+        headers: {
+          Authorization: `Bearer ${target.token}`,
+          ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        },
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: AbortSignal.timeout(effectiveTimeoutMs),
+      });
+    let response: Response;
+    try {
+      response = await send(connection);
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new AnimeEngineError('TIMEOUT', "The anime engine isn't reachable");
+      }
+      // If the managed process died or slept right before the fetch, wake it once and retry.
+      const recovered = await restartDeadAnimeEngine();
+      if (!recovered) {
+        throw new AnimeEngineError('NETWORK_ERROR', "The anime engine isn't reachable");
+      }
+      connection = recovered;
+      try {
+        response = await send(connection);
+      } catch (retryError) {
+        throw new AnimeEngineError(
+          retryError instanceof Error && retryError.name === 'TimeoutError'
+            ? 'TIMEOUT'
+            : 'NETWORK_ERROR',
+          "The anime engine isn't reachable",
+        );
+      }
+    }
+    const data = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    if (!response.ok) {
+      const message =
+        typeof data?.error === 'string' && data.error
+          ? data.error
+          : `The anime engine answered ${response.status}`;
+      throw new AnimeEngineError(response.status === 404 ? 'NOT_FOUND' : 'UPSTREAM_ERROR', message);
+    }
+    return data as T;
+  } finally {
+    endAnimeEngineActivity();
   }
-  const data = (await response.json().catch(() => null)) as { error?: unknown } | null;
-  if (!response.ok) {
-    const message =
-      typeof data?.error === 'string' && data.error
-        ? data.error
-        : `The anime engine answered ${response.status}`;
-    throw new AnimeEngineError(response.status === 404 ? 'NOT_FOUND' : 'UPSTREAM_ERROR', message);
-  }
-  return data as T;
 }

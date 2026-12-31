@@ -101,11 +101,12 @@ export function LibraryGrid({
           <MangaGrid
             className={density === 'compact' ? '!gap-3' : density === 'spacious' ? '!gap-8' : ''}
           >
-            {manga.map((item) => (
+            {manga.map((item, index) => (
               <MangaCard
                 key={item.id}
                 manga={item}
                 compact={view === 'compact'}
+                priority={index < 18}
                 downloaded={downloadCounts.has(item.id)}
                 downloadCount={downloadCounts.get(item.id) ?? 0}
                 {...selection(item)}

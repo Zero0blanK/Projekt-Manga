@@ -43,6 +43,8 @@ export interface ExternalImportExtras {
 
 export interface ExternalImportStats {
   libraryTitles: number;
+  /** Non-library titles present in the backup (`favorite: false`, e.g. history-only). */
+  nonLibraryTitles: number;
   matchedTitles: number;
   /** Titles with no matched source that a title search found in another source. */
   foundBySearch: number;
@@ -50,6 +52,8 @@ export interface ExternalImportStats {
   unmatchedSkipped: number;
   /** Titles whose slug was guessed from the URL because the source has no `keyFromUrl`. */
   guessedSlugs: number;
+  /** Total chapters (read and unread) imported across library titles. */
+  totalChapters: number;
   chaptersWithState: number;
   chaptersByNumber: number;
   history: number;
@@ -71,10 +75,6 @@ type RestoreManga = ExternalRestorePayload['manga'][number];
 type RestoreChapter = RestoreManga['chapters'][number];
 type RestoreHistory = ExternalRestorePayload['history'][number];
 
-/** Matches the restore schema's caps, so an oversized backup fails here with a reason. */
-const MAX_TITLES = 10_000;
-const MAX_CHAPTERS = 50_000;
-const MAX_HISTORY = 50_000;
 /** Shown for titles with no cover; not an http(s) URL, so it is never fetched. */
 const NO_COVER = 'none';
 
@@ -112,9 +112,9 @@ export function unmatchedSourceName(backup: ExternalBackup, id: string) {
  * Builds the version-2 restore payload, plus what it cannot carry (categories, tracker
  * links, read state by chapter number), from a decoded external backup.
  *
- * Only chapters with some state (read, bookmarked, partly read) are sent: the rest come
- * from the source on the title's next chapter sync, so leaving them out keeps big
- * libraries within the restore's size limits.
+ * Every chapter (both read and unread) is preserved when its source can resolve chapter
+ * keys, so imported library titles immediately carry their full chapter lists and reading
+ * state without skipping chapters or truncating history.
  */
 export function buildExternalImport(
   backup: ExternalBackup,
@@ -122,11 +122,13 @@ export function buildExternalImport(
 ): ExternalImport {
   const stats: ExternalImportStats = {
     libraryTitles: 0,
+    nonLibraryTitles: 0,
     matchedTitles: 0,
     foundBySearch: 0,
     unmatchedImported: 0,
     unmatchedSkipped: 0,
     guessedSlugs: 0,
+    totalChapters: 0,
     chaptersWithState: 0,
     chaptersByNumber: 0,
     history: 0,
@@ -178,8 +180,20 @@ export function buildExternalImport(
   });
 
   for (const [index, title] of backup.manga.entries()) {
-    const found = options.sources.get(title.source) ? undefined : options.found?.get(index);
-    const sourceId = options.sources.get(title.source) ?? found?.sourceId ?? null;
+    if (!title.favorite) stats.nonLibraryTitles += 1;
+    const directSource = options.sources.get(title.source) ?? null;
+    const directKeys = directSource ? options.keys.get(title.source) : undefined;
+    const directResolvedSlug = directKeys?.supported
+      ? (directKeys.manga.get(title.url) ?? null)
+      : null;
+    // Legacy Suwayomi sources only accept server-local integer IDs; never fabricate a broken
+    // `guessSlug` string under `suwayomi-*` when `keys-from-urls` did not resolve an ID.
+    const requiresLiveSuwayomiId =
+      Boolean(directSource?.startsWith('suwayomi-')) && !directResolvedSlug;
+    const found = !directSource || requiresLiveSuwayomiId ? options.found?.get(index) : undefined;
+    const sourceId = requiresLiveSuwayomiId
+      ? (found?.sourceId ?? null)
+      : (directSource ?? found?.sourceId ?? null);
     if (!sourceId) {
       if (!title.favorite) continue;
       if (options.unmatched === 'skip' || !title.url) {
@@ -230,9 +244,9 @@ export function buildExternalImport(
       );
       const numbered = byNumber.get(titleKey) ?? { source: sourceId, slug, read: [], lastPage: [] };
       for (const chapter of title.chapters) {
-        if (!hasState(chapter)) continue;
         const key = chapterKey(chapter.url);
         if (!key) {
+          if (!hasState(chapter)) continue;
           // The backup uses -1 for "no number"; such a chapter cannot be matched later.
           if (chapter.chapterNumber < 0) continue;
           if (chapter.read) numbered.read.push(chapter.chapterNumber);
@@ -253,7 +267,7 @@ export function buildExternalImport(
           last_page_read: Math.max(chapter.lastPageRead, previous?.last_page_read ?? 0),
           is_read: chapter.read || (previous?.is_read ?? false),
           is_bookmark: chapter.bookmark || (previous?.is_bookmark ?? false),
-          release_date: iso(chapter.dateUpload),
+          release_date: iso(chapter.dateUpload) ?? previous?.release_date ?? null,
           page_count: null,
         });
       }
@@ -295,19 +309,14 @@ export function buildExternalImport(
 
   const mangaList = [...manga.values()];
   stats.libraryTitles = mangaList.length;
-  stats.chaptersWithState = mangaList.reduce((total, entry) => total + entry.chapters.length, 0);
-  if (mangaList.length > MAX_TITLES)
-    throw new Error(
-      `This backup has ${mangaList.length} titles; at most ${MAX_TITLES} can be imported.`,
-    );
-  if (stats.chaptersWithState > MAX_CHAPTERS)
-    throw new Error(
-      `This backup has ${stats.chaptersWithState} chapters with reading state; at most ${MAX_CHAPTERS} can be imported.`,
-    );
-  // The oldest history is the least useful; drop it rather than refuse the import.
-  const historyList = [...history.values()]
-    .sort((a, b) => b.last_read.localeCompare(a.last_read))
-    .slice(0, MAX_HISTORY);
+  stats.totalChapters = mangaList.reduce((total, entry) => total + entry.chapters.length, 0);
+  stats.chaptersWithState = mangaList.reduce(
+    (total, entry) =>
+      total +
+      entry.chapters.filter((ch) => ch.is_read || ch.is_bookmark || ch.last_page_read > 0).length,
+    0,
+  );
+  const historyList = [...history.values()].sort((a, b) => b.last_read.localeCompare(a.last_read));
   stats.history = historyList.length;
   stats.categories = categories.size;
   stats.trackerLinks = trackers.size;

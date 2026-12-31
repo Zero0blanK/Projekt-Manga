@@ -8,6 +8,8 @@ import { ConnectionBanner } from '@/components/connection-banner';
 import { DownloadDial } from '@/components/downloads/download-dial';
 import { SplashIntro } from '@/components/splash-intro';
 import { LibraryUpdateDial } from '@/components/library/library-update-dial';
+import { ExternalImportDial } from '@/components/settings/external-import-dial';
+import { UnresolvedImportDialog } from '@/components/settings/unresolved-import-dialog';
 import { AppUpdateDial } from '@/components/app-update-dial';
 import { useMangaLibrary } from '@/lib/library-store';
 import { useDesktopApiStarting, useDesktopInitReady, useDocumentReady } from '@/lib/use-app-ready';
@@ -40,6 +42,7 @@ import { AutomaticDesktopSync } from '@/components/automatic-desktop-sync';
 import { AutomaticEngineUpdates } from '@/components/automatic-engine-updates';
 import { RestoreJobMonitor } from '@/components/restore-job-monitor';
 import { useRestorePending } from '@/lib/restore-job';
+import { useExternalImportProgress } from '@/lib/external-backup/import-runner';
 import { RestoreStatusCard } from '@/components/restore-status-card';
 import { CommandPalette } from '@/components/command-palette';
 import { updateBridge } from '@/lib/desktop-update';
@@ -100,6 +103,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
   const desktopInitReady = useDesktopInitReady(refreshAfterSeed);
   const restorePending = useRestorePending();
+  const externalImportRunning = useExternalImportProgress() !== null;
   const isReaderPath =
     pathname.startsWith('/reader/') ||
     pathname.startsWith('/local-reader/') ||
@@ -280,8 +284,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           server-rendered HTML. It decides for itself whether this session skips straight
           through; see splash-intro.tsx and lib/splash.ts. */}
       <SplashIntro ready={appReady} onFinish={finishSplash} />
-      <AutomaticLibraryUpdates suspended={restorePending} />
-      <AutomaticDesktopSync ready={appReady && !restorePending} />
+      <AutomaticLibraryUpdates suspended={restorePending || externalImportRunning} />
+      <AutomaticDesktopSync ready={appReady && !restorePending && !externalImportRunning} />
       <CommandPalette />
       {/* The reader smooths its own strip; every other screen scrolls the page. */}
       {smoothScroll && !isReaderPath && <SmoothScroll />}
@@ -291,6 +295,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           is kept (lib/restore-job.ts, the desktop's reconcile). Library updates and desktop
           sync wait for it above, since the restore holds the database's write lock. */}
       <RestoreStatusCard />
+      <UnresolvedImportDialog />
       <div>
         <a
           href="#main-content"
@@ -314,12 +319,13 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Only once the splash has gone: it covers the prompt, and the click that skips it
           would otherwise land outside the prompt. Not during a restore: installing restarts
           the app's server, which would roll the restore back to run again. */}
-      {splashDone && !restorePending && hasUpdates && <UpdatePrompt />}
-      {splashDone && !restorePending && <AutomaticEngineUpdates />}
+      {splashDone && !restorePending && !externalImportRunning && hasUpdates && <UpdatePrompt />}
+      {splashDone && !restorePending && !externalImportRunning && <AutomaticEngineUpdates />}
       {/* Above the navigation bar when a phone has it at the bottom. */}
       <div className="pointer-events-none fixed bottom-4 right-4 z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 nav-bottom-phone:bottom-24">
         {/* An app update downloading in the background after "Update now". */}
         <AppUpdateDial />
+        <ExternalImportDial />
         <LibraryUpdateDial />
         {/* The reader stays clear, and the downloads page already shows the queue. */}
         {!isReaderPath && !pathname.startsWith('/downloads') && <DownloadDial />}

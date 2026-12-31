@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { act, cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import {
+  clearTrustedUnsignedAuthors,
+  getTrustedUnsignedAuthors,
+  untrustUnsignedAuthor,
   WARN_UNSIGNED_REPOSITORIES,
   useUnsignedInstallConfirm,
 } from '@/hooks/use-unsigned-install-confirm';
@@ -23,7 +26,10 @@ function Harness({ answers }: { answers: boolean[] }) {
 
 afterEach(() => {
   cleanup();
-  act(() => actions.setSetting(WARN_UNSIGNED_REPOSITORIES, true));
+  act(() => {
+    actions.setSetting(WARN_UNSIGNED_REPOSITORIES, true);
+    clearTrustedUnsignedAuthors();
+  });
 });
 
 describe('the unsigned repository warning', () => {
@@ -43,6 +49,79 @@ describe('the unsigned repository warning', () => {
     await act(async () => undefined);
     expect(answers).toEqual([true, true]);
     expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('trusts a specific author without silencing other unsigned authors, and resolves queued prompts for that author', async () => {
+    const user = userEvent.setup();
+    const results: string[] = [];
+    function AuthorHarness() {
+      const { confirmUnsigned, dialog } = useUnsignedInstallConfirm();
+      return (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              void confirmUnsigned({
+                name: 'Source A1',
+                kind: 'apk',
+                author: '@author-a',
+              }).then((ok) => results.push(`A1:${ok}`));
+              void confirmUnsigned({
+                name: 'Source A2',
+                kind: 'apk',
+                author: '@author-a',
+              }).then((ok) => results.push(`A2:${ok}`));
+              void confirmUnsigned({
+                name: 'Source B1',
+                kind: 'apk',
+                author: '@author-b',
+              }).then((ok) => results.push(`B1:${ok}`));
+            }}
+          >
+            Queue mixed authors
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              void confirmUnsigned({
+                name: 'Source A3',
+                kind: 'apk',
+                author: '@author-a',
+              }).then((ok) => results.push(`A3:${ok}`))
+            }
+          >
+            Install A3
+          </button>
+          {dialog}
+        </>
+      );
+    }
+
+    render(<AuthorHarness />);
+    await user.click(screen.getByRole('button', { name: 'Queue mixed authors' }));
+
+    expect(await screen.findByText(/Source A1 from @author-a/)).toBeTruthy();
+    await user.click(screen.getByRole('checkbox', { name: "Don't ask again for @author-a" }));
+    await user.click(screen.getByRole('button', { name: 'Install anyway' }));
+
+    // A2 (same author) is auto-approved; B1 (different author) still prompts.
+    expect(await screen.findByText(/Source B1 from @author-b/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(results).toEqual(['A1:true', 'A2:true', 'B1:false']);
+    expect(getSetting(WARN_UNSIGNED_REPOSITORIES, true)).toBe(true);
+    expect(getTrustedUnsignedAuthors()).toEqual([{ key: 'author:@author-a', label: '@author-a' }]);
+
+    // Subsequent prompt for @author-a resolves without opening a modal.
+    await user.click(screen.getByRole('button', { name: 'Install A3' }));
+    await act(async () => undefined);
+    expect(results).toEqual(['A1:true', 'A2:true', 'B1:false', 'A3:true']);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+
+    // Revoking trust makes @author-a prompt again.
+    act(() => untrustUnsignedAuthor('author:@author-a'));
+    await user.click(screen.getByRole('button', { name: 'Install A3' }));
+    expect(await screen.findByText(/Source A3 from @author-a/)).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
   });
 
   it('queues concurrent unsigned prompts in FIFO order instead of cancelling the first', async () => {
@@ -90,6 +169,7 @@ describe('the unsigned repository warning', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(answers).toEqual([false]);
     expect(getSetting(WARN_UNSIGNED_REPOSITORIES, true)).toBe(true);
+    expect(getTrustedUnsignedAuthors()).toEqual([]);
   });
 });
 

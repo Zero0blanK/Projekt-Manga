@@ -101,7 +101,11 @@ export function PosterGridSkeleton({
     <PosterGrid className={className} respectGridSize={respectGridSize}>
       {Array.from({ length: count }, (_, index) => (
         <li key={index} aria-hidden className="space-y-2">
-          <div className="aspect-[2/3] animate-pulse rounded-xl bg-muted" />
+          <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-border/40 bg-surface/65">
+            <span className="absolute left-2 top-2 h-2.5 w-2.5 border-l border-t border-foreground/15" />
+            <span className="absolute bottom-2 right-2 h-2.5 w-2.5 border-b border-r border-foreground/15" />
+            <span className="pm-cover-gloss absolute inset-y-0 left-0 w-1/2" />
+          </div>
           <div className="h-3 w-3/4 animate-pulse rounded bg-muted" />
         </li>
       ))}

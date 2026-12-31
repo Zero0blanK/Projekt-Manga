@@ -3,6 +3,8 @@ import type { Readable } from 'node:stream';
 import type { SourceErrorCode } from '@projekt-manga/types';
 import { detectRasterImageType, MAX_IMAGE_BYTES } from '../../utils/imageContent.js';
 import {
+  beginSuwayomiActivity,
+  endSuwayomiActivity,
   ensureSuwayomiConnection,
   getSuwayomiSettings,
   readSuwayomiConnection,
@@ -148,46 +150,51 @@ export async function suwayomiGraphql<T>(
   variables: Record<string, unknown> = {},
   connection?: SuwayomiConnection,
 ): Promise<T> {
-  const activeConnection = connection ?? (await requireConnectionAsync());
-  let body: { data?: T; errors?: Array<{ message?: unknown }> };
+  beginSuwayomiActivity();
   try {
-    const response = await axios.post(
-      `${activeConnection.baseUrl}/api/graphql`,
-      { query, variables },
-      {
-        headers: {
-          ...headers(activeConnection, 'application/json'),
-          'Content-Type': 'application/json',
+    const activeConnection = connection ?? (await requireConnectionAsync());
+    let body: { data?: T; errors?: Array<{ message?: unknown }> };
+    try {
+      const response = await axios.post(
+        `${activeConnection.baseUrl}/api/graphql`,
+        { query, variables },
+        {
+          headers: {
+            ...headers(activeConnection, 'application/json'),
+            'Content-Type': 'application/json',
+          },
+          timeout: GRAPHQL_TIMEOUT_MS,
+          maxRedirects: 0,
+          maxContentLength: MAX_GRAPHQL_BYTES,
+          responseType: 'json',
+          proxy: false,
         },
-        timeout: GRAPHQL_TIMEOUT_MS,
-        maxRedirects: 0,
-        maxContentLength: MAX_GRAPHQL_BYTES,
-        responseType: 'json',
-        proxy: false,
-      },
-    );
-    body = response.data as typeof body;
-  } catch (error) {
-    // A GraphQL error can come back with a 4xx status and the reason in the body.
-    if (axios.isAxiosError(error) && error.response) {
-      const { status, data } = error.response;
-      const message = (data as { errors?: Array<{ message?: unknown }> } | undefined)?.errors?.[0]
-        ?.message;
-      if (status !== 401 && status !== 403 && typeof message === 'string') {
-        throw graphqlError(message);
+      );
+      body = response.data as typeof body;
+    } catch (error) {
+      // A GraphQL error can come back with a 4xx status and the reason in the body.
+      if (axios.isAxiosError(error) && error.response) {
+        const { status, data } = error.response;
+        const message = (data as { errors?: Array<{ message?: unknown }> } | undefined)?.errors?.[0]
+          ?.message;
+        if (status !== 401 && status !== 403 && typeof message === 'string') {
+          throw graphqlError(message);
+        }
       }
+      throw toSuwayomiError(error);
     }
-    throw toSuwayomiError(error);
+    if (!body || typeof body !== 'object') {
+      throw new SuwayomiError('PARSE_ERROR', 'The Suwayomi server did not answer with GraphQL');
+    }
+    const message = body.errors?.[0]?.message;
+    if (body.errors?.length) {
+      throw graphqlError(typeof message === 'string' ? message : 'unknown error');
+    }
+    if (!body.data) throw new SuwayomiError('PARSE_ERROR', 'The Suwayomi answer had no data');
+    return body.data;
+  } finally {
+    endSuwayomiActivity();
   }
-  if (!body || typeof body !== 'object') {
-    throw new SuwayomiError('PARSE_ERROR', 'The Suwayomi server did not answer with GraphQL');
-  }
-  const message = body.errors?.[0]?.message;
-  if (body.errors?.length) {
-    throw graphqlError(typeof message === 'string' ? message : 'unknown error');
-  }
-  if (!body.data) throw new SuwayomiError('PARSE_ERROR', 'The Suwayomi answer had no data');
-  return body.data;
 }
 
 /** GraphQL refusing a query because the server has no such field (an older or newer server). */

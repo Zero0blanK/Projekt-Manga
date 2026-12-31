@@ -528,7 +528,7 @@ function toRow(c: MangaChapterRecord, unit = 'Chapter'): ChapterRow {
     n: c.chapter_number,
     title: c.name || `${unit} ${c.chapter_number}`,
     read: c.is_read,
-    date: formatRelative(c.release_date ?? c.fetched_at ?? c.created_at),
+    date: formatRelative(c.release_date || c.fetched_at || c.created_at),
     group: knownGroup(c.scanlator),
     lastPage: c.last_page_read,
     pageCount: c.page_count ?? 0,

@@ -286,6 +286,7 @@ let installing: AbortController | null = null;
 let offer: { jar: AnimeJarRelease; runtime: RuntimeRelease } | null = null;
 let idleTimer: NodeJS.Timeout | null = null;
 let standby = false;
+let activeCalls = 0;
 
 const DEFAULT_ANIME_ENGINE_IDLE_MS = 10 * 60_000;
 
@@ -304,14 +305,25 @@ function clearIdleTimer(): void {
 export function touchAnimeEngineActivity(): void {
   clearIdleTimer();
   const idleMs = animeEngineIdleTimeoutMs();
-  if (idleMs <= 0 || state !== 'running') return;
+  if (idleMs <= 0 || state !== 'running' || activeCalls > 0) return;
   idleTimer = setTimeout(() => {
     idleTimer = null;
-    if (state !== 'running') return;
+    if (state !== 'running' || activeCalls > 0) return;
     console.log('[anime-engine] Idle timeout reached; putting anime engine to sleep to save RAM');
     void stopAnimeEngine({ enterStandby: true });
   }, idleMs);
   idleTimer.unref();
+}
+
+/** Tracks an in-flight engine call so idle sleep never interrupts an install or active request. */
+export function beginAnimeEngineActivity(): void {
+  activeCalls += 1;
+  clearIdleTimer();
+}
+
+export function endAnimeEngineActivity(): void {
+  activeCalls = Math.max(0, activeCalls - 1);
+  if (activeCalls === 0) touchAnimeEngineActivity();
 }
 
 export function isAnimeEngineStandby(): boolean {
@@ -349,7 +361,7 @@ export async function ensureAnimeEngineAwake(): Promise<{ url: string; token: st
     return connection;
   }
   if (download || !readRecord()) return null;
-  if (!standby && state !== 'stopped') return null;
+  // Wake whether stopped (idle or manual), starting (await the in-flight launch), or errored.
   try {
     await startAnimeEngine();
   } catch (failure) {
@@ -364,6 +376,13 @@ export async function ensureAnimeEngineAwake(): Promise<{ url: string; token: st
     return connection;
   }
   return null;
+}
+
+/** Recovers from an unresponsive or crashed managed engine by stopping it and starting fresh. */
+export async function restartDeadAnimeEngine(): Promise<{ url: string; token: string } | null> {
+  if (externalEngine() || download || !readRecord()) return null;
+  await stopAnimeEngine({ enterStandby: true });
+  return ensureAnimeEngineAwake();
 }
 
 const listeners = new Set<() => void>();
@@ -736,8 +755,9 @@ export function engineEnvironment(
 let startingAnimeEngine: Promise<void> | null = null;
 
 export async function startAnimeEngine(): Promise<void> {
-  if (child || externalEngine()) return;
+  if (externalEngine()) return;
   if (startingAnimeEngine) return startingAnimeEngine;
+  if (state === 'running' && connection) return;
   startingAnimeEngine = startAnimeEngineInner().finally(() => {
     startingAnimeEngine = null;
   });

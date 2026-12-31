@@ -52,8 +52,28 @@ function forgetCover(src: string) {
 }
 
 const REFRESHED_COVERS_LIMIT = 500;
+const MAX_CONCURRENT_COVER_REFRESHES = 2;
 const refreshedLibraryCovers = new Set<string>();
 const pendingLibraryRefreshes = new Map<string, Promise<string | null>>();
+let activeCoverRefreshes = 0;
+const coverRefreshQueue: Array<() => void> = [];
+
+function scheduleCoverRefresh<T>(task: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activeCoverRefreshes += 1;
+      void task()
+        .then(resolve, reject)
+        .finally(() => {
+          activeCoverRefreshes -= 1;
+          const next = coverRefreshQueue.shift();
+          next?.();
+        });
+    };
+    if (activeCoverRefreshes < MAX_CONCURRENT_COVER_REFRESHES) run();
+    else coverRefreshQueue.push(run);
+  });
+}
 
 function isOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false;
@@ -91,16 +111,17 @@ function refreshLibraryCoverOnce(mangaId: string): Promise<string | null> | null
   while (refreshedLibraryCovers.size > REFRESHED_COVERS_LIMIT) {
     refreshedLibraryCovers.delete(refreshedLibraryCovers.values().next().value!);
   }
-  const promise = triggerCacheSync(mangaId)
-    .then((res) => {
-      if (res?.sha256) return res.sha256;
-      if (res?.updated || res?.cached) return `refreshed-${Date.now()}`;
-      return null;
-    })
-    .catch(() => null)
-    .finally(() => {
-      pendingLibraryRefreshes.delete(mangaId);
-    });
+  const promise = scheduleCoverRefresh(() =>
+    triggerCacheSync(mangaId)
+      .then((res) => {
+        if (res?.sha256) return res.sha256;
+        if (res?.updated || res?.cached) return `refreshed-${Date.now()}`;
+        return null;
+      })
+      .catch(() => null),
+  ).finally(() => {
+    pendingLibraryRefreshes.delete(mangaId);
+  });
   pendingLibraryRefreshes.set(mangaId, promise);
   return promise;
 }
@@ -111,6 +132,8 @@ export function forgetSeenCoversForTests() {
   saveSeenTimer = null;
   refreshedLibraryCovers.clear();
   pendingLibraryRefreshes.clear();
+  activeCoverRefreshes = 0;
+  coverRefreshQueue.length = 0;
 }
 const recoveryListeners = new Map<string, Set<() => void>>();
 
@@ -168,13 +191,13 @@ function sizedForBox(src: string, cssWidth: number): string {
   return coverAtWidth(src, coverWidthFor(cssWidth, ratio));
 }
 
-function isLocalCachedThumbnail(url: string): boolean {
+function isCachedThumbnailVersioned(url: string): boolean {
   try {
-    const pathname = new URL(url, 'http://localhost').pathname;
-    return (
-      pathname.includes('/api/cache/thumbnail/') ||
-      pathname.includes('/api/cache/history-thumbnail/')
-    );
+    const parsed = new URL(url, 'http://localhost');
+    const isLocal =
+      parsed.pathname.includes('/api/cache/thumbnail/') ||
+      parsed.pathname.includes('/api/cache/history-thumbnail/');
+    return isLocal && Boolean(parsed.searchParams.get('v'));
   } catch {
     return false;
   }
@@ -186,7 +209,7 @@ function retryStagger(src: string): number {
   return hash % 900;
 }
 
-/** Mihon-style cover image with direct streaming decode, smooth crossfade, retry backoff, and NSFW blur. */
+/** Cover image with direct streaming decode, smooth crossfade, retry backoff, and NSFW blur. */
 export const Cover = memo(function Cover({
   src,
   placeholderSrc,
@@ -219,9 +242,13 @@ export const Cover = memo(function Cover({
   const retryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const [near, setNear] = useState(priority);
-  const [boxWidth, setBoxWidth] = useState(200);
-  const [instant, setInstant] = useState(false);
+  const [near, setNear] = useState(
+    () => priority || Boolean(src && isCachedThumbnailVersioned(src)),
+  );
+  // Default to 240px so coverWidthFor resolves to w=400 on 1x/2x screens — matching
+  // measured grid cards and cover-cache.ts (KEEP_WIDTH = 400) for 100% HTTP cache hits across launches.
+  const [boxWidth, setBoxWidth] = useState(240);
+  const [instant, setInstant] = useState(() => Boolean(src && isCachedThumbnailVersioned(src)));
   // Keeps the last successfully painted URL visible underneath when the same title's `src` upgrades in place.
   const titleKey = `${sourceId ?? ''}:${mangaId ?? ''}`;
   const [retainedUrl, setRetainedUrl] = useState<string | null>(null);
@@ -275,7 +302,7 @@ export const Cover = memo(function Cover({
     setSuppressRevealForSrc(
       Boolean(nextRetained) || Boolean(placeholderSrc && placeholderSrc !== src),
     );
-    if (src && (seen().has(src) || isLocalCachedThumbnail(src))) {
+    if (src && (seen().has(src) || isCachedThumbnailVersioned(src))) {
       setNear(true);
       setInstant(true);
     }
@@ -427,7 +454,7 @@ export const Cover = memo(function Cover({
       return;
     }
     const alreadyKnown = Boolean(
-      (plainSrc && seen().has(plainSrc)) || isLocalCachedThumbnail(downloadUrl),
+      (plainSrc && seen().has(plainSrc)) || isCachedThumbnailVersioned(downloadUrl),
     );
     setInstant(alreadyKnown);
     const node = imgRef.current;
@@ -439,15 +466,26 @@ export const Cover = memo(function Cover({
 
   const showPlaceholder = !src || failed;
   const suppressReveal = instant || suppressRevealForSrc || Boolean(fallbackCoverUrl);
+  const showLoadingPlate = !showPlaceholder && !loaded && !instant && !fallbackCoverUrl;
 
   return (
-    <div ref={box} className={cn('relative overflow-hidden bg-muted', rounded, className)}>
+    <div ref={box} className={cn('relative overflow-hidden bg-muted/80', rounded, className)}>
       {showPlaceholder ? (
         <div className="grid h-full w-full place-items-center text-muted-foreground/40">
           <ImageOff className="h-1/4 max-h-5 w-auto" />
         </div>
       ) : (
         <>
+          {showLoadingPlate && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 overflow-hidden bg-surface/65"
+            >
+              <span className="absolute left-2 top-2 h-2.5 w-2.5 border-l border-t border-foreground/15" />
+              <span className="absolute bottom-2 right-2 h-2.5 w-2.5 border-b border-r border-foreground/15" />
+              <span className="pm-cover-gloss absolute inset-y-0 left-0 w-1/2" />
+            </div>
+          )}
           {fallbackCoverUrl && (
             // eslint-disable-next-line @next/next/no-img-element -- keeps seeded/previous cover painted while higher-res src loads
             <img
@@ -466,7 +504,7 @@ export const Cover = memo(function Cover({
               alt={blur ? `Adult cover hidden: ${alt}` : alt}
               loading={priority ? 'eager' : 'lazy'}
               fetchPriority={priority ? 'high' : undefined}
-              decoding="async"
+              decoding={priority && instant ? 'sync' : 'async'}
               onLoad={handleLoad}
               onError={handleError}
               className={cn(

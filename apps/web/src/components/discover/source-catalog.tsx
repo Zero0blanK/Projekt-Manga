@@ -282,17 +282,36 @@ export function SourceCatalog({
     );
   };
 
+  const repoAuthorInfo = (item: CatalogEntry) => {
+    const repo = repositoryById.get(item.repositoryId);
+    const author = (repo ? repositoryAuthor(repo) : null) ?? (item.repositoryName || undefined);
+    return {
+      author,
+      authorKey: unsignedBatchAuthorKey(author, item.repositoryId),
+    };
+  };
+
   const handleInstall = (item: CatalogEntry) =>
     runRow(`${item.repositoryId}:${item.entry.source_key}`, 'install', async () => {
+      const displayName = repairSourceName(item.entry.name);
+      const { author, authorKey } = repoAuthorInfo(item);
+      let declined = false;
       try {
-        await extensionActions.install(item.repositoryId, item.entry.source_key, confirmUnsigned);
-        toast({ description: `${repairSourceName(item.entry.name)} installed.` });
+        await extensionActions.install(item.repositoryId, item.entry.source_key, async () => {
+          const ok = await confirmUnsigned({
+            name: displayName,
+            kind: 'extension',
+            author,
+            authorKey,
+          });
+          if (!ok) declined = true;
+          return ok;
+        });
+        toast({ description: `${displayName} installed.` });
       } catch (error) {
+        if (declined) return;
         toast({
-          description: errorMessage(
-            error,
-            `Couldn't install ${repairSourceName(item.entry.name)}.`,
-          ),
+          description: errorMessage(error, `Couldn't install ${displayName}.`),
         });
       }
     });
@@ -342,16 +361,27 @@ export function SourceCatalog({
   const handleUpdate = (item: CatalogEntry) =>
     runRow(`${item.repositoryId}:${item.entry.source_key}`, 'update', async () => {
       if (!item.installedId) return;
+      const displayName = repairSourceName(item.entry.name);
+      const { author, authorKey } = repoAuthorInfo(item);
+      let declined = false;
       try {
-        const changed = await extensionActions.checkForUpdate(item.installedId, confirmUnsigned);
+        const changed = await extensionActions.checkForUpdate(item.installedId, async () => {
+          const ok = await confirmUnsigned({
+            name: displayName,
+            kind: 'extension',
+            author,
+            authorKey,
+          });
+          if (!ok) declined = true;
+          return ok;
+        });
         toast({
-          description: changed
-            ? `${repairSourceName(item.entry.name)} updated.`
-            : `${repairSourceName(item.entry.name)} is up to date.`,
+          description: changed ? `${displayName} updated.` : `${displayName} is up to date.`,
         });
       } catch (error) {
+        if (declined) return;
         toast({
-          description: errorMessage(error, `Couldn't update ${repairSourceName(item.entry.name)}.`),
+          description: errorMessage(error, `Couldn't update ${displayName}.`),
         });
       }
     });
@@ -414,6 +444,7 @@ export function SourceCatalog({
             kind: m.kind,
             batchCount: batchInfo.count,
             author: batchInfo.label,
+            authorKey: m.key,
           });
           if (ok) approvedAuthors.add(m.key);
           else declinedAuthors.add(m.key);
@@ -579,12 +610,21 @@ export function SourceCatalog({
       const { extension } = row;
       const busy = engineActions.busy.has(extension.pkg_name);
       if (!extension.installed) {
+        const engineAuthorKey = unsignedBatchAuthorKey(
+          author,
+          extension.repo ?? extension.installed_repo,
+        );
         primaryAction = {
           label: busy ? 'Installing…' : 'Install',
           ariaLabel: `Install ${row.name}`,
           onClick: () =>
             void engineActions.change(extension, 'install', () =>
-              confirmUnsigned({ name: row.name, kind: 'apk' }),
+              confirmUnsigned({
+                name: row.name,
+                kind: 'apk',
+                author: author ?? undefined,
+                authorKey: engineAuthorKey,
+              }),
             ),
           disabled: extension.obsolete || extension.incompatible,
           busy,
@@ -592,12 +632,21 @@ export function SourceCatalog({
           icon: <Download className="h-3.5 w-3.5" aria-hidden />,
         };
       } else if (updateAvailable) {
+        const engineAuthorKey = unsignedBatchAuthorKey(
+          author,
+          extension.repo ?? extension.installed_repo,
+        );
         primaryAction = {
           label: busy ? 'Updating…' : 'Update',
           ariaLabel: `Update ${row.name}`,
           onClick: () =>
             void engineActions.change(extension, 'update', () =>
-              confirmUnsigned({ name: row.name, kind: 'apk' }),
+              confirmUnsigned({
+                name: row.name,
+                kind: 'apk',
+                author: author ?? undefined,
+                authorKey: engineAuthorKey,
+              }),
             ),
           busy,
           tone: 'amber',
@@ -698,8 +747,17 @@ export function SourceCatalog({
         onInstall: !isInstalled
           ? () => {
               if (row.kind === 'engine') {
+                const engineAuthorKey = unsignedBatchAuthorKey(
+                  author,
+                  row.extension.repo ?? row.extension.installed_repo,
+                );
                 void engineActions.change(row.extension, 'install', () =>
-                  confirmUnsigned({ name: row.name, kind: 'apk' }),
+                  confirmUnsigned({
+                    name: row.name,
+                    kind: 'apk',
+                    author: author ?? undefined,
+                    authorKey: engineAuthorKey,
+                  }),
                 );
               } else {
                 void handleInstall(row.item);
@@ -709,8 +767,17 @@ export function SourceCatalog({
         onUpdate: updateAvailable
           ? () => {
               if (row.kind === 'engine') {
+                const engineAuthorKey = unsignedBatchAuthorKey(
+                  author,
+                  row.extension.repo ?? row.extension.installed_repo,
+                );
                 void engineActions.change(row.extension, 'update', () =>
-                  confirmUnsigned({ name: row.name, kind: 'apk' }),
+                  confirmUnsigned({
+                    name: row.name,
+                    kind: 'apk',
+                    author: author ?? undefined,
+                    authorKey: engineAuthorKey,
+                  }),
                 );
               } else {
                 void handleUpdate(row.item);

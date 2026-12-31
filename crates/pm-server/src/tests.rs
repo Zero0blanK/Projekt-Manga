@@ -1901,6 +1901,313 @@ async fn extension_icon_and_raster_reader_block_path_traversal() {
 }
 
 #[tokio::test]
+async fn proma_engine_keys_from_urls_encodes_base64url_and_handles_legacy_suwayomi() {
+    let dir = temp_dir("proma-url-keys");
+    let db_path = dir.join("test.db");
+    let anime_data = dir.join("anime-engine").join("data");
+    std::fs::create_dir_all(&anime_data).unwrap();
+    // Presence of engine.db puts EngineManager in unified ProMa-Engines manga mode.
+    std::fs::write(anime_data.join("engine.db"), b"").unwrap();
+
+    let cfg = crate::ServerConfig {
+        data_dir: dir.clone(),
+        db_path: db_path.clone(),
+        extensions_dir: dir.join("extensions"),
+        thumbnails_dir: dir.join("thumbnails"),
+        web_spa_dir: dir.join("spa"),
+        sandbox_bin: dir.join("sandbox"),
+    };
+    let (handle, fut) = crate::bind_server_with_handle(cfg, 0).await.unwrap();
+    let server_task = tokio::spawn(fut);
+    let client = reqwest::Client::new();
+
+    // 1. ProMa-Engines manga source encodes SManga.url / SChapter.url to base64url (no pad).
+    let long_url = format!("/manga/{}", "a".repeat(500));
+    let resp = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/source/suwayomi-6084907896154116083/keys-from-urls",
+            handle.port
+        ))
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .json(&json!({
+            "manga": ["/manga/kagurabachii.v92q7", long_url],
+            "chapters": ["q0n4kd5", "/manga/got-dropped-into-a-ghost-story/ch-1"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    let payload: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(payload["data"]["supported"], true);
+    assert_eq!(
+        payload["data"]["manga"][0].as_str(),
+        Some(
+            base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                b"/manga/kagurabachii.v92q7"
+            )
+            .as_str()
+        )
+    );
+    // Encoded length > 512 chars returns null rather than violating key length caps.
+    assert!(payload["data"]["manga"][1].is_null());
+    assert_eq!(
+        payload["data"]["chapters"][0].as_str(),
+        Some(
+            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, b"q0n4kd5")
+                .as_str()
+        )
+    );
+
+    // 2. Aniyomi sources also resolve via base64url.
+    let resp_anime = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/source/aniyomi-42/keys-from-urls",
+            handle.port
+        ))
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .json(&json!({ "manga": ["/anime/frieren"], "chapters": [] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp_anime.status(), reqwest::StatusCode::OK);
+    let anime_payload: serde_json::Value = resp_anime.json().await.unwrap();
+    assert_eq!(anime_payload["data"]["supported"], true);
+    assert_eq!(
+        anime_payload["data"]["manga"][0].as_str(),
+        Some(
+            base64::Engine::encode(
+                &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                b"/anime/frieren"
+            )
+            .as_str()
+        )
+    );
+
+    // 3. Invalid payloads (empty string) return 400.
+    let bad = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/source/suwayomi-1/keys-from-urls",
+            handle.port
+        ))
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .json(&json!({ "manga": [""] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 4. External/legacy Suwayomi resolves URLs already in its DB to integer IDs via GraphQL,
+    //    and returns supported: false when unreachable or no URLs exist in its DB yet.
+    let suw_dir = dir.join("suwayomi");
+    std::fs::create_dir_all(&suw_dir).unwrap();
+    std::fs::write(
+        dir.join("suwayomi.json"),
+        serde_json::to_vec(&json!({ "mode": "external", "url": "http://127.0.0.1:4567" })).unwrap(),
+    )
+    .unwrap();
+    let legacy = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/source/suwayomi-1/keys-from-urls",
+            handle.port
+        ))
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .json(&json!({ "manga": ["/manga/a"], "chapters": ["/ch/1"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy.status(), reqwest::StatusCode::OK);
+    let legacy_payload: serde_json::Value = legacy.json().await.unwrap();
+    assert_eq!(legacy_payload["data"]["supported"], false);
+    assert_eq!(legacy_payload["data"]["manga"], json!([null]));
+    assert_eq!(legacy_payload["data"]["chapters"], json!([null]));
+
+    // 5. When legacy Suwayomi IS reachable and already knows a manga URL, return its integer ID
+    //    and leave unknown URLs null so the client only live-searches the missing ones.
+    let mock_suw = axum::Router::new().route(
+        "/api/graphql",
+        axum::routing::post(|| async {
+            axum::Json(json!({
+                "data": {
+                    "mangas": {
+                        "nodes": [
+                            { "id": 1083, "url": "/manga/kagurabachii.v92q7/" }
+                        ]
+                    }
+                }
+            }))
+        }),
+    );
+    let suw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let suw_addr = suw_listener.local_addr().unwrap();
+    let suw_task = tokio::spawn(async move {
+        axum::serve(suw_listener, mock_suw).await.unwrap();
+    });
+    std::fs::write(
+        dir.join("suwayomi.json"),
+        serde_json::to_vec(&json!({ "mode": "external", "url": format!("http://{suw_addr}") }))
+            .unwrap(),
+    )
+    .unwrap();
+    let legacy_known = client
+        .post(format!(
+            "http://127.0.0.1:{}/api/source/suwayomi-6084907896154116083/keys-from-urls",
+            handle.port
+        ))
+        .header(crate::DESKTOP_HEADER, &handle.activate_token)
+        .json(&json!({
+            "manga": ["/manga/kagurabachii.v92q7", "/manga/unknown-title"],
+            "chapters": ["/ch/1"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(legacy_known.status(), reqwest::StatusCode::OK);
+    let known_payload: serde_json::Value = legacy_known.json().await.unwrap();
+    assert_eq!(known_payload["data"]["supported"], true);
+    assert_eq!(known_payload["data"]["manga"], json!(["1083", null]));
+    assert_eq!(known_payload["data"]["chapters"], json!([null]));
+    suw_task.abort();
+
+    server_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn restore_accepts_over_50k_chapters_and_library_update_fetches_chapters_directly() {
+    use axum::{http::StatusCode as AxumStatus, routing::post, Json, Router};
+
+    // 1. Restore preview/validation does NOT reject backups with >50,000 chapters.
+    let dir = temp_dir("restore-50k-and-updates");
+    let db_path = dir.join("test.db");
+    {
+        let conn = db::open_db(&db_path).unwrap();
+        migrations::ensure_schema(&conn).unwrap();
+    }
+    let chapters: Vec<serde_json::Value> = (1..=50_005)
+        .map(|n| {
+            json!({
+                "id": format!("ch-{n}"),
+                "source_chapter_key": format!("ch-{n}"),
+                "url": format!("/manga/epic/ch-{n}"),
+                "name": format!("Chapter {n}"),
+                "scanlator": null,
+                "chapter_number": n as f64,
+                "last_page_read": 0,
+                "is_read": n <= 5,
+                "is_bookmark": false,
+                "release_date": null,
+                "page_count": null,
+            })
+        })
+        .collect();
+    let preview = crate::restore::preview_restore_for_user(
+        &db_path,
+        None,
+        &json!({
+            "version": 2,
+            "mode": "merge",
+            "expectedUserId": null,
+            "manga": [{
+                "id": "m-1",
+                "source": "suwayomi-1",
+                "slug": "L21hbmdhL2VwaWM",
+                "title": "Epic",
+                "author": "Author",
+                "artist": null,
+                "thumbnail_url": "none",
+                "description": "",
+                "genres": "",
+                "status": "ONGOING",
+                "rating": null,
+                "chapters": chapters,
+            }],
+            "library": [],
+            "history": [],
+        }),
+    )
+    .expect("backups with >50k chapters must be accepted");
+    assert_eq!(preview["incoming"]["chapters"].as_u64(), Some(50_005));
+
+    // 2. ProMa-Engines library update fetches `/chapters` directly (even if `/details` fails),
+    //    and surfaces HTTP 500 errors from `/chapters` instead of silently returning `[]`.
+    let mock = Router::new()
+        .route("/health", axum::routing::get(|| async { AxumStatus::OK }))
+        .route(
+            "/manga/sources/1/details",
+            post(|| async { (AxumStatus::INTERNAL_SERVER_ERROR, "details broken") }),
+        )
+        .route(
+            "/manga/sources/1/chapters",
+            post(|| async {
+                Json(json!([
+                    {
+                        "url": "/manga/epic/ch-1",
+                        "name": "Chapter 1",
+                        "chapterNumber": 1.0,
+                        "dateUpload": 1_700_000_000_000_i64
+                    },
+                    {
+                        "url": "/manga/epic/ch-2",
+                        "name": "Chapter 2",
+                        "chapterNumber": 2.0,
+                        "dateUpload": 1_700_000_100_000_i64
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/manga/sources/2/chapters",
+            post(|| async {
+                (
+                    AxumStatus::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "upstream blocked" })),
+                )
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mock_task = tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let anime_data = dir.join("anime-engine").join("data");
+    std::fs::create_dir_all(&anime_data).unwrap();
+    std::fs::write(anime_data.join("engine.db"), b"").unwrap();
+    let mgr = crate::engines::EngineManager::new(dir.clone(), reqwest::Client::new());
+    mgr.set_mock_anime_connection_for_tests(&format!("http://{addr}"), "test-token")
+        .await;
+
+    let slug = base64::Engine::encode(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+        b"/manga/epic",
+    );
+    let fetched = mgr
+        .suwayomi_source_chapters("1", &slug)
+        .await
+        .expect("suwayomi_source_chapters must succeed directly even if /details is 500");
+    assert_eq!(fetched.len(), 2);
+    assert_eq!(fetched[0]["name"].as_str(), Some("Chapter 1"));
+    assert!(
+        fetched[0]["release_date"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("2023-11-14"),
+        "dateUpload should convert to RFC3339 release_date"
+    );
+
+    let err = mgr
+        .suwayomi_source_chapters("2", &slug)
+        .await
+        .expect_err("HTTP 500 from /chapters must return Err, never silent []");
+    assert!(err.contains("upstream blocked"), "unexpected err: {err}");
+
+    mock_task.abort();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 #[ignore = "live test against locally installed FlareSolverr binary"]
 async fn live_managed_flaresolverr_cleans_orphans_and_starts() {
     let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

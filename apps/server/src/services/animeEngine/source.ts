@@ -341,6 +341,12 @@ export function createAnimeEngineSource(info: AnimeEngineSourceInfo): AnimeSourc
       return toAnimeMangaFilters(await sourceFilters());
     },
 
+    keyFromUrl(url: string): string | null {
+      if (!url) return null;
+      const encoded = encodeKey(url);
+      return encoded.length <= 512 ? encoded : null;
+    },
+
     async fetchEpisodeStreams(
       episodeId: string,
       mangaSlug?: string,

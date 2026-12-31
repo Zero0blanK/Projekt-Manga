@@ -50,6 +50,8 @@ export const changeSuwayomiExtension = (
   request<SuwayomiExtension | null>(`/suwayomi/extensions/${encodeURIComponent(pkgName)}`, {
     method: 'POST',
     body: { action, ...(acknowledgeUnsigned ? { acknowledge_unsigned: true } : {}) },
+    // Cold-waking an idle engine plus APK download and DEX conversion can exceed the 45s default.
+    timeoutMs: 200_000,
   });
 
 /** Chooses where Suwayomi sources come from. Choosing the built-in engine starts it when

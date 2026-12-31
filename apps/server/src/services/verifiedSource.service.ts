@@ -309,17 +309,26 @@ const urlKeysResultSchema = z.object({
   chapters: z.array(z.string().min(1).max(512).nullable()),
 });
 
-/** Parses external backup URLs into source slugs/keys via `source.keysFromUrls` (offline). */
+/** Parses external backup URLs into source slugs/keys via `source.keysFromUrls` or `source.keyFromUrl` (offline). */
 const keysFromUrls = async (sourceId: string, body: SourceUrlKeysBody): Promise<UrlKeysResult> => {
-  const source = (await installedSource(sourceId)) as Partial<SandboxedSource>;
+  const source = (await installedSource(sourceId)) as Partial<SandboxedSource> & Partial<Source>;
   const unsupported = {
     supported: false,
     manga: body.manga.map(() => null),
     chapters: body.chapters.map(() => null),
   };
-  if (typeof source.keysFromUrls !== 'function') return unsupported;
+  const hasBatch = typeof source.keysFromUrls === 'function';
+  const hasSingle = typeof source.keyFromUrl === 'function';
+  if (!hasBatch && !hasSingle) return unsupported;
   try {
-    const result = urlKeysResultSchema.parse(await source.keysFromUrls(body));
+    const raw = hasBatch
+      ? await source.keysFromUrls!(body)
+      : {
+          supported: true,
+          manga: body.manga.map((url) => source.keyFromUrl!(url, 'manga')),
+          chapters: body.chapters.map((url) => source.keyFromUrl!(url, 'chapter')),
+        };
+    const result = urlKeysResultSchema.parse(raw);
     if (
       result.manga.length !== body.manga.length ||
       result.chapters.length !== body.chapters.length

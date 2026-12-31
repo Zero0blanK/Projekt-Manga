@@ -68,24 +68,34 @@ export interface AppliedExtras {
   skippedTrackerLinks: number;
 }
 
-/**
- * Applies a finished import's extras. Called once its restore job has succeeded and the
- * library has refreshed; does nothing for any other job. Each step is best-effort: a
- * tracker that refuses one link does not undo the categories.
- */
-export async function applyExternalImportExtras(
-  jobId: string,
-  owner: string,
-): Promise<AppliedExtras | null> {
-  const pending = read<PendingExtras>(extrasKey);
-  if (!pending || pending.jobId !== jobId || pending.owner !== owner) return null;
-  write(extrasKey, null);
+export function saveExternalChapterStates(owner: string, states: readonly ChapterNumberState[]) {
+  if (states.length === 0) return;
+  const store = read<ChapterStateStore>(chapterStateKey) ?? {};
+  for (const state of states) {
+    store[stateId(owner, state.source, state.slug)] = { ...state, owner };
+  }
+  write(chapterStateKey, store);
+}
 
-  const library = await getManga().catch(() => []);
-  const idOf = new Map(library.map((title) => [`${title.source}\0${title.slug}`, title.id]));
+/**
+ * Applies categories, tracker links, and chapter-number read state directly from an in-memory
+ * `ExternalImportExtras` bundle. Best-effort: a refused tracker link does not undo categories.
+ */
+export async function applyExternalExtrasDirect(
+  owner: string,
+  extras: ExternalImportExtras,
+  knownIds?: ReadonlyMap<string, string>,
+): Promise<AppliedExtras> {
+  const idOf = new Map<string, string>(knownIds);
+  if (extras.categories.length > 0 || extras.trackers.length > 0) {
+    const library = await getManga().catch(() => []);
+    for (const title of library) {
+      idOf.set(`${title.source}\0${title.slug}`, title.id);
+    }
+  }
   const applied: AppliedExtras = { categories: 0, trackerLinks: 0, skippedTrackerLinks: 0 };
 
-  const members = pending.categories
+  const members = extras.categories
     .map(({ name, titles }) => ({
       name,
       ids: titles.flatMap(({ source, slug }) => idOf.get(`${source}\0${slug}`) ?? []),
@@ -96,11 +106,11 @@ export async function applyExternalImportExtras(
     applied.categories = members.length;
   }
 
-  if (pending.trackers.length > 0) {
+  if (extras.trackers.length > 0) {
     const connected = new Set(
       (await getConnectedTrackers().catch(() => [])).map((tracker) => tracker.tracker),
     );
-    for (const link of pending.trackers) {
+    for (const link of extras.trackers) {
       const mangaId = idOf.get(`${link.source}\0${link.slug}`);
       if (!mangaId || !connected.has(link.tracker)) {
         applied.skippedTrackerLinks += 1;
@@ -116,13 +126,23 @@ export async function applyExternalImportExtras(
     }
   }
 
-  if (pending.chapterNumbers.length > 0) {
-    const store = read<ChapterStateStore>(chapterStateKey) ?? {};
-    for (const state of pending.chapterNumbers)
-      store[stateId(owner, state.source, state.slug)] = { ...state, owner };
-    write(chapterStateKey, store);
-  }
+  saveExternalChapterStates(owner, extras.chapterNumbers);
   return applied;
+}
+
+/**
+ * Applies a finished import's extras. Called once its restore job has succeeded and the
+ * library has refreshed; does nothing for any other job. Each step is best-effort: a
+ * tracker that refuses one link does not undo the categories.
+ */
+export async function applyExternalImportExtras(
+  jobId: string,
+  owner: string,
+): Promise<AppliedExtras | null> {
+  const pending = read<PendingExtras>(extrasKey);
+  if (!pending || pending.jobId !== jobId || pending.owner !== owner) return null;
+  write(extrasKey, null);
+  return applyExternalExtrasDirect(owner, pending);
 }
 
 /** Drops a title's saved read state once it has been applied. */

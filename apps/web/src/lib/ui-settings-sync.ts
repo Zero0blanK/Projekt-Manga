@@ -1,7 +1,12 @@
 'use client';
 
 import { useEffect } from 'react';
-import { getUiSettings, saveUiSettings, type UiSettingsSnapshot } from '@projekt-manga/api-client';
+import {
+  ApiError,
+  getUiSettings,
+  saveUiSettings,
+  type UiSettingsSnapshot,
+} from '@projekt-manga/api-client';
 import {
   applyServerUiSettings,
   getUiSettingsSnapshot,
@@ -47,7 +52,25 @@ async function flushPendingSave(): Promise<void> {
     if (saved && typeof saved.updatedAt === 'number') {
       lastKnownServerUpdatedAt = Math.max(lastKnownServerUpdatedAt, saved.updatedAt);
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) {
+      // Server held a slightly newer timestamp (e.g. minor clock skew or another window):
+      // advance past it once so the reader's latest setting change isn't overwritten on focus.
+      try {
+        const remote = await getUiSettings();
+        const remoteTs = typeof remote?.updatedAt === 'number' ? remote.updatedAt : 0;
+        const bumped: StoredUiSettingsSnapshot = {
+          ...toSave,
+          updatedAt: Math.max(Date.now(), remoteTs + 1),
+        };
+        const retried = await saveUiSettings(bumped);
+        if (retried && typeof retried.updatedAt === 'number') {
+          lastKnownServerUpdatedAt = Math.max(lastKnownServerUpdatedAt, retried.updatedAt);
+        }
+      } catch {
+        // Offline or server unavailable: localStorage still holds the user's latest settings.
+      }
+    }
     // Offline or server unavailable: localStorage still holds the user's latest settings.
   } finally {
     savingInFlight = false;

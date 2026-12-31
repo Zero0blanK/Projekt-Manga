@@ -126,8 +126,9 @@ setBuiltInLifecycleProviders({
       engineProcess.touchActivity();
       return live;
     }
-    if (!engineProcess.isStandby()) return null;
-    if (getSuwayomiSettings()?.mode !== 'built-in' || !readRecord()?.startWithServer) return null;
+    // Wake any installed built-in engine (whether idle-sleeping, stopped with startWithServer: false,
+    // or starting) so scheduled library updates and source calls never fail while the engine is asleep.
+    if (download || getSuwayomiSettings()?.mode !== 'built-in' || !readRecord()) return null;
     try {
       await engineProcess.start();
     } catch (error) {
@@ -139,7 +140,10 @@ setBuiltInLifecycleProviders({
     return woken;
   },
   touch: () => engineProcess.touchActivity(),
+  beginActivity: () => engineProcess.beginActivity(),
+  endActivity: () => engineProcess.endActivity(),
   isStandby: () => engineProcess.isStandby(),
+  isInstalled: () => !download && Boolean(readRecord()),
 });
 // Without FlareSolverr, the engine's Cloudflare checks are answered from the app's own
 // browser check (cloudflare-bypass.ts).

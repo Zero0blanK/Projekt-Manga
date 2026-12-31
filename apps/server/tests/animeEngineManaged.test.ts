@@ -9,6 +9,7 @@ import {
   checkAnimeEngineUpdates,
   engineEnvironment,
   ensureAnimeEngineAwake,
+  ensureAnimeEngineStartedInBackground,
   isAnimeEngineStandby,
   managedAnimeEngineConnection,
   setAnimeEngineLauncherForTests,
@@ -18,7 +19,7 @@ import {
   updateAnimeEngine,
 } from '../src/services/animeEngine/managed.js';
 import { setEngineDownloadsForTests } from '../src/services/suwayomi/engine/download.js';
-import { animeEngineConnection } from '../src/services/animeEngine/client.js';
+import { animeEngineConnection, animeEngineRequest } from '../src/services/animeEngine/client.js';
 import {
   normalizeSolverUrl,
   proMaSolverStatus,
@@ -522,5 +523,29 @@ describe('the managed anime engine', { timeout: 30_000 }, () => {
     expect(v2?.entries[0]?.apk_url).toBe(
       'https://github.com/keiyoushi/extensions/releases/download/tag/tachiyomi-all.achymanga-v1.6.1.apk',
     );
+  });
+
+  it('wakes from idle standby and awaits in-flight startup when concurrent callers trigger requests', async () => {
+    await installed();
+    await startAnimeEngine();
+    await stopAnimeEngine({ enterStandby: true });
+    expect(isAnimeEngineStandby()).toBe(true);
+
+    // Background wake transitions state to 'starting'; an immediate caller (like installing an
+    // extension) must await the in-flight startup rather than failing with "isn't running".
+    ensureAnimeEngineStartedInBackground();
+    const [woken, health] = await Promise.all([
+      ensureAnimeEngineAwake(),
+      animeEngineRequest<{ ok: boolean }>('/health'),
+    ]);
+    expect(woken?.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect(health.ok).toBe(true);
+    expect((await animeEngineStatus()).state).toBe('running');
+
+    // Stopping (even non-standby) still wakes cleanly when a direct engine call arrives.
+    await stopAnimeEngine();
+    expect(isAnimeEngineStandby()).toBe(false);
+    const afterStop = await animeEngineRequest<{ ok: boolean }>('/health');
+    expect(afterStop.ok).toBe(true);
   });
 });

@@ -13,9 +13,9 @@ const unsupported = (): SourceKeys => ({ supported: false, manga: new Map(), cha
 
 /**
  * Asks each matched source to turn the backup's URLs into its own slugs and chapter keys,
- * in batches the endpoint accepts. Only chapters that carry state (and history rows) are
- * converted, since nothing else is imported. A source that cannot convert them, or a
- * failed request, leaves that source on the chapter-number fallback.
+ * in batches the endpoint accepts. All chapter URLs (both read and unread) and history rows
+ * are converted so full chapter lists can be restored immediately. A source that cannot
+ * convert them, or a failed request, leaves that source on the chapter-number fallback.
  */
 export async function resolveExternalKeys(
   backup: ExternalBackup,
@@ -28,9 +28,7 @@ export async function resolveExternalKeys(
     if (!sources.get(title.source) || !title.url) continue;
     const urls = wanted.get(title.source) ?? { manga: new Set(), chapters: new Set() };
     urls.manga.add(title.url);
-    for (const chapter of title.chapters)
-      if (chapter.url && (chapter.read || chapter.bookmark || chapter.lastPageRead > 0))
-        urls.chapters.add(chapter.url);
+    for (const chapter of title.chapters) if (chapter.url) urls.chapters.add(chapter.url);
     for (const row of title.history) if (row.url) urls.chapters.add(row.url);
     wanted.set(title.source, urls);
   }

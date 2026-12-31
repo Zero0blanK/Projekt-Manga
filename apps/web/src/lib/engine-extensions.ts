@@ -134,6 +134,15 @@ export function useEngineExtensionActions() {
     if (activePkgs.current.has(extension.pkg_name)) return false;
     activePkgs.current.add(extension.pkg_name);
     setBusy((current) => new Set(current).add(extension.pkg_name));
+    let declinedUnsigned = false;
+    const wrappedConfirm =
+      action === 'uninstall' || !confirmUnsigned
+        ? undefined
+        : async () => {
+            const ok = await confirmUnsigned();
+            if (!ok) declinedUnsigned = true;
+            return ok;
+          };
     try {
       const next = options?.preapprovedUnsigned
         ? await changeSuwayomiExtension(extension.pkg_name, action, true)
@@ -142,7 +151,7 @@ export function useEngineExtensionActions() {
               acknowledge
                 ? changeSuwayomiExtension(extension.pkg_name, action, true)
                 : changeSuwayomiExtension(extension.pkg_name, action),
-            action === 'uninstall' ? undefined : confirmUnsigned,
+            wrappedConfirm,
           );
       client.setQueryData<SuwayomiExtension[]>(EXTENSIONS_KEY, (current) =>
         current?.flatMap((item) => {
@@ -169,7 +178,7 @@ export function useEngineExtensionActions() {
       }
       return true;
     } catch (error) {
-      if (!options?.silent) {
+      if (!options?.silent && !declinedUnsigned) {
         toast({ description: engineErrorText(error, `Couldn't change ${extension.name}.`) });
       }
       return false;

@@ -47,6 +47,10 @@ vi.mock('@/components/discover/content-privacy', () => ({
 const { SourceCatalog } = await import('@/components/discover/source-catalog');
 const { emptySourceFilters } = await import('@/components/discover/source-filters');
 const { queryClient } = await import('@/lib/query-client');
+const { ApiError } = await import('@projekt-manga/api-client');
+const { actions } = await import('@/lib/app-store');
+const { clearTrustedUnsignedAuthors, WARN_UNSIGNED_REPOSITORIES } =
+  await import('@/hooks/use-unsigned-install-confirm');
 
 const extension = (name: string, lang: string, extra: Record<string, unknown> = {}) => ({
   pkg_name: `ext.${lang}.${name.toLowerCase()}`,
@@ -104,7 +108,11 @@ describe('Extension engine extensions in Discover', () => {
       extension('Hidden', 'en', { is_nsfw: true }),
     ]);
   });
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    actions.setSetting(WARN_UNSIGNED_REPOSITORIES, true);
+    clearTrustedUnsignedAuthors();
+  });
 
   it('lists both kinds in the same sections and languages, each by its author', async () => {
     catalog();
@@ -170,6 +178,44 @@ describe('Extension engine extensions in Discover', () => {
     const installed = await screen.findByRole('region', { name: 'Installed extensions' });
     expect(within(installed).getByText('Beta')).toBeInTheDocument();
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['sources'] });
+  });
+
+  it('prompts once per unsigned author when ticked, then auto-acknowledges subsequent installs for that author', async () => {
+    const user = userEvent.setup();
+    const unsignedError = () =>
+      new ApiError(
+        'Unsigned repository: confirm you trust this APK to run on your computer.',
+        409,
+        'http',
+      );
+    changeSuwayomiExtension.mockImplementation(
+      async (pkg: string, _action: string, ack?: boolean) => {
+        if (!ack) throw unsignedError();
+        return extension(pkg === 'ext.en.beta' ? 'Beta' : 'Alpha', 'en', {
+          installed: true,
+          has_update: false,
+        });
+      },
+    );
+
+    catalog();
+    await user.click(await screen.findByRole('button', { name: 'Install Beta' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog).toHaveTextContent('Install or update Beta from @keiyoushi (unsigned)?');
+    await user.click(screen.getByRole('checkbox', { name: "Don't ask again for @keiyoushi" }));
+    await user.click(screen.getByRole('button', { name: 'Install anyway' }));
+
+    await waitFor(() =>
+      expect(changeSuwayomiExtension).toHaveBeenCalledWith('ext.en.beta', 'install', true),
+    );
+
+    // Updating another extension from @keiyoushi skips the modal and auto-acknowledges.
+    await user.click(screen.getByRole('button', { name: 'Update Alpha' }));
+    await waitFor(() =>
+      expect(changeSuwayomiExtension).toHaveBeenCalledWith('ext.en.alpha', 'update', true),
+    );
+    expect(screen.queryByRole('alertdialog')).toBeNull();
   });
 
   it('lists only the repositories for a reader who may not manage the engine', async () => {

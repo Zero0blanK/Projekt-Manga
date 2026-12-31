@@ -14,6 +14,7 @@ import {
 } from '@/lib/update-schedule';
 import { entriesInGlobalUpdate, useGlobalUpdateRules } from '@/lib/library-update';
 import { runLibraryUpdate, useLibraryUpdateProgress } from '@/lib/run-library-update';
+import { useExternalImportProgress } from '@/lib/external-backup/import-runner';
 import { kindOf, newUnitsLabel } from '@/lib/content-kinds';
 import type { ContentKind } from '@projekt-manga/types';
 import { RefreshCw } from 'lucide-react';
@@ -29,6 +30,7 @@ import {
 /** `kind` limits the check to one library (the anime tab updates only anime); without it, everything. */
 export function useUpdateLibrary(kind?: ContentKind) {
   const progress = useLibraryUpdateProgress();
+  const importing = useExternalImportProgress() !== null;
   const { manga: wholeLibrary, filling, refresh } = useMangaLibrary();
   const library = useMemo(
     () => (kind ? wholeLibrary.filter((m) => kindOf(m) === kind) : wholeLibrary),
@@ -66,6 +68,13 @@ export function useUpdateLibrary(kind?: ContentKind) {
    * Sequential on purpose: these are live scrapes and shouldn't all fire at once.
    */
   const updateLibrary = async () => {
+    if (importing) {
+      toast({
+        description:
+          'A backup import is running — wait for it to finish before updating your library.',
+      });
+      return;
+    }
     if (running || filling || manga.length === 0) return;
     const { found, failed, cancelled, foundByManga, foundTitles } = await runLibraryUpdate(manga, {
       refreshCovers,
@@ -131,11 +140,12 @@ export function useUpdateLibrary(kind?: ContentKind) {
     }
   };
 
-  return { updateLibrary, progress, running, filling, titleCount: manga.length };
+  return { updateLibrary, progress, running, importing, filling, titleCount: manga.length };
 }
 
 export function UpdateLibraryButton({ kind }: { kind?: ContentKind } = {}) {
-  const { updateLibrary, progress, running, filling, titleCount } = useUpdateLibrary(kind);
+  const { updateLibrary, progress, running, importing, filling, titleCount } =
+    useUpdateLibrary(kind);
   return (
     <>
       {/* Icon-only, sized to match ViewToggle and the library filters beside it. It keeps
@@ -144,20 +154,24 @@ export function UpdateLibraryButton({ kind }: { kind?: ContentKind } = {}) {
       <button
         type="button"
         onClick={updateLibrary}
-        disabled={running || filling || titleCount === 0}
+        disabled={running || importing || filling || titleCount === 0}
         aria-label={
-          progress
-            ? `Updating library, ${progress.done} of ${progress.total}`
-            : filling
-              ? 'Loading full library…'
-              : 'Update library'
+          importing
+            ? 'Backup import is running'
+            : progress
+              ? `Updating library, ${progress.done} of ${progress.total}`
+              : filling
+                ? 'Loading full library…'
+                : 'Update library'
         }
         title={
-          progress
-            ? `Updating ${progress.done}/${progress.total}`
-            : filling
-              ? 'Loading full library…'
-              : 'Update library'
+          importing
+            ? 'Backup import is running — wait for it to finish'
+            : progress
+              ? `Updating ${progress.done}/${progress.total}`
+              : filling
+                ? 'Loading full library…'
+                : 'Update library'
         }
         // Outlined like the other list controls: filled, it read as a toggle switched on.
         // It turns the accent colour only while an update runs.

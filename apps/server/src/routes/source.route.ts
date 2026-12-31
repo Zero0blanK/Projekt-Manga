@@ -167,7 +167,7 @@ router.post(
 /** Pure parsing inside the sandbox, but each call can carry thousands of URLs. */
 const urlKeysRateLimit = rateLimit({
   windowMs: 60 * 1000,
-  limit: 60,
+  limit: 300,
   standardHeaders: true,
   legacyHeaders: false,
   message: rateLimitBody('Too many key requests — please try again shortly.'),

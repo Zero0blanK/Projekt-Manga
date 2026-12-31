@@ -266,18 +266,34 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
     if (activeKeys.current.has(key)) return false;
     activeKeys.current.add(key);
     setBusyKeys((current) => new Set(current).add(key));
+    let declinedUnsigned = false;
     try {
       if (remove) {
         await removeAnimeExtension(item.pkg);
       } else if (options?.preapprovedUnsigned) {
         await installAnimeExtension(item.repository_id, item.pkg, true);
       } else {
+        const authorLabel = animeRepoAuthor(item) ?? undefined;
+        const authorKey = unsignedBatchAuthorKey(authorLabel, item.repository_id);
+        const confirm =
+          options?.confirmOverride ??
+          (() =>
+            confirmUnsigned({
+              name: item.name,
+              kind: 'apk',
+              author: authorLabel,
+              authorKey,
+            }));
         await withUnsignedConsent(
           (acknowledge) =>
             acknowledge
               ? installAnimeExtension(item.repository_id, item.pkg, true)
               : installAnimeExtension(item.repository_id, item.pkg),
-          options?.confirmOverride ?? (() => confirmUnsigned({ name: item.name, kind: 'apk' })),
+          async () => {
+            const ok = await confirm();
+            if (!ok) declinedUnsigned = true;
+            return ok;
+          },
         );
       }
       if (!options?.silent) {
@@ -289,7 +305,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
       ]);
       return true;
     } catch (error) {
-      if (!options?.silent) {
+      if (!options?.silent && !declinedUnsigned) {
         reportError(
           error,
           `Couldn't ${remove ? 'remove' : outdated ? 'update' : 'install'} ${item.name}.`,
@@ -364,6 +380,7 @@ function AnimeExtensionCatalogBody({ controls }: { controls?: ExtensionFilterCon
             kind: 'apk',
             batchCount: batchInfo.count,
             author: batchInfo.label,
+            authorKey: a.key,
           });
           if (ok) approvedAuthors.add(a.key);
           else declinedAuthors.add(a.key);

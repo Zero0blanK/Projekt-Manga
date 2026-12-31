@@ -19,6 +19,10 @@ export interface ExternalSourceSummary {
   id: string;
   name: string;
   titles: number;
+  /** Titles marked in-library (`favorite: true`) for this source. */
+  libraryTitles: number;
+  /** Non-library titles (`favorite: false`, e.g. history-only) for this source. */
+  nonLibraryTitles: number;
   match: SourceMatch;
 }
 
@@ -80,6 +84,29 @@ export function matchSource(name: string, installed: InstalledSource[]): SourceM
   return { kind: 'ambiguous', candidates: candidates.map((source) => source.id) };
 }
 
+/**
+ * Picks the initial installed source for a backup source match:
+ * - exact match -> that source
+ * - multi-language match (`ambiguous`) -> defaults to English (`en` / `en-*`) when installed,
+ *   otherwise leaves it unset for the reader to choose.
+ */
+export function defaultMatchChoice(
+  match: SourceMatch,
+  installed: readonly InstalledSource[],
+): string | null {
+  if (match.kind === 'matched') return match.sourceId;
+  if (match.kind !== 'ambiguous') return null;
+  const candidates = match.candidates
+    .map((id) => installed.find((source) => source.id === id))
+    .filter((source): source is InstalledSource => source !== undefined);
+  const exactEnglish = candidates.find((source) => normaliseLanguage(source.lang) === 'en');
+  if (exactEnglish) return exactEnglish.id;
+  const regionalEnglish = candidates.find((source) =>
+    normaliseLanguage(source.lang).startsWith('en-'),
+  );
+  return regionalEnglish?.id ?? null;
+}
+
 /** Every source the backup's titles use, with its match. A title whose source has no
  * `backupSources` entry is listed under its bare id, which never matches. */
 export function summariseSources(
@@ -87,15 +114,23 @@ export function summariseSources(
   installed: InstalledSource[],
 ): ExternalSourceSummary[] {
   const names = new Map(backup.sources.map((source) => [source.id, source.name]));
-  const titles = new Map<string, number>();
-  for (const manga of backup.manga) titles.set(manga.source, (titles.get(manga.source) ?? 0) + 1);
-  return [...titles.entries()]
+  const counts = new Map<string, { total: number; library: number; nonLibrary: number }>();
+  for (const manga of backup.manga) {
+    const entry = counts.get(manga.source) ?? { total: 0, library: 0, nonLibrary: 0 };
+    entry.total += 1;
+    if (manga.favorite) entry.library += 1;
+    else entry.nonLibrary += 1;
+    counts.set(manga.source, entry);
+  }
+  return [...counts.entries()]
     .map(([id, count]) => {
       const name = names.get(id) ?? '';
       return {
         id,
         name: name || `Unknown source ${id}`,
-        titles: count,
+        titles: count.total,
+        libraryTitles: count.library,
+        nonLibraryTitles: count.nonLibrary,
         match: name ? matchSource(name, installed) : ({ kind: 'unmatched' } as const),
       };
     })

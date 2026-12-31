@@ -274,6 +274,7 @@ export const MangaCard = memo(function MangaCard({
   compact = false,
   downloaded = false,
   downloadCount = 0,
+  priority = false,
 }: {
   manga: Manga;
   downloaded?: boolean;
@@ -285,6 +286,8 @@ export const MangaCard = memo(function MangaCard({
   onOpenActions?: () => void;
   /** The compact grid: the title sits on the cover instead of below it. */
   compact?: boolean;
+  /** Above-the-fold cards decode eagerly on launch instead of waiting for lazy loading. */
+  priority?: boolean;
 }) {
   const hold = useHoldToSelect({ onSelect: () => onSelect?.(), disabled: !onSelect });
   const router = useRouter();
@@ -312,6 +315,8 @@ export const MangaCard = memo(function MangaCard({
       title={manga.title}
       coverSrc={manga.thumbnailUrl}
       sourceId={manga.source}
+      mangaId={manga.id}
+      priority={priority}
       compact={compact}
       subtitle={!compact && meta.showMangaCredits && manga.authors ? authorLine(manga) : undefined}
       belowTitle={countsBelow ? <CoverCountsLine counts={counts} onCover={compact} /> : undefined}

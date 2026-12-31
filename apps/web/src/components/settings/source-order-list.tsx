@@ -1,15 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { GripVertical, Plus, Search, X } from 'lucide-react';
 import { useDragReorder } from '@/hooks/use-drag-reorder';
 import { sourceLanguageName } from '@/lib/source-language';
+import { MultiLangSourceHoverRow } from '@/components/settings/grouped-source-picker';
+import { filterSourceGroups, groupSourcesByName, type SourceGroup } from '@/lib/source-groups';
 
 type SourceLabel = { id: string; name: string; lang: string };
 
 /**
  * An ordered pick of installed sources, sized for a dialog: drag a row (or use the arrow
- * keys on it) to reorder, the cross to remove, and the list below to add one.
+ * keys on it) to reorder, the cross to remove, and the list below to add one. Multi-language
+ * sources collapse into one row whose hover container lets languages be multi-selected.
  */
 export function SourceOrderList({
   sources,
@@ -29,12 +32,45 @@ export function SourceOrderList({
     const source = sources.find((source) => source.id === id);
     return source ? [source] : [];
   });
-  const available = sources.filter((source) => !value.includes(source.id));
   const ids = selected.map((source) => source.id);
+  const selectedSet = useMemo(() => new Set(ids), [ids]);
+  const available = sources.filter((source) => !selectedSet.has(source.id));
   const [filter, setFilter] = useState('');
-  const matches = (source: SourceLabel) =>
-    `${source.name} ${source.lang}`.toLowerCase().includes(filter.trim().toLowerCase());
+  const groups = useMemo(() => groupSourcesByName(sources), [sources]);
+  const hasMultiLang = useMemo(() => groups.some((group) => group.editions.length > 1), [groups]);
+  const visibleGroups = useMemo(
+    () =>
+      filterSourceGroups(groups, filter).filter(
+        (group) => group.editions.length > 1 || !selectedSet.has(group.editions[0].id),
+      ),
+    [groups, filter, selectedSet],
+  );
   const order = useDragReorder<HTMLOListElement>({ ids, onReorder: onChange, disabled });
+
+  const toggleId = (id: string) => {
+    if (disabled) return;
+    if (selectedSet.has(id)) {
+      onChange(ids.filter((item) => item !== id));
+    } else {
+      onChange([...ids, id]);
+    }
+  };
+
+  const toggleGroupAll = (group: SourceGroup) => {
+    if (disabled) return;
+    const editionIds = group.editions.map((edition) => edition.id);
+    const allSelected = editionIds.every((id) => selectedSet.has(id));
+    if (allSelected) {
+      const remove = new Set(editionIds);
+      onChange(ids.filter((id) => !remove.has(id)));
+    } else {
+      const next = [...ids];
+      for (const id of editionIds) {
+        if (!selectedSet.has(id)) next.push(id);
+      }
+      onChange(next);
+    }
+  };
 
   const reorder = (id: string, target: string) => {
     const from = ids.indexOf(id);
@@ -116,7 +152,7 @@ export function SourceOrderList({
           </ol>
         </div>
       )}
-      {available.length > 0 && (
+      {(available.length > 0 || hasMultiLang) && (
         <div className="overflow-hidden rounded-md border border-dashed border-border/70">
           <div className="flex items-center gap-2 border-b border-border/50 px-2 py-1.5">
             <Search size={13} aria-hidden="true" className="shrink-0 text-muted-foreground" />
@@ -131,25 +167,40 @@ export function SourceOrderList({
             />
           </div>
           <ul className="max-h-44 divide-y divide-border/40 overflow-y-auto">
-            {available.filter(matches).map((source) => (
-              <li key={source.id} className="flex items-center gap-2 px-2 py-1 text-xs">
-                <span className="min-w-0 flex-1 truncate">{source.name}</span>
-                <span className="shrink-0 text-muted-foreground">
-                  {sourceLanguageName(source.lang)}
-                </span>
-                <button
-                  type="button"
-                  disabled={disabled}
-                  aria-label={`Add ${source.name}`}
-                  onClick={() => onChange([...ids, source.id])}
-                  className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
-                >
-                  <Plus size={12} aria-hidden="true" />
-                  Add
-                </button>
-              </li>
-            ))}
-            {!available.some(matches) && (
+            {visibleGroups.map((group) => {
+              if (group.editions.length > 1) {
+                return (
+                  <MultiLangSourceHoverRow
+                    key={group.key}
+                    group={group}
+                    selectedIds={selectedSet}
+                    onToggle={toggleId}
+                    onToggleAll={toggleGroupAll}
+                    disabled={disabled}
+                  />
+                );
+              }
+              const source = group.editions[0];
+              return (
+                <li key={source.id} className="flex items-center gap-2 px-2 py-1 text-xs">
+                  <span className="min-w-0 flex-1 truncate">{source.name}</span>
+                  <span className="shrink-0 text-muted-foreground">
+                    {sourceLanguageName(source.lang)}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={`Add ${source.name}`}
+                    onClick={() => onChange([...ids, source.id])}
+                    className="flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 font-medium text-primary hover:bg-primary/10 disabled:opacity-50"
+                  >
+                    <Plus size={12} aria-hidden="true" />
+                    Add
+                  </button>
+                </li>
+              );
+            })}
+            {visibleGroups.length === 0 && (
               <li className="px-2 py-2 text-xs text-muted-foreground">No sources match.</li>
             )}
           </ul>

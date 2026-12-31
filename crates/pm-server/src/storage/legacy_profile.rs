@@ -95,7 +95,7 @@ pub struct ProfileImport {
 
 macro_rules! prisma_migrations {
     ($($name:literal),+ $(,)?) => {
-        &[$(($name, include_str!(concat!("../../../apps/server/prisma/migrations/", $name, "/migration.sql")))),+]
+        &[$(($name, include_str!(concat!("../../../../apps/server/prisma/migrations/", $name, "/migration.sql")))),+]
     };
 }
 

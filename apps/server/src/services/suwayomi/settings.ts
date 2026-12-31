@@ -201,7 +201,10 @@ export function notifySuwayomiConnectionChange(): void {
 let builtInConnection: () => SuwayomiConnection | null = () => null;
 let builtInWake: () => Promise<SuwayomiConnection | null> = async () => builtInConnection();
 let builtInTouch: () => void = () => undefined;
+let builtInBeginActivity: () => void = () => undefined;
+let builtInEndActivity: () => void = () => undefined;
 let builtInStandbyCheck: () => boolean = () => false;
+let builtInInstalledCheck: () => boolean = () => false;
 
 /** The engine registers how to reach it while it runs (engine/index.ts). */
 export function setBuiltInConnectionProvider(provider: () => SuwayomiConnection | null): void {
@@ -212,15 +215,33 @@ export function setBuiltInConnectionProvider(provider: () => SuwayomiConnection 
 export function setBuiltInLifecycleProviders(providers: {
   wake: () => Promise<SuwayomiConnection | null>;
   touch: () => void;
+  beginActivity?: () => void;
+  endActivity?: () => void;
   isStandby: () => boolean;
+  isInstalled?: () => boolean;
 }): void {
   builtInWake = providers.wake;
   builtInTouch = providers.touch;
+  builtInBeginActivity = providers.beginActivity ?? (() => undefined);
+  builtInEndActivity = providers.endActivity ?? (() => undefined);
   builtInStandbyCheck = providers.isStandby;
+  builtInInstalledCheck = providers.isInstalled ?? (() => false);
+}
+
+export function beginSuwayomiActivity(): void {
+  if (readStored()?.mode === 'built-in') builtInBeginActivity();
+}
+
+export function endSuwayomiActivity(): void {
+  if (readStored()?.mode === 'built-in') builtInEndActivity();
 }
 
 export function isBuiltInEngineStandby(): boolean {
   return readStored()?.mode === 'built-in' && builtInStandbyCheck();
+}
+
+export function isBuiltInEngineInstalled(): boolean {
+  return readStored()?.mode === 'built-in' && builtInInstalledCheck();
 }
 
 export async function removeSuwayomiSettings(): Promise<void> {

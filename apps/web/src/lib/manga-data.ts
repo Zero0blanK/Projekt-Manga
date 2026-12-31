@@ -309,8 +309,23 @@ export function knownGroup(scanlator: string | null | undefined): string {
   return name.toLowerCase() === 'unknown' ? '' : name;
 }
 
-export function formatRelative(iso: string): string {
-  const diff = Date.now() - +new Date(iso);
+export function formatRelative(iso: string | null | undefined): string {
+  if (!iso) return '';
+  const trimmed = iso.trim();
+  if (!trimmed) return '';
+  // Accept both ISO-8601 strings and stringified epoch timestamps (e.g. Suwayomi).
+  // Pure numeric strings like "0" must never fall through to `Date.parse("0")` (Jan 1, 2000 in V8).
+  let parsed: number;
+  if (/^-?\d+$/.test(trimmed)) {
+    if (trimmed.length < 9 || trimmed.length > 16 || trimmed.startsWith('-')) return '';
+    const num = Number(trimmed);
+    parsed = trimmed.length <= 10 ? num * 1000 : num;
+  } else {
+    parsed = Date.parse(trimmed);
+  }
+  if (!Number.isFinite(parsed) || parsed <= 0) return '';
+  const diff = Date.now() - parsed;
+  if (diff <= 0) return 'just now';
   const h = diff / 3600_000;
   if (h < 1) return `${Math.max(1, Math.round(diff / 60_000))}m ago`;
   if (h < 24) return `${Math.round(h)}h ago`;

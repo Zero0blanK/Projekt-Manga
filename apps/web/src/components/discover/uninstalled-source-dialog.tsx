@@ -29,6 +29,7 @@ import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm'
 import { toast } from '@/hooks/use-toast';
 import { engineAuthor } from '@/lib/engine-extensions';
 import { withUnsignedConsent } from '@/lib/extension-install-consent';
+import { unsignedBatchAuthorKey } from '@/lib/extension-status';
 import { extensionActions } from '@/lib/extensions-store';
 import { invalidateSourceDependentQueries, queryClient, queryKeys } from '@/lib/query-client';
 import { reportError } from '@/lib/report-error';
@@ -291,6 +292,22 @@ export function UninstalledSourceDialog({
   const handleInstall = async () => {
     if (!match || installing) return;
     setInstalling(true);
+    let declinedUnsigned = false;
+    const repoIdentifier =
+      match.provider === 'suwayomi'
+        ? (match.item.repo ?? match.item.installed_repo)
+        : match.repositoryId;
+    const authorKey = unsignedBatchAuthorKey(match.repositoryLabel, repoIdentifier);
+    const askUnsigned = async (kind: 'apk' | 'extension') => {
+      const ok = await confirmUnsigned({
+        name: match.extensionName,
+        kind,
+        author: match.repositoryLabel,
+        authorKey,
+      });
+      if (!ok) declinedUnsigned = true;
+      return ok;
+    };
     try {
       if (match.provider === 'anime') {
         await withUnsignedConsent(
@@ -298,7 +315,7 @@ export function UninstalledSourceDialog({
             ack
               ? installAnimeExtension(match.repositoryId, match.pkg, true)
               : installAnimeExtension(match.repositoryId, match.pkg),
-          () => confirmUnsigned({ name: match.extensionName, kind: 'apk' }),
+          () => askUnsigned('apk'),
         );
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: queryKeys.animeExtensions }),
@@ -307,7 +324,7 @@ export function UninstalledSourceDialog({
       } else if (match.provider === 'suwayomi') {
         await withUnsignedConsent(
           (ack) => changeSuwayomiExtension(match.pkg, 'install', ack),
-          () => confirmUnsigned({ name: match.extensionName, kind: 'apk' }),
+          () => askUnsigned('apk'),
         );
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: SUWAYOMI_EXTENSIONS_KEY }),
@@ -315,7 +332,7 @@ export function UninstalledSourceDialog({
         ]);
       } else {
         await extensionActions.install(match.repositoryId, match.pkg, () =>
-          confirmUnsigned({ name: match.extensionName, kind: 'extension' }),
+          askUnsigned('extension'),
         );
       }
 
@@ -323,6 +340,7 @@ export function UninstalledSourceDialog({
       onOpenChange(false);
       onInstalled?.();
     } catch (error) {
+      if (declinedUnsigned) return;
       reportError(error, `Couldn't install ${match.extensionName}.`);
     } finally {
       setInstalling(false);
