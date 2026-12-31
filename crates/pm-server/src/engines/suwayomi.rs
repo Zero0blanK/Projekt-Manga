@@ -487,15 +487,12 @@ impl EngineManager {
         if built_in_mode {
             self.wake_if_installed(false);
         }
-        let Some((base, user, pass)) = self.active_suwayomi_endpoint() else {
+        let Some(base) = self.active_suwayomi_base_url() else {
             return vec![];
         };
-        let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({
+        let req = self.apply_suwayomi_auth(self.http.post(format!("{base}/api/graphql")).json(&json!({
             "query": "query { extensions { nodes { pkgName name lang versionName iconUrl isInstalled hasUpdate isObsolete isNsfw storeIndexUrl } } }"
-        }));
-        if let (Some(u), Some(p)) = (user, pass) {
-            req = req.basic_auth(u, Some(p));
-        }
+        })));
         let Ok(resp) = req.send().await else {
             if built_in_mode {
                 let cached = read_cached_suwayomi_extensions(&self.suwayomi_dir());
@@ -1167,7 +1164,7 @@ impl EngineManager {
 
 
     pub async fn sync_mihon_repos(&self, db_path: &Path) {
-        let Some((base, user, pass)) = self.active_suwayomi_endpoint() else {
+        let Some(base) = self.active_suwayomi_base_url() else {
             return;
         };
         let db_p = db_path.to_path_buf();
@@ -1193,14 +1190,11 @@ impl EngineManager {
         .unwrap_or_default();
 
         let post_gql = |query: &str, variables: Value| {
-            let mut req = self
-                .http
-                .post(format!("{base}/api/graphql"))
-                .json(&json!({ "query": query, "variables": variables }));
-            if let (Some(ref u), Some(ref p)) = (&user, &pass) {
-                req = req.basic_auth(u, Some(p));
-            }
-            req
+            self.apply_suwayomi_auth(
+                self.http
+                    .post(format!("{base}/api/graphql"))
+                    .json(&json!({ "query": query, "variables": variables })),
+            )
         };
 
         // Suwayomi 2.4 uses `extensionStores` + `addExtensionStore` / `removeExtensionStore` + `fetchExtensions`.

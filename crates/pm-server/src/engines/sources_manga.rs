@@ -105,19 +105,16 @@ impl EngineManager {
             return vec![];
         }
         let built_in_mode = matches!(settings.mode.as_str(), "built-in" | "engine");
-        let Some((base, user, pass)) = self.active_suwayomi_endpoint() else {
+        let Some(base) = self.active_suwayomi_base_url() else {
             return if built_in_mode {
                 read_cached_suwayomi_sources(&self.suwayomi_dir())
             } else {
                 vec![]
             };
         };
-        let mut req = self.http.post(format!("{base}/api/graphql")).json(&json!({
+        let req = self.apply_suwayomi_auth(self.http.post(format!("{base}/api/graphql")).json(&json!({
             "query": "query { sources { nodes { id name lang iconUrl isNsfw supportsLatest baseUrl } } }"
-        }));
-        if let (Some(u), Some(p)) = (user, pass) {
-            req = req.basic_auth(u, Some(p));
-        }
+        })));
         let Ok(resp) = req.send().await else {
             return if built_in_mode {
                 read_cached_suwayomi_sources(&self.suwayomi_dir())
@@ -496,19 +493,17 @@ impl EngineManager {
         if urls.is_empty() {
             return Some(Vec::new());
         }
-        let (base, user, pass) = self.active_suwayomi_endpoint()?;
+        let base = self.active_suwayomi_base_url()?;
         let _activity = self.begin_activity(ManagedEngine::Suwayomi).await;
-        let mut req = self
-            .http
-            .post(format!("{base}/api/graphql"))
-            .timeout(Duration::from_secs(10))
-            .json(&json!({
-                "query": "query ($sourceId: LongString!) { mangas(condition: { sourceId: $sourceId }) { nodes { id url } } }",
-                "variables": { "sourceId": raw_id }
-            }));
-        if let (Some(ref u), Some(ref p)) = (&user, &pass) {
-            req = req.basic_auth(u, Some(p));
-        }
+        let req = self.apply_suwayomi_auth(
+            self.http
+                .post(format!("{base}/api/graphql"))
+                .timeout(Duration::from_secs(10))
+                .json(&json!({
+                    "query": "query ($sourceId: LongString!) { mangas(condition: { sourceId: $sourceId }) { nodes { id url } } }",
+                    "variables": { "sourceId": raw_id }
+                })),
+        );
         let resp = req.send().await.ok()?;
         if !resp.status().is_success() {
             return None;

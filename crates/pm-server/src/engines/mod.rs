@@ -728,6 +728,37 @@ impl EngineManager {
         })
     }
 
+    /// Returns only the configured Suwayomi base URL (without credentials).
+    pub fn active_suwayomi_base_url(&self) -> Option<String> {
+        let s = self.load_suwayomi_settings();
+        match s.mode.as_str() {
+            "external" if !s.url.trim().is_empty() => Some(s.url.trim_end_matches('/').to_string()),
+            "built-in" | "engine" => {
+                let dir = self.suwayomi_dir();
+                let port = read_suwayomi_conf_port(&dir).unwrap_or(SUWAYOMI_PORT);
+                Some(format!("http://127.0.0.1:{port}"))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn apply_suwayomi_auth(
+        &self,
+        req: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        let s = self.load_suwayomi_settings();
+        let creds = match s.mode.as_str() {
+            "external" if !s.url.trim().is_empty() => s.username.zip(s.password),
+            "built-in" | "engine" => read_suwayomi_conf_auth(&self.suwayomi_dir()),
+            _ => None,
+        };
+        if let Some((user, pass)) = creds {
+            req.basic_auth(user, Some(pass))
+        } else {
+            req
+        }
+    }
+
     pub fn active_suwayomi_endpoint(&self) -> Option<(String, Option<String>, Option<String>)> {
         let s = self.load_suwayomi_settings();
         match s.mode.as_str() {
@@ -818,7 +849,7 @@ impl EngineManager {
     /// Also rewrites stale built-in loopback ports (e.g. saved from an earlier launch on a
     /// different ephemeral port) onto the currently active built-in Suwayomi endpoint.
     pub(crate) fn suwayomi_image_request(&self, url: &url::Url) -> Option<reqwest::RequestBuilder> {
-        let (base_str, username, password) = self.active_suwayomi_endpoint()?;
+        let base_str = self.active_suwayomi_base_url()?;
         let base = url::Url::parse(&base_str).ok()?;
         if !matches!(base.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -841,11 +872,7 @@ impl EngineManager {
         } else {
             return None;
         };
-        let mut request = self.http.get(target);
-        if let (Some(user), Some(pass)) = (username, password) {
-            request = request.basic_auth(user, Some(pass));
-        }
-        Some(request)
+        Some(self.apply_suwayomi_auth(self.http.get(target)))
     }
 
     pub async fn suwayomi_engine_status(&self) -> Value {
