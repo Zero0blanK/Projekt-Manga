@@ -17,7 +17,11 @@ export function MangaGridSkeleton({ count = 12 }: { count?: number }) {
     <MangaGrid>
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className="flex flex-col gap-3">
-          <Skeleton className="aspect-2/3 w-full rounded-xl" />
+          <div className="relative aspect-2/3 w-full overflow-hidden rounded-xl border border-border/40 bg-surface/65">
+            <span className="absolute left-2 top-2 h-2.5 w-2.5 border-l border-t border-foreground/15" />
+            <span className="absolute bottom-2 right-2 h-2.5 w-2.5 border-b border-r border-foreground/15" />
+            <span className="pm-cover-gloss absolute inset-y-0 left-0 w-1/2" />
+          </div>
           <div className="space-y-1.5 px-0.5">
             <Skeleton className="h-3.5 w-full" />
             <Skeleton className="h-3 w-2/3" />

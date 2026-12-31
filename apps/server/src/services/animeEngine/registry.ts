@@ -11,7 +11,12 @@ import {
   ensureAnimeEngineConnection,
 } from './client.js';
 import { createAnimeEngineSource, type AnimeEngineSourceInfo } from './source.js';
-import { animeEngineCacheFile, isAnimeEngineStandby, onAnimeEngineChange } from './managed.js';
+import {
+  animeEngineCacheFile,
+  isAnimeEngineInstalled,
+  isAnimeEngineStandby,
+  onAnimeEngineChange,
+} from './managed.js';
 
 /** An installed extension as the engine lists it (apps/anime-engine Api.kt ExtensionDto). */
 export interface AnimeEngineExtension {
@@ -146,8 +151,19 @@ export async function getAnimeEngineSources(): Promise<AnimeSource[]> {
 export async function getAnimeEngineSource(id: string): Promise<AnimeSource | undefined> {
   const engineId = id.slice(ANIME_ENGINE_PREFIX.length);
   // Resolve from standby cache without waking the JVM; actual source methods wake on demand via animeEngineRequest().
-  const info = infos(await getAnimeEngineExtensions()).find((source) => source.id === engineId);
-  return info ? sourceFor(info) : sources.get(id);
+  const cached = infos(await getAnimeEngineExtensions()).find((source) => source.id === engineId);
+  if (cached) return sourceFor(cached);
+  const known = sources.get(id);
+  if (known) return known;
+  // Cold/missing standby cache (e.g. scheduled update right after restart): wake an installed
+  // engine so it can answer with its live extension list instead of failing with "Source not found".
+  if (!animeEngineConnection() && isAnimeEngineInstalled()) {
+    const live = infos(await getAnimeEngineExtensions({ wake: true })).find(
+      (source) => source.id === engineId,
+    );
+    if (live) return sourceFor(live);
+  }
+  return undefined;
 }
 
 function sourceFor(info: AnimeEngineSourceInfo): AnimeSource {

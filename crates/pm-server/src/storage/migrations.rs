@@ -529,6 +529,11 @@ pub fn ensure_schema(conn: &Connection) -> rusqlite::Result<()> {
         "UPDATE mangas SET kind = 'anime' WHERE source LIKE 'aniyomi-%' AND kind != 'anime'",
         [],
     );
+    // Repair legacy chapters stored with empty string release_date so SQL COALESCE / JSON null work cleanly.
+    let _ = conn.execute(
+        "UPDATE chapters SET release_date = NULL WHERE release_date = ''",
+        [],
+    );
     let _ = deduplicate_history_rows(conn);
     Ok(())
 }

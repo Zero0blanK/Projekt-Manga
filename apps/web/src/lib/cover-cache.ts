@@ -32,6 +32,12 @@ export function keepLibraryCovers(library: Manga[]): void {
   const urls: string[] = [];
   for (const title of library) {
     if (!title.thumbnailUrl) continue;
+    // Skip thumbnails not yet cached on disk (`?v=<sha>`): pre-fetching hundreds of
+    // uncached remote covers right after a backup restore would hammer upstream sites
+    // and saturate the browser's HTTP/1.1 connection pool.
+    if (title.thumbnailUrl.includes('/cache/thumbnail/') && !/[?&]v=/.test(title.thumbnailUrl)) {
+      continue;
+    }
     const url = new URL(coverAtWidth(title.thumbnailUrl, KEEP_WIDTH), window.location.href).href;
     if (asked.has(url)) continue;
     asked.add(url);

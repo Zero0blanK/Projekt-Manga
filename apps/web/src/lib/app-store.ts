@@ -283,7 +283,7 @@ export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<Ap
   }
   state = merged;
   if (uiChanged) {
-    uiSettingsUpdatedAt = Date.now();
+    uiSettingsUpdatedAt = Math.max(Date.now(), uiSettingsUpdatedAt + 1);
   }
   const persisted = persist();
   emit();

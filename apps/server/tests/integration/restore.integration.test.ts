@@ -59,24 +59,26 @@ const manga = (id: string, slug: string, chapterId: string) => ({
 });
 
 describe('transactional replace backup (real SQLite)', () => {
-  it('accepts and durably queues a valid restore at the exact JSON upload byte limit', async () => {
+  it('accepts and durably queues a large restore above the legacy 10 MiB ceiling', async () => {
+    const largeBytes = 12 * 1024 * 1024;
+    expect(RESTORE_UPLOAD_LIMIT_BYTES).toBeGreaterThanOrEqual(largeBytes);
     const backup = replaceBackupBodySchema.parse({
       ...empty,
       manga: [manga('limit-title', 'limit-title', 'limit-chapter')],
     });
     backup.manga[0].description = 'x'.repeat(
-      RESTORE_UPLOAD_LIMIT_BYTES - Buffer.byteLength(JSON.stringify(backup)),
+      largeBytes - Buffer.byteLength(JSON.stringify(backup)),
     );
-    const exactLimitBody = JSON.stringify(backup);
-    expect(Buffer.byteLength(exactLimitBody)).toBe(RESTORE_UPLOAD_LIMIT_BYTES);
+    const largeBody = JSON.stringify(backup);
+    expect(Buffer.byteLength(largeBody)).toBe(largeBytes);
     const response = await request(app)
       .post('/api/restore/jobs')
       .set('Content-Type', 'application/json')
-      .send(exactLimitBody);
+      .send(largeBody);
 
     expect(response.status).toBe(202);
     const queued = await prisma.restore_job.findUniqueOrThrow({ where: { id: backup.jobId } });
-    expect(Buffer.byteLength(queued.payload)).toBe(RESTORE_UPLOAD_LIMIT_BYTES);
+    expect(Buffer.byteLength(queued.payload)).toBe(largeBytes);
     expect(JSON.parse(queued.payload)).toEqual(backup);
     expect((await cancelRestore(backup.jobId)).state).toBe('cancelled');
   }, 30_000);

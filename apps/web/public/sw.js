@@ -12,7 +12,7 @@
  *
  * Bump VERSION when this file's caching rules change; older caches are then deleted.
  */
-const VERSION = 'v2';
+const VERSION = 'v3';
 const STATIC_CACHE = `pm-static-${VERSION}`;
 const PAGES_CACHE = `pm-pages-${VERSION}`;
 /** Cleared by prefix in src/lib/service-worker.ts when the account changes. */
@@ -210,23 +210,25 @@ async function cover(request) {
 /**
  * Keeps a small copy of every library cover on this device (asked for by
  * src/lib/cover-cache.ts once the library has loaded), so the whole library shows its
- * covers at once, and offline. Four at a time, skipping any already here.
+ * covers at once, and offline. One at a time with a short pause so background caching
+ * never starves the browser's per-origin HTTP/1.1 connection pool for active pages.
  */
 async function cacheCovers(urls) {
   const cache = await caches.open(IMAGES_CACHE);
-  const queue = urls.slice();
-  const worker = async () => {
-    for (let url = queue.shift(); url; url = queue.shift()) {
-      try {
-        if (await cache.match(url, { ignoreVary: true })) continue;
-        const response = await fetch(url, { credentials: 'include', mode: 'cors' });
-        if (response.ok) await put(cache, IMAGES_CACHE, url, response);
-      } catch {
-        // Offline again, or one cover refused: the rest still get their turn.
+  for (const url of urls) {
+    try {
+      if (await cache.match(url, { ignoreVary: true })) continue;
+      const init = { credentials: 'include', mode: 'cors' };
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        init.signal = AbortSignal.timeout(8000);
       }
+      const response = await fetch(url, init);
+      if (response.ok) await put(cache, IMAGES_CACHE, url, response);
+    } catch {
+      // Offline again, timed out, or one cover refused: the rest still get their turn.
     }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 /**

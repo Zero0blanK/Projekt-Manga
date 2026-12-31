@@ -88,13 +88,6 @@ export function parseBackup(value: unknown): BackupPayload {
       'This export is incomplete or from an unsupported version. Export it again before restoring.',
     );
   }
-  if (
-    backup.manga.length > 10_000 ||
-    backup.library.length > 10_000 ||
-    backup.history.length > 50_000
-  ) {
-    throw new Error('This export is too large to restore safely in one browser session.');
-  }
   const mangaIds = new Set<string>();
   const mangaKeys = new Set<string>();
   for (const [index, entry] of backup.manga.entries()) {

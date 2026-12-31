@@ -2,6 +2,7 @@ export { ExternalBackupError } from './protobuf';
 export { decodeExternalBackup, readExternalBackupFile, EXTERNAL_BACKUP_MAX_BYTES } from './decode';
 export type { ExternalBackup, ExternalManga, ExternalChapter, ExternalTracking } from './decode';
 export {
+  defaultMatchChoice,
   matchSource,
   normaliseSourceName,
   summariseSources,

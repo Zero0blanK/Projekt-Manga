@@ -283,13 +283,13 @@ pub fn compute_library_release_estimates_for_user(
         return vec![];
     };
     let sql = if user_id.is_some() {
-        "SELECT m.id, c.chapter_number, COALESCE(c.release_date, c.created_at)
+        "SELECT m.id, c.chapter_number, COALESCE(NULLIF(c.release_date, ''), c.created_at)
          FROM mangas m
          JOIN user_library ul ON ul.manga_id = m.id
          JOIN chapters c ON c.manga_id = m.id
          WHERE ul.user_id = ?1 AND ul.deleted_at IS NULL"
     } else {
-        "SELECT m.id, c.chapter_number, COALESCE(c.release_date, c.created_at)
+        "SELECT m.id, c.chapter_number, COALESCE(NULLIF(c.release_date, ''), c.created_at)
          FROM mangas m
          JOIN chapters c ON c.manga_id = m.id
          WHERE m.in_library = 1"

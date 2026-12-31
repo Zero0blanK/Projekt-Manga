@@ -108,6 +108,9 @@ const FETCH_CHAPTERS = `mutation ($input: FetchChaptersInput!) {
 const FETCH_PAGES = `mutation ($input: FetchChapterPagesInput!) {
   fetchChapterPages(input: $input) { pages }
 }`;
+const SOURCE_MANGAS_BY_SOURCE = `query ($sourceId: LongString!) {
+  mangas(condition: { sourceId: $sourceId }) { nodes { id url } }
+}`;
 
 /** Suwayomi ids are integers; anything else is a stale or forged key. */
 function suwayomiId(value: string, kind: string): number {
@@ -380,6 +383,12 @@ export function createProMaMangaSource(info: SuwayomiSourceInfo): Source {
       return { items, total: all.length };
     },
 
+    keyFromUrl(url: string): string | null {
+      if (!url) return null;
+      const encoded = encodeKey(url);
+      return encoded.length <= 512 ? encoded : null;
+    },
+
     async getFilters(): Promise<MangaFilter[]> {
       return toAnimeMangaFilters(await sourceFilters());
     },
@@ -494,7 +503,7 @@ export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
     }));
   }
 
-  return withBrowserCheck({
+  const wrapped = withBrowserCheck({
     id,
     name: info.name,
     lang: info.lang,
@@ -583,6 +592,44 @@ export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
       return toMangaFilters(await sourceFilters());
     },
   });
+
+  // Resolve any backup URLs already present in legacy Suwayomi's DB to their integer IDs.
+  // Unknown URLs stay null (or supported: false when none match / Suwayomi is unavailable)
+  // so the external backup importer resolves them via live title search instead of guessing.
+  const keysFromUrls = async (body: { manga: string[]; chapters: string[] }) => {
+    const unsupported = {
+      supported: false,
+      manga: body.manga.map(() => null),
+      chapters: body.chapters.map(() => null),
+    };
+    if (body.manga.length === 0) return unsupported;
+    try {
+      const data = await suwayomiGraphql<{
+        mangas?: { nodes?: Array<{ id?: number; url?: string | null }> };
+      }>(SOURCE_MANGAS_BY_SOURCE, { sourceId: info.id });
+      const nodes = data.mangas?.nodes ?? [];
+      const normalize = (u: string) => u.trim().replace(/\/+$/, '');
+      const byUrl = new Map<string, string>();
+      for (const node of nodes) {
+        if (typeof node.id !== 'number' || !node.url) continue;
+        const idStr = String(node.id);
+        if (!byUrl.has(node.url)) byUrl.set(node.url, idStr);
+        const norm = normalize(node.url);
+        if (!byUrl.has(norm)) byUrl.set(norm, idStr);
+      }
+      const mapped = body.manga.map((u) => byUrl.get(u) ?? byUrl.get(normalize(u)) ?? null);
+      if (!mapped.some((idStr) => idStr !== null)) return unsupported;
+      return {
+        supported: true,
+        manga: mapped,
+        chapters: body.chapters.map(() => null),
+      };
+    } catch {
+      return unsupported;
+    }
+  };
+
+  return Object.assign(wrapped, { keysFromUrls });
 }
 
 /**
@@ -593,7 +640,7 @@ export function createSuwayomiSource(info: SuwayomiSourceInfo): Source {
 function withBrowserCheck(source: Source): Source {
   const wrapped = { ...source } as Record<string, unknown>;
   for (const [name, value] of Object.entries(source)) {
-    if (typeof value !== 'function') continue;
+    if (typeof value !== 'function' || name === 'keyFromUrl') continue;
     wrapped[name] = async (...args: unknown[]) => {
       try {
         return await (value as (...a: unknown[]) => Promise<unknown>).apply(source, args);

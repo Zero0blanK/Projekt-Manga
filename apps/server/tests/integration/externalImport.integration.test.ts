@@ -162,6 +162,7 @@ describe('External backup import payload (real SQLite)', () => {
     ).toEqual([
       ['chapter-1', true, false, 0],
       ['chapter-2', false, true, 5],
+      ['chapter-3', false, false, 0],
     ]);
 
     const history = await prisma.history.findMany({

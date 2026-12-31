@@ -254,4 +254,100 @@ describe('Cover', () => {
 
     expect(screen.getByRole('img', { name: 'Offline title' })).toBeInTheDocument();
   });
+
+  it('waits for IntersectionObserver on uncached library thumbnails while loading versioned covers eagerly', () => {
+    const observed = new Set<Element>();
+    let callback: IntersectionObserverCallback | null = null;
+    class MockIntersectionObserver implements IntersectionObserver {
+      readonly root = null;
+      readonly rootMargin = '400px';
+      readonly thresholds = [0];
+      constructor(cb: IntersectionObserverCallback) {
+        callback = cb;
+      }
+      observe(target: Element) {
+        observed.add(target);
+      }
+      unobserve(target: Element) {
+        observed.delete(target);
+      }
+      disconnect() {
+        observed.clear();
+      }
+      takeRecords() {
+        return [];
+      }
+    }
+    const orig = globalThis.IntersectionObserver;
+    globalThis.IntersectionObserver = MockIntersectionObserver;
+    try {
+      render(
+        <>
+          <Cover src="http://localhost:4000/api/cache/thumbnail/uncached-1" alt="Uncached" />
+          <Cover src="http://localhost:4000/api/cache/thumbnail/cached-1?v=sha1" alt="Cached" />
+        </>,
+      );
+
+      // Cached cover with ?v= loads immediately; uncached cover waits until scrolled near viewport.
+      expect(screen.getByRole('img', { name: 'Cached' })).toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: 'Uncached' })).not.toBeInTheDocument();
+      expect(observed.size).toBe(1);
+
+      const [uncachedTarget] = [...observed];
+      act(() => {
+        callback?.(
+          [
+            {
+              isIntersecting: true,
+              target: uncachedTarget,
+              boundingClientRect: { width: 200 } as DOMRectReadOnly,
+            } as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        );
+      });
+      expect(screen.getByRole('img', { name: 'Uncached' })).toBeInTheDocument();
+    } finally {
+      globalThis.IntersectionObserver = orig;
+    }
+  });
+
+  it('caps concurrent triggerCacheSync calls to 2 when multiple visible covers fail at once', async () => {
+    const resolvers: Array<() => void> = [];
+    triggerCacheSync.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve({ updated: true, sha256: 'fresh' }));
+        }),
+    );
+
+    render(
+      <>
+        <Cover src="http://localhost:4000/api/cache/thumbnail/m1?v=1" mangaId="m1" alt="C1" />
+        <Cover src="http://localhost:4000/api/cache/thumbnail/m2?v=1" mangaId="m2" alt="C2" />
+        <Cover src="http://localhost:4000/api/cache/thumbnail/m3?v=1" mangaId="m3" alt="C3" />
+        <Cover src="http://localhost:4000/api/cache/thumbnail/m4?v=1" mangaId="m4" alt="C4" />
+      </>,
+    );
+
+    fireEvent.error(screen.getByRole('img', { name: 'C1' }));
+    fireEvent.error(screen.getByRole('img', { name: 'C2' }));
+    fireEvent.error(screen.getByRole('img', { name: 'C3' }));
+    fireEvent.error(screen.getByRole('img', { name: 'C4' }));
+
+    // Only 2 cache-sync calls are in flight initially so browser connections stay free.
+    expect(triggerCacheSync).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    expect(triggerCacheSync).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      resolvers.shift()?.();
+      await Promise.resolve();
+    });
+    expect(triggerCacheSync).toHaveBeenCalledTimes(4);
+  });
 });

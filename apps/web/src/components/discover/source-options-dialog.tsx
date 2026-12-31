@@ -10,6 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import { toast } from '@/hooks/use-toast';
 import { useUnsignedInstallConfirm } from '@/hooks/use-unsigned-install-confirm';
+import { unsignedBatchAuthorKey } from '@/lib/extension-status';
 import { extensionActions, type CatalogEntry } from '@/lib/extensions-store';
 import { useSourceCapabilities, useSourceFilters } from '@/lib/library-store';
 import type { DisplaySource } from '@/lib/manga-data';
@@ -145,11 +146,25 @@ export function SourceOptionsDialog({
   const install = async (edition: CatalogEntry) => {
     if (installing) return;
     const key = edition.entry.source_key;
+    const displayName = repairSourceName(edition.entry.name);
+    const authorLabel = author ?? (edition.repositoryName || undefined);
+    const authorKey = unsignedBatchAuthorKey(authorLabel, edition.repositoryId);
+    let declinedUnsigned = false;
     setInstalling(key);
     try {
-      await extensionActions.install(edition.repositoryId, key, confirmUnsigned);
-      toast({ description: `${repairSourceName(edition.entry.name)} installed.` });
+      await extensionActions.install(edition.repositoryId, key, async () => {
+        const ok = await confirmUnsigned({
+          name: displayName,
+          kind: 'extension',
+          author: authorLabel,
+          authorKey,
+        });
+        if (!ok) declinedUnsigned = true;
+        return ok;
+      });
+      toast({ description: `${displayName} installed.` });
     } catch (error) {
+      if (declinedUnsigned) return;
       reportError(error, `Couldn't install ${languageName(edition.entry.lang)}.`);
     } finally {
       if (mounted.current) setInstalling(null);

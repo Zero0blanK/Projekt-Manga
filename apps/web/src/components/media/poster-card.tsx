@@ -34,6 +34,7 @@ export interface PosterCardProps {
   title: string;
   coverSrc: string | null;
   sourceId?: string;
+  mangaId?: string;
   badges?: PosterBadge[];
   subtitle?: ReactNode;
   rank?: number;
@@ -67,6 +68,7 @@ export const PosterCard = memo(function PosterCard({
   title,
   coverSrc,
   sourceId,
+  mangaId,
   badges = [],
   subtitle,
   rank,
@@ -103,6 +105,7 @@ export const PosterCard = memo(function PosterCard({
             src={coverSrc}
             alt={title}
             sourceId={sourceId}
+            mangaId={mangaId}
             className="aspect-[2/3] w-full"
             rounded="rounded-xl"
             priority={priority}

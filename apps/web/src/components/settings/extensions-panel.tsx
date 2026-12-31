@@ -11,7 +11,12 @@ import {
 } from '@/components/discover/source-search-carousel';
 import { GlobalSearchSourcesSetting } from '@/components/discover/global-search-sources-dialog';
 import { AUTO_OPEN_CHALLENGE_SETTING } from '@/lib/source-browser';
-import { WARN_UNSIGNED_REPOSITORIES } from '@/hooks/use-unsigned-install-confirm';
+import {
+  clearTrustedUnsignedAuthors,
+  untrustUnsignedAuthor,
+  useTrustedUnsignedAuthors,
+  WARN_UNSIGNED_REPOSITORIES,
+} from '@/hooks/use-unsigned-install-confirm';
 import { AddRepositoryForm } from '@/components/extensions/add-repository-form';
 import { EnginesPanel } from '@/components/settings/engines-panel';
 import { TorrentPanel } from '@/components/settings/torrent-panel';
@@ -55,6 +60,7 @@ const EXT_TABS: Array<{ id: ExtensionsTab; label: string }> = [
 
 export function ExtensionsPanel() {
   const { repositories, loading } = useExtensionRepositories();
+  const trustedUnsignedAuthors = useTrustedUnsignedAuthors();
   const [subTab, setSubTab] = useState<ExtensionsTab>('repositories');
   // Keyed per repository so one slow refresh doesn't disable every other row's controls.
   const [busyKeys, setBusyKeys] = useState<Set<string>>(new Set());
@@ -169,6 +175,41 @@ export function ExtensionsPanel() {
             >
               <Toggle settingKey={WARN_UNSIGNED_REPOSITORIES} defaultOn />
             </Field>
+            {trustedUnsignedAuthors.length > 0 && (
+              <Field
+                nested
+                label="Trusted unsigned authors"
+                hint="Skipped on future unsigned repository prompts until removed"
+              >
+                <div className="flex flex-wrap items-center justify-end gap-1.5">
+                  {trustedUnsignedAuthors.map((entry) => (
+                    <span
+                      key={entry.key}
+                      className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-surface/60 px-2.5 py-1 text-xs text-foreground"
+                    >
+                      <span>{entry.label}</span>
+                      <button
+                        type="button"
+                        onClick={() => untrustUnsignedAuthor(entry.key)}
+                        aria-label={`Remove ${entry.label} from trusted unsigned authors`}
+                        className="ml-0.5 rounded-full px-1 text-muted-foreground transition hover:bg-accent hover:text-foreground"
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  {trustedUnsignedAuthors.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => clearTrustedUnsignedAuthors()}
+                      className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    >
+                      Clear all
+                    </button>
+                  )}
+                </div>
+              </Field>
+            )}
           </Panel>
           <SourceHealthPanel />
         </>

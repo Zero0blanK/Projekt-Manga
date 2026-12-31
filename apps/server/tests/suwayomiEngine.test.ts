@@ -912,15 +912,16 @@ describe('a stale engine from a hard kill', () => {
 
 describe('requests through the built-in engine', () => {
   it.skipIf(!runtimePlatform())(
-    'reach the running engine, and say so when it is not running',
+    'wakes an installed stopped built-in engine on demand, and says so when disabled',
     async () => {
       useMirrorForGithub();
       await installEngine({ server: serverRelease('v1'), runtime: await runtimeRelease('21.0.1') });
-      await setSuwayomiMode('built-in');
+      await setSuwayomiMode('off');
       await expect(suwayomiGraphql('{ aboutServer { name version } }')).rejects.toThrow(
-        "The extension engine isn't running",
+        'The Suwayomi server is not connected',
       );
-      await engineProcess.start();
+      await setSuwayomiMode('built-in');
+      // Even before start(), an installed built-in engine wakes on demand (e.g. scheduled library updates).
       await expect(
         suwayomiGraphql<{ aboutServer: { name: string } }>('{ aboutServer { name version } }'),
       ).resolves.toEqual({ aboutServer: { name: 'Suwayomi', version: 'fake' } });

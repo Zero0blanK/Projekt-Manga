@@ -1,6 +1,15 @@
 'use client';
 
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent, useMemo } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArchiveRestore,
+  CheckCircle2,
+  GitMerge,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 import { toast } from '@/hooks/use-toast';
 import {
   exportReadingDataFromServer,
@@ -324,7 +333,10 @@ export function PrivacyPanel() {
         if (!parsed.success)
           throw new Error('This export cannot be restored safely. No data was changed.');
         if (new Blob([JSON.stringify(parsed.data)]).size > RESTORE_UPLOAD_LIMIT_BYTES) {
-          throw new Error('The restore request exceeds the 10 MiB limit. No data was changed.');
+          const limitMiB = Math.round(RESTORE_UPLOAD_LIMIT_BYTES / (1024 * 1024));
+          throw new Error(
+            `The restore request exceeds the ${limitMiB} MiB limit. No data was changed.`,
+          );
         }
         await startTrackedRestore(
           {
@@ -483,163 +495,301 @@ export function PrivacyPanel() {
         )}
         <AlertDialog open={restoreOpen} onOpenChange={(open) => !restoring && setRestoreOpen(open)}>
           <AlertDialogContent
-            className="max-h-[90vh] overflow-y-auto"
+            className="flex max-h-[88dvh] w-[calc(100vw-2rem)] max-w-2xl flex-col gap-0 overflow-hidden rounded-2xl border-border/70 p-0 sm:rounded-2xl"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               restoreTrigger.current?.focus();
             }}
           >
-            <AlertDialogHeader>
-              <AlertDialogTitle>Restore this backup?</AlertDialogTitle>
-              <AlertDialogDescription>
-                Merge adds titles and history that do not already exist. Replace removes your
-                current library membership and reading history in one server transaction before
-                restoring this export. A recovery export of your current data starts first. Neither
-                option recreates downloaded image files.
-              </AlertDialogDescription>
-              {backup && (
-                <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1 rounded-md bg-muted/50 p-3 text-sm">
-                  <dt>Titles</dt>
-                  <dd className="text-right">{backup.manga.length}</dd>
-                  <dt>Chapters and episodes</dt>
-                  <dd className="text-right">
-                    {backup.manga.reduce((total, title) => total + title.chapters.length, 0)}
-                  </dd>
-                  <dt>Library states</dt>
-                  <dd className="text-right">{backup.library.length}</dd>
-                  <dt>History entries</dt>
-                  <dd className="text-right">{backup.history.length}</dd>
-                  <dt>Downloaded files skipped</dt>
-                  <dd className="text-right">{backup.downloads?.length ?? 0}</dd>
-                </dl>
-              )}
-              {backup && (
-                <div className="mt-3 space-y-3 rounded-md border border-border/60 p-3 text-sm">
-                  <section>
-                    <h3 className="font-semibold">Merge estimate</h3>
+            <div className="shrink-0 border-b border-border/55 bg-card/45 px-6 py-4">
+              <div className="flex items-start gap-3.5">
+                <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-primary/25 bg-primary/10 text-primary">
+                  <ArchiveRestore className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <AlertDialogHeader className="min-w-0 flex-1 space-y-1 text-left">
+                  <AlertDialogTitle className="text-base font-semibold tracking-tight">
+                    Restore this backup?
+                  </AlertDialogTitle>
+                  <AlertDialogDescription className="text-xs leading-relaxed">
+                    Merge adds missing titles and history without removing existing data. Replace
+                    downloads a safety export first, then swaps your library and history in one
+                    transaction.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+              </div>
+            </div>
+
+            {backup && (
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-6 py-5">
+                {/* Backup contents summary */}
+                <section aria-label="Backup contents" className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                      Backup contents
+                    </h3>
+                    {(backup.downloads?.length ?? 0) > 0 && (
+                      <span className="rounded-md border border-border/60 bg-surface/50 px-2 py-0.5 text-[11px] text-muted-foreground">
+                        {backup.downloads?.length} downloaded file
+                        {backup.downloads?.length === 1 ? '' : 's'} not recreated
+                      </span>
+                    )}
+                  </div>
+                  <dl className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-xl border border-border/55 bg-surface/45 px-3.5 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">Titles</dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                        {backup.manga.length}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-border/55 bg-surface/45 px-3.5 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">
+                        Chapters &amp; ep.
+                      </dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                        {backup.manga.reduce((total, title) => total + title.chapters.length, 0)}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-border/55 bg-surface/45 px-3.5 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">
+                        Shelf states
+                      </dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                        {backup.library.length}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-border/55 bg-surface/45 px-3.5 py-2.5">
+                      <dt className="text-[11px] font-medium text-muted-foreground">History</dt>
+                      <dd className="mt-0.5 text-lg font-semibold tabular-nums text-foreground">
+                        {backup.history.length}
+                      </dd>
+                    </div>
+                  </dl>
+                </section>
+
+                {/* Merge vs Replace comparison cards */}
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <section className="flex flex-col rounded-xl border border-emerald-500/25 bg-emerald-500/[0.04] p-3.5">
+                    <div className="flex items-center gap-2">
+                      <GitMerge
+                        className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400"
+                        aria-hidden="true"
+                      />
+                      <h3 className="text-xs font-semibold text-foreground">Merge estimate</h3>
+                      <span className="ml-auto rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        Safe
+                      </span>
+                    </div>
                     {libraryLoading ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Checking the current library…
+                      <p className="mt-2.5 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        Checking current library…
                       </p>
                     ) : mergePreview ? (
-                      <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                        <dt>Matching titles retained as-is</dt>
-                        <dd className="text-right">{mergePreview.matchingTitles}</dd>
-                        <dt>New titles added</dt>
-                        <dd className="text-right">{mergePreview.addedTitles}</dd>
-                        <dt>Incoming chapters and episodes skipped for matching titles</dt>
-                        <dd className="text-right">{mergePreview.skippedChapters}</dd>
-                        <dt>Incoming shelf states skipped for matching titles</dt>
-                        <dd className="text-right">{mergePreview.skippedLibraryStates}</dd>
-                        <dt>History retained by duplicate key</dt>
-                        <dd className="text-right">
+                      <dl className="mt-2.5 grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 text-xs">
+                        <dt className="text-muted-foreground">New titles added</dt>
+                        <dd className="font-medium tabular-nums text-foreground">
+                          +{mergePreview.addedTitles}
+                        </dd>
+                        <dt className="text-muted-foreground">Existing titles kept</dt>
+                        <dd className="tabular-nums text-muted-foreground">
+                          {mergePreview.matchingTitles}
+                        </dd>
+                        <dt className="text-muted-foreground">History added</dt>
+                        <dd className="font-medium tabular-nums text-foreground">
+                          {currentHistory ? `+${mergePreview.addedHistory}` : 'Unknown'}
+                        </dd>
+                        <dt className="text-muted-foreground">Duplicate history skipped</dt>
+                        <dd className="tabular-nums text-muted-foreground">
                           {currentHistory ? mergePreview.retainedHistory : 'Unknown'}
                         </dd>
-                        <dt>History entries to add</dt>
-                        <dd className="text-right">
-                          {currentHistory ? mergePreview.addedHistory : 'Unknown'}
-                        </dd>
+                        {(mergePreview.skippedChapters > 0 ||
+                          mergePreview.skippedLibraryStates > 0) && (
+                          <>
+                            <dt className="text-muted-foreground">
+                              Chapters / shelves already present
+                            </dt>
+                            <dd className="tabular-nums text-muted-foreground">
+                              {mergePreview.skippedChapters} / {mergePreview.skippedLibraryStates}
+                            </dd>
+                          </>
+                        )}
                       </dl>
                     ) : (
-                      <p className="mt-1 text-xs text-muted-foreground">
+                      <p className="mt-2.5 text-xs text-muted-foreground">
                         Checking current reading history…
                       </p>
                     )}
                     {!libraryLoading && !currentHistory && (
-                      <p className="mt-1 text-xs text-muted-foreground">
+                      <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
                         {historyPreviewUnavailable
-                          ? 'History overlap could not be checked; the server will resolve duplicate history during restore.'
+                          ? 'History overlap could not be checked; duplicates are resolved on the server.'
                           : 'Checking current reading history…'}
                       </p>
                     )}
                   </section>
-                  <section>
-                    <h3 className="font-semibold">Replace outcome</h3>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Replace removes current library membership and history, then restores the
-                      {` ${backup.manga.length} `}exported titles and {backup.history.length}{' '}
-                      history entries. Existing shared catalog rows are updated in place; downloaded
-                      files are skipped.
-                      {currentHistory &&
-                        ` Current membership includes ${currentLibrary.length} titles and ${currentHistory.length} history entries.`}
+
+                  <section
+                    className={`flex flex-col rounded-xl border p-3.5 transition ${
+                      confirmReplace
+                        ? 'border-destructive/50 bg-destructive/10 ring-1 ring-destructive/25'
+                        : 'border-destructive/25 bg-destructive/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <RefreshCw className="h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
+                      <h3 className="text-xs font-semibold text-foreground">Replace outcome</h3>
+                      <span className="ml-auto rounded-full bg-destructive/15 px-2 py-0.5 text-[10px] font-medium text-destructive">
+                        Destructive
+                      </span>
+                    </div>
+                    <p className="mt-2.5 text-xs leading-relaxed text-muted-foreground">
+                      Clears your current library membership and history, then restores{' '}
+                      <strong className="font-medium tabular-nums text-foreground">
+                        {backup.manga.length}
+                      </strong>{' '}
+                      titles and{' '}
+                      <strong className="font-medium tabular-nums text-foreground">
+                        {backup.history.length}
+                      </strong>{' '}
+                      history entries.
+                      {currentHistory && (
+                        <>
+                          {' '}
+                          Currently holds {currentLibrary.length} titles and {currentHistory.length}{' '}
+                          history entries.
+                        </>
+                      )}
                     </p>
-                  </section>
-                  <section aria-live="polite">
-                    <h3 className="font-semibold">Server catalog comparison</h3>
-                    {serverPreview ? (
-                      <>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Compared for {serverPreviewMode} mode.
-                        </p>
-                        <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                          <dt>Catalog titles found</dt>
-                          <dd className="text-right">{serverPreview.matchingTitles}</dd>
-                          <dt>Titles to import in this mode</dt>
-                          <dd className="text-right">{serverPreview.importedTitles}</dd>
-                          <dt>Shared catalog rows that differ</dt>
-                          <dd className="text-right">{serverPreview.catalogRowsUpdated}</dd>
-                        </dl>
-                        {serverPreview.catalogUpdateExamples.length > 0 && (
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Updated shared catalog titles:{' '}
-                            {serverPreview.catalogUpdateExamples.join(', ')}
-                          </p>
-                        )}
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          Read-only estimate from the current server state.
-                        </p>
-                      </>
-                    ) : serverPreviewError ? (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Server comparison unavailable: {serverPreviewError}
-                      </p>
-                    ) : (
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        Comparing with the current server catalog…
+                    {confirmReplace && (
+                      <p className="mt-2.5 flex items-start gap-1.5 rounded-lg bg-destructive/15 px-2.5 py-1.5 text-[11px] font-medium text-destructive">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        Click Confirm replace below to download a recovery copy and overwrite your
+                        data.
                       </p>
                     )}
                   </section>
                 </div>
-              )}
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <AlertDialogCancel disabled={restoring}>Cancel</AlertDialogCancel>
-              {!confirmReplace && (
-                <button
-                  type="button"
-                  onClick={(event) => restore('merge', event)}
-                  disabled={
-                    restoring ||
-                    sessionLoading ||
-                    (serverPreviewError === null && serverPreviewMode !== 'merge')
-                  }
-                  className="rounded-md border border-border/60 px-3 py-2 text-sm font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
+
+                {/* Server catalog comparison */}
+                <section
+                  aria-live="polite"
+                  className="rounded-xl border border-border/55 bg-surface/35 px-4 py-3 text-xs"
                 >
-                  {restoring ? 'Restoring…' : 'Merge backup'}
-                </button>
-              )}
-              {confirmReplace ? (
-                <AlertDialogAction
-                  onClick={(event) => restore('replace', event)}
-                  disabled={
-                    restoring ||
-                    sessionLoading ||
-                    (serverPreviewError === null && serverPreviewMode !== 'replace')
-                  }
-                  className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-                >
-                  Confirm replace
-                </AlertDialogAction>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setConfirmReplace(true)}
-                  disabled={restoring || sessionLoading}
-                  className="rounded-md bg-destructive px-3 py-2 text-sm font-medium text-destructive-foreground transition hover:bg-destructive/90 disabled:opacity-50"
-                >
-                  Replace current data…
-                </button>
-              )}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">Server catalog comparison</span>
+                    {serverPreview && (
+                      <span className="rounded-md bg-muted/70 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                        {serverPreviewMode} mode
+                      </span>
+                    )}
+                  </div>
+                  {serverPreview ? (
+                    <>
+                      <dl className="mt-2.5 grid grid-cols-3 gap-2">
+                        <div className="rounded-lg bg-background/60 px-2.5 py-1.5">
+                          <dt className="text-[11px] text-muted-foreground">In catalog</dt>
+                          <dd className="font-semibold tabular-nums text-foreground">
+                            {serverPreview.matchingTitles}
+                          </dd>
+                        </div>
+                        <div className="rounded-lg bg-background/60 px-2.5 py-1.5">
+                          <dt className="text-[11px] text-muted-foreground">To import</dt>
+                          <dd className="font-semibold tabular-nums text-primary">
+                            {serverPreview.importedTitles}
+                          </dd>
+                        </div>
+                        <div className="rounded-lg bg-background/60 px-2.5 py-1.5">
+                          <dt className="text-[11px] text-muted-foreground">Catalog diffs</dt>
+                          <dd className="font-semibold tabular-nums text-foreground">
+                            {serverPreview.catalogRowsUpdated}
+                          </dd>
+                        </div>
+                      </dl>
+                      {serverPreview.catalogUpdateExamples.length > 0 && (
+                        <p className="mt-2 truncate text-[11px] text-muted-foreground">
+                          Updated shared catalog titles:{' '}
+                          {serverPreview.catalogUpdateExamples.join(', ')}
+                        </p>
+                      )}
+                    </>
+                  ) : serverPreviewError ? (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-amber-700 dark:text-amber-300">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      Server comparison unavailable: {serverPreviewError}
+                    </p>
+                  ) : (
+                    <p className="mt-1.5 flex items-center gap-1.5 text-muted-foreground">
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin text-primary"
+                        aria-hidden="true"
+                      />
+                      Comparing with the current server catalog…
+                    </p>
+                  )}
+                </section>
+              </div>
+            )}
+
+            <AlertDialogFooter className="shrink-0 flex-row items-center justify-between gap-2 border-t border-border/55 bg-card/45 px-6 py-3.5 sm:justify-between">
+              <AlertDialogCancel
+                disabled={restoring}
+                className="mt-0 h-9 rounded-lg px-3.5 text-xs"
+              >
+                Cancel
+              </AlertDialogCancel>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {!confirmReplace && (
+                  <button
+                    type="button"
+                    onClick={(event) => restore('merge', event)}
+                    disabled={
+                      restoring ||
+                      sessionLoading ||
+                      (serverPreviewError === null && serverPreviewMode !== 'merge')
+                    }
+                    className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-4 text-xs font-semibold text-primary-foreground transition hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {restoring ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    {restoring ? 'Restoring…' : 'Merge backup'}
+                  </button>
+                )}
+                {confirmReplace ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmReplace(false)}
+                      disabled={restoring}
+                      className="h-9 cursor-pointer rounded-lg border border-border/60 px-3 text-xs font-medium text-foreground transition hover:bg-accent disabled:opacity-50"
+                    >
+                      Back
+                    </button>
+                    <AlertDialogAction
+                      onClick={(event) => restore('replace', event)}
+                      disabled={
+                        restoring ||
+                        sessionLoading ||
+                        (serverPreviewError === null && serverPreviewMode !== 'replace')
+                      }
+                      className="h-9 rounded-lg bg-destructive px-4 text-xs font-semibold text-destructive-foreground hover:bg-destructive/90"
+                    >
+                      Confirm replace
+                    </AlertDialogAction>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmReplace(true)}
+                    disabled={restoring || sessionLoading}
+                    className="h-9 cursor-pointer rounded-lg border border-destructive/40 bg-destructive/10 px-3.5 text-xs font-medium text-destructive transition hover:bg-destructive/20 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Replace current data…
+                  </button>
+                )}
+              </div>
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>

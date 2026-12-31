@@ -7,24 +7,32 @@
 Read manga, webtoons and comics and watch anime from the sources you choose, on your desktop or in
 your browser. Your library stays on your machine.
 
-![Next.js](https://img.shields.io/badge/Frontend-Next.js%2016-black?style=flat-square&logo=next.js&logoColor=white) ![React](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white) ![Electron](https://img.shields.io/badge/Desktop-Electron-47848F?style=flat-square&logo=electron&logoColor=white) ![Express](https://img.shields.io/badge/Backend-Express-000000?style=flat-square&logo=express&logoColor=white) ![Prisma](https://img.shields.io/badge/ORM-Prisma-0284c7?style=flat-square&logo=prisma&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Tauri](https://img.shields.io/badge/Desktop-Tauri%202-FFC131?style=flat-square&logo=tauri&logoColor=black) ![Rust](https://img.shields.io/badge/Backend-Rust-DEA584?style=flat-square&logo=rust&logoColor=black) ![Next.js](https://img.shields.io/badge/Frontend-Next.js%2016-black?style=flat-square&logo=next.js&logoColor=white) ![React](https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white) ![SQLite](https://img.shields.io/badge/Database-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white) ![TypeScript](https://img.shields.io/badge/TypeScript-Strict-3178C6?style=flat-square&logo=typescript&logoColor=white)
 
-[Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/Zero0blanK/Projekt-Manga/issues) · [Request a feature](https://github.com/Zero0blanK/Projekt-Manga/issues)
+[Website](https://projektmanga.pages.dev) · [Docs](https://projektmanga.pages.dev/docs) · [Contributing](CONTRIBUTING.md) · [Report a bug](https://github.com/Zero0blanK/Projekt-Manga/issues) · [Request a feature](https://github.com/Zero0blanK/Projekt-Manga/issues)
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-0877d2?labelColor=27303D)](LICENSE)
 
 </div>
 
-![The library](./.github/assets/screenshots/library.png)
+![Projekt Manga in action](./.github/assets/screenshots/demo.gif)
 
 <table>
   <tr>
+    <td width="50%"><img src="./.github/assets/screenshots/library.png" alt="The library" /></td>
     <td width="50%"><img src="./.github/assets/screenshots/title.png" alt="A manga title page" /></td>
-    <td width="50%"><img src="./.github/assets/screenshots/reader.png" alt="The reader" /></td>
   </tr>
   <tr>
+    <td align="center">Library</td>
     <td align="center">Title page</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="./.github/assets/screenshots/reader.png" alt="The reader" /></td>
+    <td width="50%"><img src="./.github/assets/screenshots/statistics.png" alt="Reading goal studio and statistics" /></td>
+  </tr>
+  <tr>
     <td align="center">Reader</td>
+    <td align="center">Reading goal &amp; statistics</td>
   </tr>
   <tr>
     <td width="50%"><img src="./.github/assets/screenshots/anime-title.png" alt="An anime title page" /></td>
@@ -40,54 +48,33 @@ your browser. Your library stays on your machine.
   </tr>
   <tr>
     <td align="center">Discover</td>
-    <td align="center">Extension engines</td>
+    <td align="center">Extension engine</td>
   </tr>
 </table>
 
 ## Appearance
 
-Three interface styles, each with its own themes, and an accent colour that works with all of
-them (Settings › Appearance): **Classic** (Aya, Dark, Dim, Midnight, Light, Paper), **Frost**
-(Aya, Original, Dark, Midnight, Warm, Light) and **Ink** (Aya, Paper, Blueprint, Night). Each
-style can also follow your system's light or dark mode.
+Three interface styles (**Classic**, **Frost**, **Ink**), 16 themes, custom accent colours, and
+your choice of **top bar** or **sidebar** navigation (Settings › Appearance).
 
 ![Every style and theme, one after another](./.github/assets/screenshots/appearances.gif)
 
-## Features
+## What makes it different
 
-- **Bring your own sources.** No source ships with the app. Add a repository by its URL in
-  Discover and install the sources you want. Each one runs in its own sandboxed process, can only
-  reach the sites it declares, and can be updated without a new app release.
-- **Manga and anime extensions.** Mihon/Tachiyomi extensions run through a Suwayomi-Server you
-  host or a built-in engine; Aniyomi anime extensions run through the built-in anime engine. The
-  app downloads an engine and its Java runtime only when you ask, checks every download, and
-  can keep it up to date by itself (Settings › Extensions).
-- **Cloudflare checks** pass through an optional FlareSolverr beside the manga engine, which you
-  can turn off or uninstall on its own. Without it, a source that asks for a check opens in a
-  window for you to pass it.
-- **Library** for manga and anime side by side, with shelves, categories, filters for unread,
-  downloaded, publication status and tags, and "new since your last visit" markers on each title.
-- **Watch anime** in a built-in player: episode lists, stream and subtitle choice, resume where
-  you stopped, next-episode countdowns and episode downloads. Bring your own Torznab or RSS
-  indexers, with an optional TorrServer, to stream torrents.
-- **Reader** for paged and long-strip formats: reading direction, fit and zoom, two-page spreads,
-  tap zones, keyboard shortcuts and an optional auto-advance to the next chapter.
-- **Translate pages.** Japanese text is read on your device, then translated with LibreTranslate
-  or DeepL.
-- **Offline reading.** Download chapters and read them without a connection. Local CBZ, ZIP and
-  EPUB files and comic folders open in the desktop app.
-- **Library updates** in the background, with a log of what changed and why a source failed.
-  New chapters can also alert you through ntfy, Discord, Telegram or a webhook.
-- **Move a title to another source** without losing progress, shelf, rating or history.
-- **Backups**, automatic or on demand, and imports from Tachiyomi/Mihon backups and Suwayomi.
-- **No account needed.** Signing in is optional and adds sync between devices.
-- **Tracker sync** with AniList, MyAnimeList, MangaUpdates, Kitsu, Shikimori, Bangumi, Komga and
-  Kavita, for manga and anime.
-- **Title details from AniList**, with MangaUpdates (manga) and Kitsu (anime) filling in when
-  AniList has no match: ratings, staff, genres, synopsis, airing schedule and related titles.
-- **Your year in manga and anime**: a recap of what you read and watched, made on your device.
-- **Desktop app or web app** from the same code. The desktop app bundles everything it needs,
-  including its own local database, and can be locked with a PIN.
+- **Manga, webtoons, comics & anime in one app** — One unified library, history, download queue, tracker sync, and annual recap instead of splitting manga and anime across separate apps.
+- **Native Tauri 2 + Rust (not Electron)** — Embedded Rust API (`pm-server`) and local SQLite (~80–120 MB idle, ~150–300 MB running) with no bundled Chromium or Node bloat. Unified [ProMa-Engines](https://github.com/Zero0blanK/ProMa-Engines) runs at **~2–10 MB idle** and uses a **~60–128 MB** micro-JVM worker only while browsing sources before auto-sleeping back to **0 MB** after 60 s.
+- **100% on-device Japanese page translation** — Built-in comic bubble detection, `manga-ocr`, and 4 local neural models (`FuguMT`, `PLaMo 3`, `Hunyuan-MT 3 1.8B / 7B`) auto-matched to your GPU/RAM, plus optional text-only DeepL or LibreTranslate.
+- **Zero built-in sources, strict sandboxing** — Nothing ships pre-installed. Native sources run in isolated processes restricted to declared domains; Mihon/Tachiyomi & Aniyomi APKs run through ProMa-Engines or your own Suwayomi-Server.
+- **Reading Goal Studio & Year in Review** — Daily-to-yearly chapter goals (up to 50,000) with live pace telemetry, plus an on-device manga-panel annual & monthly story ("Play your story") you can save as an image.
+- **3 UI styles × 16 themes + switchable layout** — **Classic**, **Frost** (frosted glass), and **Ink** (comic-panel borders & screentone), custom accent colours, and top bar or docked sidebar navigation.
+
+## Core features
+
+- **Live side-panel reader** — Single page, two-page spreads, or long strip; press `S` to adjust spreads, border cropping, GPU low-res upscaling, guided panel view, colour/tint filters, tap zones, and custom shortcuts beside the page.
+- **Built-in anime player** — Multi-server stream fallback, subtitle track & timing nudge, intro skip, resume, next-episode countdowns, and Torznab/RSS + TorrServer torrent streaming.
+- **Smart library & discovery** — Custom shelves/categories, global cross-source search with customizable source ranking, source migration without losing progress/history, extension health badges (`Obsolete`/`Orphaned`), and an upcoming release calendar.
+- **8-tracker sync & alerts** — Two-way sync with AniList, MyAnimeList, Kitsu, MangaUpdates, Shikimori, Bangumi, Komga & Kavita; new-chapter alerts via desktop notifications, ntfy, Discord, Telegram, or webhooks.
+- **Offline-first & private** — Download chapters and episodes, open local CBZ/ZIP/EPUB files and comic folders, import/export Tachiyomi/Mihon/Suwayomi backups, and lock the desktop app with a PIN — no account required.
 
 ## Running it from source
 

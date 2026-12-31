@@ -98,9 +98,9 @@ pub fn read_backup_file_for_owner(
         (owner_base, owner_path)
     };
     let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("Backup not found: {e}"))?;
-    const MAX_BACKUP_BYTES: u64 = 50 * 1024 * 1024;
+    const MAX_BACKUP_BYTES: u64 = 256 * 1024 * 1024;
     if !meta.is_file() || meta.len() > MAX_BACKUP_BYTES {
-        return Err("Backup file is invalid or exceeds 50 MiB".to_string());
+        return Err("Backup file is invalid or exceeds 256 MiB".to_string());
     }
     let canon_base = std::fs::canonicalize(&base_dir).map_err(|e| format!("Backup dir error: {e}"))?;
     let canon_path = std::fs::canonicalize(&path).map_err(|e| format!("Backup not found: {e}"))?;

@@ -59,17 +59,26 @@ export async function fetchLibraryProgressively(
   const showing = client.getQueryData<Manga[]>(queryKeys.mangaLibrary);
   const progressive = showing === undefined || showing.length === 0 || isLibraryFilling();
   setLibraryFilling(progressive);
-  const items = await getManga({}, signal, {
-    firstPageSize: FIRST_LIBRARY_PAGE,
-    onPage: progressive
-      ? (soFar) => {
-          if (signal.aborted || isShowingSavedLibrary()) return;
-          client.setQueryData(queryKeys.mangaLibrary, soFar.map(fromMangaListItem));
-        }
-      : undefined,
-  });
-  setLibraryFilling(false);
-  return items.map(fromMangaListItem);
+  try {
+    const items = await getManga({}, signal, {
+      firstPageSize: FIRST_LIBRARY_PAGE,
+      onPage: progressive
+        ? (soFar) => {
+            if (signal.aborted || isShowingSavedLibrary()) return;
+            client.setQueryData(queryKeys.mangaLibrary, soFar.map(fromMangaListItem));
+          }
+        : undefined,
+    });
+    setLibraryFilling(false);
+    return items.map(fromMangaListItem);
+  } catch (error) {
+    const aborted =
+      signal.aborted ||
+      (error instanceof DOMException && error.name === 'AbortError') ||
+      (error instanceof Error && error.name === 'AbortError');
+    if (!aborted) setLibraryFilling(false);
+    throw error;
+  }
 }
 
 export function useMangaLibrary() {

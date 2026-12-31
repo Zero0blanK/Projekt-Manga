@@ -82,7 +82,6 @@ fn restore_input<'a>(body: &'a Value, user_id: Option<&str>) -> Result<RestoreIn
     let library = library.unwrap_or(&[]);
     let mut titles = HashSet::new();
     let mut ids = HashSet::new();
-    let mut chapter_count = 0;
     for row in mangas {
         let source = field(row, "source").ok_or("Backup title is missing its source")?;
         let slug = field(row, "slug").ok_or("Backup title is missing its slug")?;
@@ -100,7 +99,6 @@ fn restore_input<'a>(body: &'a Value, user_id: Option<&str>) -> Result<RestoreIn
             if !keys.insert(key) {
                 return Err("Duplicate chapter in backup".to_string());
             }
-            chapter_count += 1;
         }
         let links = backup_array(row, &["links"])?.unwrap_or(&[]);
         if links.len() > 20
@@ -112,14 +110,6 @@ fn restore_input<'a>(body: &'a Value, user_id: Option<&str>) -> Result<RestoreIn
         {
             return Err("Backup contains an invalid linked title".into());
         }
-    }
-    if mangas.len() > 10_000
-        || chapter_count > 50_000
-        || history.len() > 50_000
-        || categories.len() > 500
-        || library.len() > 10_000
-    {
-        return Err("Backup exceeds the supported restore limits".to_string());
     }
     for category in categories {
         field(category, "name").ok_or("Backup category is missing its name")?;

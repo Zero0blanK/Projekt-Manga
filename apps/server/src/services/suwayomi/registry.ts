@@ -14,6 +14,7 @@ import { absoluteSuwayomiUrl, suwayomiGraphqlWithRepo } from './client.js';
 import { engineRoot } from './engine/layout.js';
 import {
   getSuwayomiSettings,
+  isBuiltInEngineInstalled,
   isBuiltInEngineStandby,
   onSuwayomiSettingsChange,
   readSuwayomiConnection,
@@ -130,7 +131,8 @@ interface ProMaMangaSourceDto {
 function useProMaMangaRegistry(): boolean {
   const settings = getSuwayomiSettings();
   if (settings?.mode === 'external' && settings.url) return false;
-  if (readSuwayomiConnection() || isBuiltInEngineStandby()) return false;
+  if (readSuwayomiConnection() || isBuiltInEngineStandby() || isBuiltInEngineInstalled())
+    return false;
   return Boolean(animeEngineConnection() || isAnimeEngineInstalled());
 }
 
@@ -394,7 +396,7 @@ export async function getSuwayomiSource(id: string): Promise<Source | undefined>
     });
   }
   if (!readSuwayomiConnection()) {
-    if (!isBuiltInEngineStandby()) return undefined;
+    if (!isBuiltInEngineStandby() && !isBuiltInEngineInstalled()) return undefined;
     const standbyInfo = (await readStandbySourceInfos()).find(
       (candidate) => candidate.id === rawId,
     );

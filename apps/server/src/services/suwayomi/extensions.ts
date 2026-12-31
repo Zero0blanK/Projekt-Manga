@@ -13,7 +13,6 @@ import { animeEngineConnection, animeEngineRequest } from '../animeEngine/client
 import {
   ensureAnimeEngineAwake,
   ensureAnimeEngineStartedInBackground,
-  isAnimeEngineStandby,
 } from '../animeEngine/managed.js';
 import { absoluteSuwayomiUrl, requireConnection, suwayomiGraphqlWithRepo } from './client.js';
 import { ensureBuiltInEngineStartedInBackground } from './engine/index.js';
@@ -322,10 +321,8 @@ async function changeProMaMangaExtension(
   pkgName: string,
   action: SuwayomiExtensionAction,
 ): Promise<SuwayomiExtension | null> {
-  if (isAnimeEngineStandby()) {
-    await ensureAnimeEngineAwake();
-  }
   if (action === 'uninstall') {
+    await ensureAnimeEngineAwake();
     await animeEngineRequest(`/manga/extensions/${encodeURIComponent(pkgName)}`, {
       method: 'DELETE',
     });

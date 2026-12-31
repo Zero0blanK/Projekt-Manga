@@ -9,6 +9,7 @@ import {
 } from '@projekt-manga/api-client';
 import type { Manga } from '@/lib/manga-data';
 import { invalidateRecentChapters } from '@/lib/notifications-store';
+import { queryClient, queryKeys } from '@/lib/query-client';
 import { CHALLENGE_REQUIRED } from '@/lib/source-browser';
 import { beforeCheckingSource, passCheckForUpdate } from '@/lib/source-check-queue';
 
@@ -193,8 +194,9 @@ async function performLibraryUpdate(
         foundBySource[entry.source] = (foundBySource[entry.source] ?? 0) + result.newChapters;
         foundByManga[entry.id] = (foundByManga[entry.id] ?? 0) + result.newChapters;
         foundTitles[entry.id] = entry.title;
-        // Make the notification feed reflect each completed source call immediately.
+        // Make the notification feed and cached chapter lists reflect new chapters immediately.
         invalidateRecentChapters();
+        void queryClient.invalidateQueries({ queryKey: queryKeys.mangaChapters(entry.id) });
       }
       // Not awaited: queueing downloads must not slow the scan, and a failure to queue
       // (storage limit, full queue) is not a failed update.

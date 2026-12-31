@@ -523,6 +523,7 @@ class EngineProcess {
   private restartTimer: NodeJS.Timeout | null = null;
   private idleTimer: NodeJS.Timeout | null = null;
   private standby = false;
+  private activeCalls = 0;
   private starting: Promise<void> | null = null;
   private log = new EngineLog();
   private readonly listeners = new Set<() => void>();
@@ -558,14 +559,24 @@ class EngineProcess {
   touchActivity(): void {
     this.clearIdleTimer();
     const idleMs = engineIdleTimeoutMs();
-    if (idleMs <= 0 || this.state !== 'running') return;
+    if (idleMs <= 0 || this.state !== 'running' || this.activeCalls > 0) return;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null;
-      if (this.state !== 'running') return;
+      if (this.state !== 'running' || this.activeCalls > 0) return;
       console.log('[Engine] Idle timeout reached; putting built-in engine to sleep to save RAM');
       void this.stop({ enterStandby: true });
     }, idleMs);
     this.idleTimer.unref();
+  }
+
+  beginActivity(): void {
+    this.activeCalls += 1;
+    this.clearIdleTimer();
+  }
+
+  endActivity(): void {
+    this.activeCalls = Math.max(0, this.activeCalls - 1);
+    if (this.activeCalls === 0) this.touchActivity();
   }
 
   onChange(listener: () => void): () => void {
